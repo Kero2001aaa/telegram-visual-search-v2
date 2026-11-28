@@ -158,6 +158,10 @@ SEARCH_MODES = {
 class ReferenceSearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
+    model_key: Literal[
+        "fashionclip2_vision_512_v1",
+        "moda_fashion_distilled_512d_v1",
+    ] = "fashionclip2_vision_512_v1"
     search_mode: str = Field(default="same_outfit", max_length=80)
     top_k: int = Field(default=60, ge=1, le=500)
 
@@ -653,17 +657,24 @@ async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
             "stored_image_bytes": all_references}
 
 
-ACTIVE_REFERENCE_SEARCH_MODEL = {
-    "model_key": "fashionclip2_vision_512_v1",
-    "model_revision": "main",
-    "preprocessing_key": "fashionclip224_center_v1",
+EMBEDDING_MODEL_PROFILES = {
+    "fashionclip2_vision_512_v1": {
+        "model_key": "fashionclip2_vision_512_v1",
+        "model_revision": "main",
+        "preprocessing_key": "fashionclip224_center_v1",
+    },
+    "moda_fashion_distilled_512d_v1": {
+        "model_key": "moda_fashion_distilled_512d_v1",
+        "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+        "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+    },
 }
 
 
 @app.post("/api/references/{reference_key}/search", dependencies=[Depends(require_access)])
 async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, pool: Pool):
     """Search from persisted reference vectors; the browser sends only an ID and options."""
-    profile = ACTIVE_REFERENCE_SEARCH_MODEL
+    profile = EMBEDDING_MODEL_PROFILES[body.model_key]
     try:
         query = await db.get_reference_search_data(
             pool, str(reference_key),
@@ -821,9 +832,33 @@ async def feedback(body: FeedbackBody, pool: Pool):
 @app.get("/api/models")
 async def models():
     return {
+        # Keep the legacy key for older frontends; new clients use embedding_models.
         "embedding": {"key": "fashionclip2_vision_512_v1", "revision": "main",
                       "dimensions": 512, "file": "https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx",
                       "download_required": True},
+        "embedding_models": [
+            {
+                "key": "fashionclip2_vision_512_v1",
+                "revision": "main",
+                "preprocessing_key": "fashionclip224_center_v1",
+                "dimensions": 512,
+                "label": "FashionCLIP 2.0",
+                "role": "fallback",
+                "search_enabled": True,
+                "local_onnx_import_required": False,
+            },
+            {
+                "key": "moda_fashion_distilled_512d_v1",
+                "revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+                "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+                "dimensions": 512,
+                "label": "MODA Fashion Distilled 512D",
+                "role": "primary_candidate",
+                "search_enabled": True,
+                "local_onnx_import_required": True,
+                "onnx_import_only": True,
+            },
+        ],
         "analysis": [
             {"key": "florence-2-base-ft", "provider": "onnx-community/Florence-2-base-ft",
              "tasks": ["MORE_DETAILED_CAPTION", "DENSE_REGION_CAPTION", "OCR_WITH_REGION", "OD"]},

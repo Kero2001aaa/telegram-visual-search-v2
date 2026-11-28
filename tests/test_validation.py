@@ -158,3 +158,28 @@ def test_reference_search_body_rejects_zero_chat_id_and_unknown_payload_fields()
         ReferenceSearchBody(selected_chat_ids=[0])
     with pytest.raises(ValidationError):
         ReferenceSearchBody(query_embedding=unit_vector())
+
+def test_reference_search_body_accepts_only_registered_embedding_models():
+    from app.main import ReferenceSearchBody
+
+    moda = ReferenceSearchBody(model_key="moda_fashion_distilled_512d_v1")
+    fallback = ReferenceSearchBody()
+    assert moda.model_key == "moda_fashion_distilled_512d_v1"
+    assert fallback.model_key == "fashionclip2_vision_512_v1"
+
+    with pytest.raises(ValidationError):
+        ReferenceSearchBody(model_key="unregistered_model")
+
+
+def test_models_endpoint_lists_separate_modas_search_profile():
+    client = TestClient(app)
+    response = client.get("/api/models")
+    assert response.status_code == 200
+    profiles = {item["key"]: item for item in response.json()["embedding_models"]}
+    assert profiles["fashionclip2_vision_512_v1"]["role"] == "fallback"
+    moda = profiles["moda_fashion_distilled_512d_v1"]
+    assert moda["dimensions"] == 512
+    assert moda["preprocessing_key"] == "moda_siglip224_squash_bicubic_v1"
+    assert moda["local_onnx_import_required"] is True
+
+

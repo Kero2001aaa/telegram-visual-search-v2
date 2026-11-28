@@ -64,6 +64,15 @@ CREATE INDEX IF NOT EXISTS hnsw_fashionclip_garment_cosine
     WITH (m=16, ef_construction=64)
     WHERE model_key='fashionclip2_vision_512_v1' AND embedding_kind IN ('garment_crop','region_crop');
 
+CREATE INDEX IF NOT EXISTS hnsw_moda_global_cosine
+    ON visual_asset_embeddings USING hnsw (embedding vector_cosine_ops)
+    WITH (m=16, ef_construction=64)
+    WHERE model_key='moda_fashion_distilled_512d_v1' AND embedding_kind='global';
+CREATE INDEX IF NOT EXISTS hnsw_moda_garment_cosine
+    ON visual_asset_embeddings USING hnsw (embedding vector_cosine_ops)
+    WITH (m=16, ef_construction=64)
+    WHERE model_key='moda_fashion_distilled_512d_v1' AND embedding_kind IN ('garment_crop','region_crop');
+
 CREATE TABLE IF NOT EXISTS search_jobs (
     id UUID PRIMARY KEY,
     title TEXT NOT NULL DEFAULT 'Visual search',

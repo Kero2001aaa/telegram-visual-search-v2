@@ -530,7 +530,13 @@ async def list_reference_assets(pool: asyncpg.Pool) -> list[dict[str, Any]]:
                       EXISTS (
                           SELECT 1 FROM visual_asset_embeddings e
                           WHERE e.asset_id=a.id AND e.embedding_kind='global'
-                      ) AS embedding_ready
+                      ) AS embedding_ready,
+                      ARRAY(
+                          SELECT DISTINCT e.model_key
+                          FROM visual_asset_embeddings e
+                          WHERE e.asset_id=a.id AND e.embedding_kind='global'
+                          ORDER BY e.model_key
+                      ) AS embedding_models
                FROM visual_assets a
                WHERE a.source_type='reference'
                ORDER BY a.created_at, a.id"""
