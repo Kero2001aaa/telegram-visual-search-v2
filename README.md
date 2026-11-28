@@ -136,19 +136,16 @@ The Windows laptop is the sole Telegram and inference host. Mobile browsers are 
 
 ### Windows host setup
 
-1. Place the repository launcher at `G:\\Visual Search\\Start-VisualSearchHost.ps1` (or download the script from the repository).
-2. Run it from PowerShell:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "G:\\Visual Search\\Start-VisualSearchHost.ps1"
-   ```
-3. Sign in to the app on this laptop and connect Telegram once. The dedicated browser profile, encrypted Telegram vault, IndexedDB, Service Worker Cache Storage and model caches are held under `G:\\Visual Search\\BrowserProfile`; the Chromium disk cache is under `G:\\Visual Search\\BrowserCache`.
+1. Download [Install-VisualSearchHost.cmd](https://raw.githubusercontent.com/Kero2001aaa/telegram-visual-search-v2/feature/moda-onnx-encoder/windows/Install-VisualSearchHost.cmd) and save it to `G:\Visual Search`.
+2. Double-click `Install-VisualSearchHost.cmd`. It downloads `Start-VisualSearchHost.ps1` into the same folder and opens the app in an isolated Chrome or Edge profile.
+3. Sign in to the app on this laptop and connect Telegram once. The dedicated browser profile, encrypted Telegram vault, IndexedDB, Service Worker Cache Storage and model caches are held under `G:\Visual Search\BrowserProfile`; the Chromium disk cache is under `G:\Visual Search\BrowserCache`.
 4. Keep this host window open and the laptop awake while jobs are running. If Windows sleeps or the browser closes, work pauses; the server queue lease expires and the saved Telegram checkpoints let the host resume.
 
-The launcher uses an already-installed Google Chrome or Microsoft Edge. It does not install Python, Node.js, a second inference runtime, or another service. The `Models`, `Logs`, and `Backups` folders are reserved under `G:\\Visual Search`. Browser-managed model files are physically stored inside the browser profile/cache directories on G:, not necessarily as loose ONNX files in the `Models` folder.
+The launcher uses an already-installed Google Chrome or Microsoft Edge. It does not install Python, Node.js, a second inference runtime, or another service. The `Models`, `Logs`, and `Backups` folders are reserved under `G:\Visual Search`. Browser-managed model files are physically stored inside the browser profile/cache directories on G:, not necessarily as loose ONNX files in the `Models` folder.
 
 ### Model persistence
 
-FashionCLIP is downloaded once into the laptop browser's model cache during host setup. Image Safety is downloaded once if absent. Florence-2 and SigLIP are cached by Transformers.js when first used. MODA remains an explicit local ONNX + manifest import because the validated export artifact is distributed separately; import it from the laptop's Models folder. Reopening the dedicated host profile reuses the saved cache. Clearing the browser profile or its site data removes these caches.
+FashionCLIP is downloaded once into the laptop browser's model cache during host setup. Image Safety is downloaded once if absent. Florence-2 and SigLIP are cached by Transformers.js when first used. MODA remains an explicit local ONNX + manifest import because the validated export artifact is distributed separately; download the ONNX and manifest into `G:\Visual Search\Models` and import them from the laptop's Models section. Reopening the dedicated host profile reuses the saved cache. Clearing the browser profile or its site data removes these caches.
 
 ### Worker queue and controls
 
