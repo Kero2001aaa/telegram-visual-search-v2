@@ -125,7 +125,7 @@ export async function embedFashionImage(blob, options = {}) {
 
 export async function releaseFashionClip() {
   if (sessionPromise) {
-    try { (await sessionPromise).release(); } catch { /* no-op */ }
+    try { (await sessionPromise).session.release(); } catch { /* no-op */ }
   }
   sessionPromise = null;
 }
