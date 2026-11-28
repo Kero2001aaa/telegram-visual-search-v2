@@ -65,8 +65,10 @@ test('analysis progress reports each Florence task and each SigLIP facet', () =>
   assert.ok(analysis.includes('stage: \'florence_task_done\''));
   assert.ok(analysis.includes('stage: \'facet_batch_start\''));
   assert.ok(analysis.includes('stage: \'facet_done\''));
-  assert.ok(analysis.includes('onProgress, index, tasks.length'));
-  assert.ok(analysis.includes('classifyFacets(image, onProgress)'));
+  assert.ok(analysis.includes('taskIndex: index, taskCount: tasks.length'));
+  assert.ok(analysis.includes('classifyFacets(image, onProgress, requireWebGPU)'));
+  assert.ok(app.includes('requireWebGPU: true'));
+  assert.ok(app.includes('getFashionClipRuntimeStatus'));
 });
 
 test('model test UI shows phase progress, individual file progress, activity log and elapsed time', () => {
