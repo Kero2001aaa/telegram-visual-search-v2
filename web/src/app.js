@@ -145,19 +145,70 @@ async function persistTelegramVault() {
   });
 }
 
+const connectDiag = [];
+function diagLog(message) {
+  const stamp = new Date().toISOString().slice(11, 19);
+  connectDiag.push(`${stamp} ${message}`);
+  while (connectDiag.length > 16) connectDiag.shift();
+  const button = document.getElementById('qr-button');
+  if (!button || !button.parentElement) return;
+  let box = document.getElementById('connect-diag');
+  if (!box) {
+    box = document.createElement('pre');
+    box.id = 'connect-diag';
+    box.setAttribute('dir', 'ltr');
+    box.style.cssText = 'font-size:11px;white-space:pre-wrap;word-break:break-all;opacity:.85;margin:10px 0 0;text-align:left;';
+    button.parentElement.append(box);
+  }
+  box.textContent = connectDiag.join('\n');
+}
+
+function installSocketDiagnostics() {
+  if (window.__tvsSocketHooked || typeof window.WebSocket !== 'function') return;
+  window.__tvsSocketHooked = true;
+  const Native = window.WebSocket;
+  const Wrapped = function (url, protocols) {
+    const host = String(url).replace(/^wss?:\/\//, '').split('/')[0];
+    diagLog(`WS open? ${host}`);
+    const socket = protocols === undefined ? new Native(url) : new Native(url, protocols);
+    socket.addEventListener('open', () => diagLog(`WS opened ${host}`));
+    socket.addEventListener('error', () => diagLog(`WS error ${host}`));
+    socket.addEventListener('close', (event) => diagLog(`WS closed code=${event.code} ${host}`));
+    return socket;
+  };
+  Wrapped.prototype = Native.prototype;
+  for (const key of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) Wrapped[key] = Native[key];
+  window.WebSocket = Wrapped;
+}
+
 async function buildClient(apiId, apiHash, session = '') {
   const id = Number(apiId);
   if (!Number.isInteger(id) || id <= 0 || !apiHash || apiHash.length < 20) {
     throw new Error('أدخل Telegram API ID وAPI HASH الصحيحين من my.telegram.org');
   }
+  installSocketDiagnostics();
+  diagLog('creating client');
   const client = new TelegramClient(new StringSession(session), id, apiHash, {
-    connectionRetries: 5,
+    connectionRetries: 2,
     requestRetries: 2,
-    timeout: 20,
+    timeout: 10,
     useWSS: true,
     autoReconnect: true,
   });
-  await client.connect();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('تعذر الاتصال بخوادم Telegram خلال 25 ثانية. انسخ السطور الظاهرة تحت الزر وأرسلها.')), 25000);
+  });
+  try {
+    await Promise.race([client.connect(), deadline]);
+    diagLog('connected to Telegram');
+  } catch (error) {
+    diagLog(`connect failed: ${error && error.message ? error.message : error}`);
+    client.disconnect().catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   return client;
 }
 
@@ -206,6 +257,7 @@ async function startQrLogin() {
   try {
     const apiId = $('api-id').value.trim();
     const apiHash = $('api-hash').value.trim();
+    diagLog(`UA ${navigator.userAgent.slice(0, 90)}`);
     const client = await buildClient(apiId, apiHash, '');
     state.client = client;
     state.apiId = Number(apiId);
@@ -222,6 +274,7 @@ async function startQrLogin() {
             width: 224, margin: 1, color: { dark: '#101827', light: '#ffffff' },
           });
           $('qr-status').textContent = 'بانتظار مسح الرمز والموافقة من الجهاز المسجل…';
+          diagLog('QR token received');
           busy(button, true, 'بانتظار الموافقة…');
         },
         password: async (hint) => {
