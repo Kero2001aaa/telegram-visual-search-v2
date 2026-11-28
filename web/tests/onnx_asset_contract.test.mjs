@@ -46,3 +46,38 @@ test('reference UI distinguishes a searchable embedding from failed detailed ana
   assert.ok(app.includes('متجه البحث جاهز'));
   assert.ok(app.includes("item.analysis_status === 'failed'"));
 });
+
+
+test('analysis progress callbacks expose actual Transformer model-file loading progress', () => {
+  assert.ok(analysis.includes('createModelProgressCallback'));
+  assert.ok(analysis.includes('progress_callback,'));
+  assert.ok(analysis.includes('stage: \'model_download\''));
+  assert.ok(analysis.includes('stage: \'model_ready\''));
+});
+
+test('analysis progress reports each Florence task and each SigLIP facet', () => {
+  assert.ok(analysis.includes('stage: \'florence_task_start\''));
+  assert.ok(analysis.includes('stage: \'florence_task_done\''));
+  assert.ok(analysis.includes('stage: \'facet_start\''));
+  assert.ok(analysis.includes('stage: \'facet_done\''));
+  assert.ok(analysis.includes('onProgress:'));
+});
+
+test('model test UI shows phase progress, individual file progress, activity log and elapsed time', () => {
+  for (const id of [
+    'analysis-test-progress',
+    'analysis-test-stage',
+    'analysis-test-percent',
+    'analysis-test-bar',
+    'analysis-test-file-label',
+    'analysis-test-file-bar',
+    'analysis-test-detail',
+    'analysis-test-activity',
+    'analysis-test-elapsed',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing progress UI element: ${id}`);
+  }
+  assert.ok(app.includes('function updateAnalysisTestProgress'));
+  assert.ok(app.includes('formatElapsed(context.startedAt)'));
+  assert.ok(app.includes('pushAnalysisTestActivity'));
+});
