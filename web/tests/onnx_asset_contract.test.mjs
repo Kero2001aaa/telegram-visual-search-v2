@@ -8,6 +8,7 @@ const moda = await readFile(new URL('../src/inference_moda.js', import.meta.url)
 const safety = await readFile(new URL('../src/inference_image_safety.js', import.meta.url), 'utf8');
 const webpack = await readFile(new URL('../webpack.config.js', import.meta.url), 'utf8');
 const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.url), 'utf8');
+const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
 const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
 
@@ -124,7 +125,9 @@ test('SigLIP batches the full facet vocabulary into one image classification pas
   assert.ok(analysis.includes('max_length: 64'));
   assert.ok(analysis.includes('const modelOutput = await model({ ...textInputs, ...imageInputs })'));
   assert.ok(analysis.includes('const logits = modelOutput.logits_per_image'));
-  assert.ok(analysis.includes('1 / (1 + Math.exp(-value))'));
-  assert.ok(analysis.includes('independent_sigmoid_similarity_score'));
+  assert.ok(analysis.includes('scoresFromSiglipLogits(labels, logits)'));
+  assert.ok(analysis.includes('rankSiglipFacetEntries(entries, scoreByLabel, 8)'));
+  assert.ok(siglipScoring.includes('1 / (1 + Math.exp(-value))'));
+  assert.ok(siglipScoring.includes('independent_sigmoid_similarity_score'));
   assert.ok(!analysis.includes("pipeline('zero-shot-image-classification'"));
 });
