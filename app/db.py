@@ -142,8 +142,17 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
             perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
             annotation_json=visual_assets.annotation_json || EXCLUDED.annotation_json,
             attributes_json=visual_assets.attributes_json || EXCLUDED.attributes_json,
-            analysis_status=CASE WHEN EXCLUDED.source_type='reference' THEN 'ready' ELSE visual_assets.analysis_status END,
-            analysis_error=NULL,
+            analysis_status=CASE
+                WHEN EXCLUDED.source_type='reference'
+                  AND NULLIF(EXCLUDED.annotation_json->>'analysis_error','') IS NOT NULL THEN 'failed'
+                WHEN EXCLUDED.source_type='reference' THEN 'ready'
+                ELSE visual_assets.analysis_status
+            END,
+            analysis_error=CASE
+                WHEN EXCLUDED.source_type='reference'
+                  THEN NULLIF(LEFT(EXCLUDED.annotation_json->>'analysis_error',1000),'')
+                ELSE NULL
+            END,
             analysis_updated_at=NOW(),
             updated_at=NOW()
         WHERE visual_assets.source_type=EXCLUDED.source_type
