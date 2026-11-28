@@ -20,3 +20,8 @@ python models/verify_moda_onnx.py --weights weights/moda/model.safetensors --onn
 The verification command compares PyTorch and ONNX outputs on the same deterministic input batch. Do not activate this encoder or mix its vectors with FashionCLIP until this parity check passes and a labeled in-domain retrieval evaluation has been completed.
 
 The exported ONNX file is a local artifact. Do not upload it to Render, Git, or the shared database. The browser integration and per-model indexing/search activation are separate gates.
+
+
+## Current integration status
+
+This PR adds the reproducible export and numerical parity gate only. It intentionally does not switch production indexing/search to MODA yet. The next integration gate must add local ONNX model persistence on the laptop, use the same MODA preprocessing for both reference and Telegram candidate images, store MODA vectors under the separate model key, and allow search to select only vectors from that model identity. Do not infer that this gate has passed from the export scripts or CI contract tests.
