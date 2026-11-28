@@ -561,11 +561,15 @@ function humanReadableCaption(result) {
 
 export async function analyzeFashionImage(blob, options = {}) {
   const onProgress = options.onProgress;
+  const now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
+  const analysisStartedAt = now();
+  let phaseStartedAt = analysisStartedAt;
   reportAnalysisProgress(onProgress, {
     stage: 'image_prepare', percent: 2, message: 'قراءة الصورة وتجهيزها للاختبار',
   });
   const dimensions = await getDimensions(blob);
   const image = await RawImage.fromBlob(blob);
+  const imagePreparationMs = Math.round(now() - phaseStartedAt);
   reportAnalysisProgress(onProgress, {
     stage: 'image_ready', percent: 4, message: 'الصورة جاهزة؛ بدء تحميل محرك التحليل',
   });
@@ -573,9 +577,14 @@ export async function analyzeFashionImage(blob, options = {}) {
     ? ['<DETAILED_CAPTION>']
     : ['<MORE_DETAILED_CAPTION>', '<DENSE_REGION_CAPTION>', '<OCR_WITH_REGION>', '<OD>'];
   const requireWebGPU = options.requireWebGPU === true;
+  phaseStartedAt = now();
   const outputs = await runFlorenceTasks(image, tasks, onProgress, requireWebGPU);
+  const florenceInferenceMs = Math.round(now() - phaseStartedAt);
   let facets = {};
+  phaseStartedAt = now();
   if (options.facets !== false) facets = await classifyFacets(image, onProgress, requireWebGPU);
+  const siglipInferenceMs = options.facets === false ? 0 : Math.round(now() - phaseStartedAt);
+  phaseStartedAt = now();
   const caption = humanReadableCaption(outputs);
   const denseRegions = parseBoxes(outputs['<DENSE_REGION_CAPTION>'], '<DENSE_REGION_CAPTION>');
   const detections = parseBoxes(outputs['<OD>'], '<OD>');
@@ -637,6 +646,8 @@ export async function analyzeFashionImage(blob, options = {}) {
   })));
   const ocr = outputs['<OCR_WITH_REGION>']?.['<OCR_WITH_REGION>'] ?? outputs['<OCR>'] ?? null;
   const detailedDescription = buildDetailedDescription(caption, facets, garmentRegions, detections, ocr);
+  const regionAndEmbeddingMs = Math.round(now() - phaseStartedAt);
+  const totalInferenceMs = Math.round(now() - analysisStartedAt);
   reportAnalysisProgress(onProgress, {
     stage: 'analysis_complete', percent: 100,
     message: 'اكتمل Florence-2 وSigLIP وتجميع النتائج',
@@ -653,6 +664,13 @@ export async function analyzeFashionImage(blob, options = {}) {
     facets,
     attributes,
     crop_embeddings: crops,
+    performance: {
+      total_ms: totalInferenceMs,
+      image_preparation_ms: imagePreparationMs,
+      florence_ms: florenceInferenceMs,
+      siglip_ms: siglipInferenceMs,
+      region_analysis_and_crop_embeddings_ms: regionAndEmbeddingMs,
+    },
     provenance: {
       annotator_type: 'model',
       model_ids: [FLORENCE_ID, ...(options.facets === false ? [] : [SIGLIP_ID])],
