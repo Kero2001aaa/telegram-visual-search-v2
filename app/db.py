@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -35,6 +36,87 @@ async def initialize(pool: asyncpg.Pool) -> None:
 
 def vector_literal(values: list[float]) -> str:
     return "[" + ",".join(format(float(value), ".8g") for value in values) + "]"
+
+
+
+def _parse_vector(value: Any) -> list[float]:
+    if isinstance(value, (list, tuple)):
+        result = [float(item) for item in value]
+    else:
+        text = str(value).strip()
+        if not (text.startswith("[") and text.endswith("]")):
+            raise ValueError("Stored vector has an invalid format")
+        result = [float(item) for item in text[1:-1].split(",") if item.strip()]
+    if len(result) != 512 or any(not math.isfinite(item) for item in result):
+        raise ValueError("Stored reference vector is invalid")
+    norm = math.sqrt(sum(item * item for item in result))
+    if not 0.98 <= norm <= 1.02:
+        raise ValueError("Stored reference vector is not L2-normalized")
+    return result
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+async def get_reference_search_data(
+    pool: asyncpg.Pool,
+    reference_key: str,
+    model_key: str,
+    model_revision: str,
+    preprocessing_key: str,
+) -> dict[str, Any] | None:
+    """Load a reference's query vector/crops from its persisted model-specific index."""
+    async with pool.acquire() as connection:
+        rows = await connection.fetch(
+            """SELECT a.id AS asset_id, a.storage_key, a.analysis_status,
+                      a.attributes_json,
+                      e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
+               FROM visual_assets a
+               JOIN visual_asset_embeddings e ON e.asset_id=a.id
+               WHERE a.source_type='reference' AND a.reference_key=$1
+                 AND a.storage_key IS NOT NULL AND a.analysis_status='ready'
+                 AND e.model_key=$2 AND e.model_revision=$3
+                 AND e.preprocessing_key=$4
+               ORDER BY CASE WHEN e.embedding_kind='global' THEN 0 ELSE 1 END,
+                        e.crop_index
+               LIMIT 7""",
+            reference_key, model_key, model_revision, preprocessing_key,
+        )
+    if not rows:
+        return None
+    global_vector = None
+    crop_vectors: list[list[float]] = []
+    asset_id = None
+    attributes: dict[str, Any] = {}
+    for row in rows:
+        item = dict(row)
+        asset_id = int(item["asset_id"])
+        attributes = _json_object(item.get("attributes_json"))
+        vector = _parse_vector(item["vector_text"])
+        if item["embedding_kind"] == "global":
+            global_vector = vector
+        else:
+            crop_vectors.append(vector)
+    if global_vector is None:
+        return None
+    return {
+        "asset_id": asset_id,
+        "query_embedding": global_vector,
+        "query_crop_embeddings": crop_vectors[:6],
+        "query_attributes": attributes,
+        "model_key": model_key,
+        "model_revision": model_revision,
+        "preprocessing_key": preprocessing_key,
+    }
 
 
 async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) -> int:
@@ -147,8 +229,8 @@ async def search_assets(
     preprocessing_key: str,
     top_k: int,
 ) -> list[dict[str, Any]]:
-    if not chat_ids:
-        return []
+    # An empty scope means all indexed Telegram conversations. This supports
+    # mobile search without requiring a local Telegram session/dialog list.
     by_asset: dict[int, dict[str, Any]] = {}
     async with pool.acquire() as connection:
         async with connection.transaction():
@@ -165,7 +247,7 @@ async def search_assets(
                    WHERE e.model_key=$2 AND e.model_revision=$3
                      AND e.preprocessing_key=$4 AND e.embedding_kind='global'
                      AND a.source_type='telegram_message'
-                     AND a.chat_id = ANY($5::bigint[])
+                     AND (cardinality($5::bigint[]) = 0 OR a.chat_id = ANY($5::bigint[]))
                    ORDER BY e.embedding <=> $1::vector
                    LIMIT $6""",
                 vector_literal(query_vector), model_key, model_revision,
@@ -202,7 +284,7 @@ async def search_assets(
                            AND e.preprocessing_key=$4
                            AND e.embedding_kind IN ('garment_crop','region_crop')
                            AND scope_asset.source_type='telegram_message'
-                           AND scope_asset.chat_id=ANY($6::bigint[])
+                           AND (cardinality($6::bigint[]) = 0 OR scope_asset.chat_id=ANY($6::bigint[]))
                          ORDER BY e.embedding <=> $1::vector
                          LIMIT $5
                        ), best AS (
@@ -219,7 +301,8 @@ async def search_assets(
                        LEFT JOIN visual_asset_embeddings ge ON ge.asset_id=a.id
                          AND ge.model_key=$2 AND ge.model_revision=$3
                          AND ge.preprocessing_key=$4 AND ge.embedding_kind='global'
-                       WHERE a.source_type='telegram_message' AND a.chat_id=ANY($6::bigint[])
+                       WHERE a.source_type='telegram_message'
+                         AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
                        ORDER BY best.distance LIMIT $7""",
                     vector_literal(crop_vector), model_key, model_revision,
                     preprocessing_key, max(top_k * 4, 100), chat_ids, top_k, vector_literal(query_vector),

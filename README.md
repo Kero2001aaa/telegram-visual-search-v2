@@ -4,6 +4,8 @@ A clean rebuild of the Telegram visual-search PWA. It indexes images from Telegr
 
 ## What is implemented
 
+- Mobile search can use a saved reference ID. The API loads its model-versioned global/crop embeddings and attributes from PostgreSQL; an empty chat scope searches all indexed Telegram conversations without a local Telegram session or browser model download.
+
 - Shared reference images are stored as private objects in Neon Object Storage. The database stores object keys and metadata; authenticated same-origin routes retrieve the bytes. References uploaded from one browser are visible on another browser after login. The laptop performs local model analysis; unprocessed references remain queued.
 
 - Browser-side Telegram QR login using Teleproto/MTProto (maintained GramJS-compatible fork with browser WebSocket transport). The Telegram `StringSession`, API ID/hash and account display data are encrypted in IndexedDB using AES-256-GCM with a non-extractable, browser-generated device key. The key and ciphertext remain in the same browser profile; these values are not sent to the application server. Existing v1 PBKDF2/app-password vaults are migrated locally after the next successful app unlock.

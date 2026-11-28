@@ -155,6 +155,28 @@ SEARCH_MODES = {
 }
 
 
+class ReferenceSearchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
+    search_mode: str = Field(default="same_outfit", max_length=80)
+    top_k: int = Field(default=60, ge=1, le=500)
+
+    @field_validator("selected_chat_ids")
+    @classmethod
+    def unique_optional_chat_ids(cls, values: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(values))
+        if any(value == 0 for value in deduped):
+            raise ValueError("Invalid chat ID")
+        return deduped
+
+    @field_validator("search_mode")
+    @classmethod
+    def supported_reference_search_mode(cls, value: str) -> str:
+        if value not in SEARCH_MODES:
+            raise ValueError("Unsupported search mode")
+        return value
+
+
 class SearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query_embedding: list[float] = Field(min_length=512, max_length=512)
@@ -544,6 +566,57 @@ async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
     all_references = bool(body.assets) and all(item.source_type == "reference" for item in body.assets)
     return {"ok": True, "asset_ids": asset_ids, "count": len(asset_ids),
             "stored_image_bytes": all_references}
+
+
+ACTIVE_REFERENCE_SEARCH_MODEL = {
+    "model_key": "fashionclip2_vision_512_v1",
+    "model_revision": "main",
+    "preprocessing_key": "fashionclip224_center_v1",
+}
+
+
+@app.post("/api/references/{reference_key}/search", dependencies=[Depends(require_access)])
+async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, pool: Pool):
+    """Search from persisted reference vectors; the browser sends only an ID and options."""
+    profile = ACTIVE_REFERENCE_SEARCH_MODEL
+    try:
+        query = await db.get_reference_search_data(
+            pool, str(reference_key),
+            profile["model_key"], profile["model_revision"], profile["preprocessing_key"],
+        )
+        if query is None:
+            raise HTTPException(
+                status_code=409,
+                detail="الصورة المرجعية لم يكتمل تحليلها أو لا تحتوي على embedding للنموذج النشط.",
+            )
+        items = await db.search_assets(
+            pool, query["query_embedding"], query["query_crop_embeddings"],
+            body.selected_chat_ids, query["model_key"], query["model_revision"],
+            query["preprocessing_key"], body.top_k,
+        )
+        ranked = []
+        for item in items:
+            score, components = rerank_candidate(
+                item["cosine_similarity"], query["query_attributes"],
+                item.get("attributes_json") or {}, body.search_mode,
+                crop_similarity=item.get("crop_similarity"),
+            )
+            item["ranking_score"] = score
+            item["score_components"] = components
+            item["score_type"] = "ranking_signal_not_probability"
+            ranked.append(item)
+        ranked.sort(key=lambda item: item["ranking_score"], reverse=True)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Reference vector search failed")
+        raise HTTPException(status_code=500, detail="فشل البحث البصري بالصورة المرجعية")
+    return {
+        "ok": True, "items": ranked, "count": len(ranked), "mode": body.search_mode,
+        "model_key": query["model_key"], "model_revision": query["model_revision"],
+        "score_semantics": "ranking_signal_not_probability",
+        "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
+    }
 
 
 @app.post("/api/search", dependencies=[Depends(require_access)])

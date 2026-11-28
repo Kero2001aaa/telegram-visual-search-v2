@@ -35,6 +35,8 @@ class _Connection:
         self.transactions_exited = 0
         self.fetchrow_calls = []
         self.fetchval_calls = []
+        self.fetch_calls = []
+        self.fetch_rows = []
         self.execute_calls = []
         self.reference_storage_key = None
 
@@ -48,6 +50,10 @@ class _Connection:
     async def fetchval(self, query, *args):
         self.fetchval_calls.append((query, args))
         return self.reference_storage_key
+
+    async def fetch(self, query, *args):
+        self.fetch_calls.append((query, args))
+        return self.fetch_rows
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
@@ -139,3 +145,62 @@ def test_reference_embedding_ingest_requires_locked_shared_storage_record():
     assert connection.fetchrow_calls == []
     assert connection.transactions_entered == 1
     assert connection.transactions_exited == 1
+
+
+
+def test_reference_search_loads_saved_global_and_crop_vectors_for_one_model():
+    connection = _Connection()
+    pool = _Pool(connection)
+    connection.fetch_rows = [
+        {
+            "asset_id": 7, "storage_key": "references/one/a.png", "analysis_status": "ready",
+            "attributes_json": '{"garment_categories":["dress"]}',
+            "embedding_kind": "global", "crop_index": -1,
+            "vector_text": "[" + ",".join(["1"] + ["0"] * 511) + "]",
+        },
+        {
+            "asset_id": 7, "storage_key": "references/one/a.png", "analysis_status": "ready",
+            "attributes_json": '{"garment_categories":["dress"]}',
+            "embedding_kind": "region_crop", "crop_index": 0,
+            "vector_text": "[" + ",".join(["0", "1"] + ["0"] * 510) + "]",
+        },
+    ]
+    result = asyncio.run(db.get_reference_search_data(
+        pool, "123e4567-e89b-12d3-a456-426614174000",
+        "fashionclip2_vision_512_v1", "main", "fashionclip224_center_v1",
+    ))
+    assert result["asset_id"] == 7
+    assert len(result["query_embedding"]) == 512
+    assert len(result["query_crop_embeddings"]) == 1
+    assert result["query_attributes"]["garment_categories"] == ["dress"]
+    query, args = connection.fetch_calls[0]
+    assert "a.storage_key IS NOT NULL" in query
+    assert "e.model_key=$2" in query
+    assert args[1] == "fashionclip2_vision_512_v1"
+
+
+def test_reference_search_requires_global_embedding():
+    connection = _Connection()
+    connection.fetch_rows = [{
+        "asset_id": 7, "storage_key": "references/one/a.png", "analysis_status": "ready",
+        "attributes_json": "{}", "embedding_kind": "region_crop", "crop_index": 0,
+        "vector_text": "[" + ",".join(["1"] + ["0"] * 511) + "]",
+    }]
+    result = asyncio.run(db.get_reference_search_data(
+        _Pool(connection), "123e4567-e89b-12d3-a456-426614174000",
+        "fashionclip2_vision_512_v1", "main", "fashionclip224_center_v1",
+    ))
+    assert result is None
+
+
+def test_empty_chat_filter_searches_all_indexed_telegram_assets():
+    connection = _Connection()
+    pool = _Pool(connection)
+    asyncio.run(db.search_assets(
+        pool, [1.0] + [0.0] * 511, [], [],
+        "fashionclip2_vision_512_v1", "main", "fashionclip224_center_v1", 25,
+    ))
+    query, args = connection.fetch_calls[0]
+    assert "cardinality($5::bigint[]) = 0" in query
+    assert args[4] == []
+    assert pool.acquisitions == 1

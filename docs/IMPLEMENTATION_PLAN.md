@@ -28,11 +28,12 @@
 - Delete both metadata and the corresponding object.
 - Gate: upload from one browser, list and download through authenticated API, restart/deploy persistence, filename/MIME/hash validation, cross-device user verification.
 
-## Phase 2 — mobile search against saved vectors
+## Phase 2 — mobile search against saved vectors (implementation in progress)
 
-- Add a server-side reference-search endpoint: phone sends only a reference identifier and search options; server loads its saved vector and attributes.
-- Permit searching all indexed chats when the phone has no Telegram session, while preserving optional selected-chat scoping.
-- Keep existing /api/search compatibility.
+- Add a server-side reference-search endpoint: phone sends only a reference identifier and search options; server loads its saved global vector, up to six crop/region vectors and attributes.
+- An empty chat filter means all indexed Telegram conversations; a populated filter preserves selected-chat scoping.
+- Keep the existing /api/search endpoint as a compatibility path.
+- The mobile UI selects references by server-side embedding readiness, not by a local embedding object.
 - Gate: no model download or Telegram login on the phone for an already-indexed reference; existing desktop scan/search regressions remain green.
 
 ## Phase 3 — MODA primary visual encoder

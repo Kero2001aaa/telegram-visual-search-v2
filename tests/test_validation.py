@@ -140,3 +140,21 @@ def test_ready_endpoint_fails_closed_when_database_is_unavailable():
     client = TestClient(app)
     response = client.get("/ready")
     assert response.status_code == 503
+
+
+
+def test_reference_search_body_accepts_empty_scope_and_deduplicates_chat_ids():
+    from app.main import ReferenceSearchBody
+
+    assert ReferenceSearchBody().selected_chat_ids == []
+    scoped = ReferenceSearchBody(selected_chat_ids=[-100123, -100123])
+    assert scoped.selected_chat_ids == [-100123]
+
+
+def test_reference_search_body_rejects_zero_chat_id_and_unknown_payload_fields():
+    from app.main import ReferenceSearchBody
+
+    with pytest.raises(ValidationError):
+        ReferenceSearchBody(selected_chat_ids=[0])
+    with pytest.raises(ValidationError):
+        ReferenceSearchBody(query_embedding=unit_vector())
