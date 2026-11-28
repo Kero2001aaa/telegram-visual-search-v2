@@ -136,9 +136,9 @@ function fileAsBlob(file) {
 }
 
 async function persistTelegramVault() {
-  if (!state.appPassword || !state.client || !state.apiId || !state.apiHash) return;
+  if (!state.client || !state.apiId || !state.apiHash) return;
   const session = state.client.session.save();
-  await encryptVault(state.appPassword, {
+  await encryptVault('', {
     apiId: Number(state.apiId),
     apiHash: state.apiHash,
     session,
@@ -206,7 +206,7 @@ async function hydrateTelegramClient(vault) {
   const authorized = await client.checkAuthorization();
   if (!authorized) {
     await client.disconnect();
-    await localStore.clearVault();
+    await encryptVault('', { apiId: vault.apiId, apiHash: vault.apiHash, session: '', telegramUser: null });
     throw new Error('جلسة Telegram المحفوظة لم تعد صالحة. أنشئ QR جديدًا.');
   }
   state.client = client;
@@ -251,6 +251,15 @@ async function startQrLogin() {
     state.client = client;
     state.apiId = Number(apiId);
     state.apiHash = apiHash;
+    // Save valid API credentials before QR approval. A refresh during login
+    // must not force the user to re-enter these values.
+    await encryptVault('', {
+      apiId: state.apiId,
+      apiHash: state.apiHash,
+      session: '',
+      telegramUser: null,
+      savedAt: new Date().toISOString(),
+    });
 
     // Do not tell the user to scan until Telegram has actually returned a token.
     $('qr-area').classList.remove('hidden');
@@ -997,6 +1006,40 @@ async function deepInspect(item, reference) {
   } catch (error) { notify(error.message || 'فشل التحليل العميق', 'error'); }
 }
 
+async function restoreWorkspace(legacyPassphrase = '') {
+  $('unlock-panel').classList.add('hidden');
+  $('workspace').classList.remove('hidden');
+  await restoreReferences();
+  const selected = await localStore.getState('selected-chats');
+  if (Array.isArray(selected)) state.selectedChats = new Set(selected.map(String));
+  const activeJob = await localStore.getState('active-job');
+  if (activeJob) $('resume-scan').classList.remove('hidden');
+
+  const vault = await decryptVault(legacyPassphrase);
+  if (vault) {
+    $('api-id').value = vault.apiId || '';
+    $('api-hash').value = vault.apiHash || '';
+    if (vault.session) {
+      try {
+        await hydrateTelegramClient(vault);
+        notify('تم استعادة جلسة Telegram تلقائيًا من التخزين المحلي المشفّر.', 'success');
+      } catch (error) {
+        renderDisconnected();
+        notify(error.message, 'error');
+      }
+    } else {
+      renderDisconnected();
+      notify('تم استعادة Telegram API ID وAPI HASH. أنشئ QR لإكمال تسجيل الدخول.');
+    }
+  } else {
+    renderDisconnected();
+    notify('أدخل Telegram API ID وAPI HASH ثم أنشئ QR لتسجيل الدخول.');
+  }
+
+  const meta = await localStore.getState('dialog-meta');
+  if (meta && !state.dialogs.length) { state.dialogs = meta; renderChats(); }
+}
+
 async function unlockApp(event) {
   event.preventDefault();
   const password = $('app-password').value;
@@ -1005,30 +1048,8 @@ async function unlockApp(event) {
   try {
     await api('/api/auth/unlock', { method: 'POST', body: { password } });
     state.appPassword = password;
-    $('unlock-panel').classList.add('hidden');
-    $('workspace').classList.remove('hidden');
     $('app-password').value = '';
-    await restoreReferences();
-    const selected = await localStore.getState('selected-chats');
-    if (Array.isArray(selected)) state.selectedChats = new Set(selected.map(String));
-    const activeJob = await localStore.getState('active-job');
-    if (activeJob) $('resume-scan').classList.remove('hidden');
-    const vault = await decryptVault(password);
-    if (vault) {
-      try {
-        await hydrateTelegramClient(vault);
-        $('api-id').value = vault.apiId;
-        $('api-hash').value = vault.apiHash;
-        notify('تم فتح مساحة العمل واستعادة جلسة Telegram المشفّرة.', 'success');
-      } catch (error) {
-        renderDisconnected();
-        notify(error.message, 'error');
-      }
-    } else {
-      notify('أدخل Telegram API ID وAPI HASH ثم أنشئ QR لتسجيل الدخول.');
-    }
-    const meta = await localStore.getState('dialog-meta');
-    if (meta && !state.dialogs.length) { state.dialogs = meta; renderChats(); }
+    await restoreWorkspace(password);
   } catch (error) {
     notify(error.message || 'فشل فتح التطبيق', 'error');
   } finally { busy(button, false); }
@@ -1206,11 +1227,20 @@ async function initialize() {
   }
   checkModel().catch(() => {});
   try {
-    const response = await fetch('/health', { cache: 'no-store' });
-    const health = await response.json();
+    const health = await fetch('/health', { cache: 'no-store' }).then((response) => response.json());
     if (health.ok) setConnection(true, health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');
   } catch { setConnection(false, 'الخادم غير متصل'); }
-  $('start-scan').disabled = true;
+
+  // The HttpOnly access cookie survives page reloads. Reuse it instead of
+  // forcing the user through the password form on every refresh.
+  try {
+    await api('/api/state');
+    await restoreWorkspace('');
+  } catch {
+    $('workspace').classList.add('hidden');
+    $('unlock-panel').classList.remove('hidden');
+  }
+  $('start-scan').disabled = !state.client;
   $('run-search').disabled = true;
 }
 

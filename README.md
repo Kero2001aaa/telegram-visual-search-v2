@@ -4,7 +4,7 @@ A clean rebuild of the Telegram visual-search PWA. It indexes images from Telegr
 
 ## What is implemented
 
-- Browser-side Telegram QR login using Teleproto/MTProto (maintained GramJS-compatible fork with browser WebSocket transport). The Telegram `StringSession`, API ID/hash and account display data are encrypted in IndexedDB using PBKDF2-SHA256 (310,000 iterations) + AES-256-GCM, derived from the app password. They are not sent to the application server.
+- Browser-side Telegram QR login using Teleproto/MTProto (maintained GramJS-compatible fork with browser WebSocket transport). The Telegram `StringSession`, API ID/hash and account display data are encrypted in IndexedDB using AES-256-GCM with a non-extractable, browser-generated device key. The key and ciphertext remain in the same browser profile; these values are not sent to the application server. Existing v1 PBKDF2/app-password vaults are migrated locally after the next successful app unlock.
 - Local image download, decoding, image embedding and annotation. Candidate image bytes are not uploaded to the API; the backend receives metadata, JSON annotations and normalized 512-D vectors only.
 - PostgreSQL + pgvector storage, cosine HNSW indexes, global-image and region/crop embeddings, model/preprocessing version boundaries, and atomic 30-message batch ingest.
 - Search modes: exact visual match, same outfit, same category, similar style, same palette, same cut/different color, and garment-specific retrieval.
