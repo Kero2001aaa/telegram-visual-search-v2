@@ -1540,7 +1540,9 @@ async function renderResults(reference) {
     const inspect = document.createElement('button'); inspect.className = 'secondary'; inspect.textContent = 'تحليل عميق'; inspect.disabled = !state.client; inspect.title = state.client ? '' : 'التحليل العميق يحتاج اتصال Telegram على هذا الجهاز'; inspect.addEventListener('click', () => deepInspect(item, reference));
     const relevant = document.createElement('button'); relevant.className = 'secondary'; relevant.textContent = 'مطابق'; relevant.addEventListener('click', () => sendFeedback(reference.id, item, 'relevant'));
     const irrelevant = document.createElement('button'); irrelevant.className = 'danger-ghost'; irrelevant.textContent = 'غير مطابق'; irrelevant.addEventListener('click', () => sendFeedback(reference.id, item, 'irrelevant'));
-    actions.append(open, inspect, relevant, irrelevant);
+    actions.append(open);
+    if (!isMobileAnalysisDevice()) actions.append(inspect);
+    actions.append(relevant, irrelevant);
     card.append(image, copy, actions); target.append(card);
   }
 }
