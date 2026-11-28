@@ -390,6 +390,7 @@ async def state(request: Request):
 
 
 MAX_REFERENCE_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_REFERENCE_IMAGE_PIXELS = 40_000_000
 REFERENCE_IMAGE_FORMATS = {
     "JPEG": ("image/jpeg", ".jpg"),
     "PNG": ("image/png", ".png"),
@@ -429,6 +430,8 @@ async def upload_reference(
     mime_type, extension = details
     if width < 1 or height < 1 or width > 30000 or height > 30000:
         raise HTTPException(status_code=400, detail="أبعاد الصورة غير صالحة")
+    if width * height > MAX_REFERENCE_IMAGE_PIXELS:
+        raise HTTPException(status_code=413, detail="دقة الصورة أكبر من الحد المسموح (40 ميجابكسل)")
     if reference_key:
         try:
             reference_key = str(UUID(reference_key))
@@ -521,6 +524,8 @@ async def set_reference_analysis_status(
 async def ingest_asset(body: IngestBody, pool: Pool):
     try:
         asset_id = await db.upsert_asset_and_embeddings(pool, body.model_dump())
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error))
     except Exception:
         logger.exception("Asset ingest failed")
         raise HTTPException(status_code=500, detail="تعذر حفظ بيانات الصورة والفهرس المتجهي")

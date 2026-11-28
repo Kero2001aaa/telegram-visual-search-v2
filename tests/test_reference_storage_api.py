@@ -30,6 +30,7 @@ def test_reference_upload_stores_valid_image_and_returns_shared_metadata(monkeyp
 
     saved = {}
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(None))
 
     def upload(key, content, content_type):
         saved.update(key=key, content=content, content_type=content_type)
@@ -242,3 +243,61 @@ def test_ingest_reports_reference_bytes_as_stored_and_telegram_bytes_as_not_stor
 
     assert response.status_code == 200
     assert response.json()["stored_image_bytes"] is True
+
+
+
+def test_reference_upload_rejects_extreme_pixel_dimensions(monkeypatch):
+    import app.main as main
+
+    class FakeImage:
+        format = "PNG"
+        size = (10_000, 5_000)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def verify(self):
+            return None
+
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(None))
+    monkeypatch.setattr(main.Image, "open", lambda *args, **kwargs: FakeImage())
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references",
+            files={"file": ("huge.png", png_bytes(), "image/png")},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 413
+
+
+def test_reference_ingest_rejects_asset_without_shared_original(monkeypatch):
+    import app.main as main
+
+    async def reject_unstored(*args, **kwargs):
+        raise ValueError("Reference image must be uploaded to shared storage before indexing")
+
+    monkeypatch.setattr(main.db, "upsert_asset_and_embeddings", reject_unstored)
+    client = client_with_test_dependencies()
+    try:
+        response = client.post("/api/assets/ingest", json={
+            "source_type": "reference",
+            "asset_key": "ref:123e4567-e89b-12d3-a456-426614174000",
+            "reference_key": "123e4567-e89b-12d3-a456-426614174000",
+            "embeddings": [{
+                "model_key": "fashionclip2_vision_512_v1",
+                "model_revision": "main",
+                "preprocessing_key": "fashionclip224_center_v1",
+                "vector": [1.0] + [0.0] * 511,
+            }],
+        })
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 409

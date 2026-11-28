@@ -113,6 +113,15 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
 async def upsert_asset_and_embeddings(pool: asyncpg.Pool, payload: dict[str, Any]) -> int:
     async with pool.acquire() as connection:
         async with connection.transaction():
+            if payload["source_type"] == "reference":
+                storage_key = await connection.fetchval(
+                    """SELECT storage_key FROM visual_assets
+                       WHERE source_type='reference' AND reference_key=$1
+                       FOR UPDATE""",
+                    payload["reference_key"],
+                )
+                if not storage_key:
+                    raise ValueError("Reference image must be uploaded to shared storage before indexing")
             return await _upsert_asset_on_connection(connection, payload)
 
 
