@@ -4,6 +4,8 @@ A clean rebuild of the Telegram visual-search PWA. It indexes images from Telegr
 
 ## What is implemented
 
+- Shared reference images are stored as private objects in Neon Object Storage. The database stores object keys and metadata; authenticated same-origin routes retrieve the bytes. References uploaded from one browser are visible on another browser after login. The laptop performs local model analysis; unprocessed references remain queued.
+
 - Browser-side Telegram QR login using Teleproto/MTProto (maintained GramJS-compatible fork with browser WebSocket transport). The Telegram `StringSession`, API ID/hash and account display data are encrypted in IndexedDB using AES-256-GCM with a non-extractable, browser-generated device key. The key and ciphertext remain in the same browser profile; these values are not sent to the application server. Existing v1 PBKDF2/app-password vaults are migrated locally after the next successful app unlock.
 - Local image download, decoding, image embedding and annotation. Candidate image bytes are not uploaded to the API; the backend receives metadata, JSON annotations and normalized 512-D vectors only.
 - PostgreSQL + pgvector storage, cosine HNSW indexes, global-image and region/crop embeddings, model/preprocessing version boundaries, and atomic 30-message batch ingest.
@@ -104,3 +106,18 @@ npm --prefix web run build
 - iOS browser process suspension can interrupt a running scan. The app commits progress after each page and can resume when reopened; it cannot keep executing JavaScript while the browser/app is fully suspended.
 - A 353 MB model and multiple deep-analysis models can exhaust mobile storage/memory. Download and analyze in small runs. Fast scan mode uses FashionCLIP only.
 - Search quality must be measured on your own reviewed relevance examples. No recall/precision target is claimed from the four provisional seed annotations.
+
+
+## Shared reference storage
+
+The application uses the private Neon Object Storage bucket configured by
+REFERENCE_STORAGE_ENDPOINT, REFERENCE_STORAGE_REGION,
+REFERENCE_STORAGE_ACCESS_KEY_ID, REFERENCE_STORAGE_SECRET_ACCESS_KEY,
+and REFERENCE_STORAGE_BUCKET. These credentials are server-only and must
+never be exposed to the browser or committed to Git. The PWA uploads through
+an authenticated FastAPI endpoint; downloads also pass through an authenticated
+same-origin endpoint. Original reference image bytes are not stored in the
+Render filesystem or browser IndexedDB after migration.
+
+See docs/IMPLEMENTATION_PLAN.md for the staged MODA, department classification,
+NSFW analysis, mobile search and validation plan.

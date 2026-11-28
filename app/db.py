@@ -60,6 +60,9 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
             perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
             annotation_json=EXCLUDED.annotation_json,
             attributes_json=EXCLUDED.attributes_json,
+            analysis_status=CASE WHEN EXCLUDED.source_type='reference' THEN 'ready' ELSE visual_assets.analysis_status END,
+            analysis_error=NULL,
+            analysis_updated_at=NOW(),
             updated_at=NOW()
         WHERE visual_assets.source_type=EXCLUDED.source_type
           AND ((EXCLUDED.source_type='reference' AND visual_assets.reference_key=EXCLUDED.reference_key)
@@ -110,6 +113,15 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
 async def upsert_asset_and_embeddings(pool: asyncpg.Pool, payload: dict[str, Any]) -> int:
     async with pool.acquire() as connection:
         async with connection.transaction():
+            if payload["source_type"] == "reference":
+                storage_key = await connection.fetchval(
+                    """SELECT storage_key FROM visual_assets
+                       WHERE source_type='reference' AND reference_key=$1
+                       FOR UPDATE""",
+                    payload["reference_key"],
+                )
+                if not storage_key:
+                    raise ValueError("Reference image must be uploaded to shared storage before indexing")
             return await _upsert_asset_on_connection(connection, payload)
 
 
@@ -377,5 +389,104 @@ async def update_asset_annotation(pool: asyncpg.Pool, asset_id: int, annotation:
         result = await connection.execute(
             "UPDATE visual_assets SET annotation_json=$2::jsonb,attributes_json=$3::jsonb,updated_at=NOW() WHERE id=$1",
             asset_id, json.dumps(annotation, ensure_ascii=False), json.dumps(attributes, ensure_ascii=False),
+        )
+    return result.endswith("1")
+
+
+
+async def create_reference_asset(
+    pool: asyncpg.Pool,
+    *,
+    reference_key: str,
+    original_filename: str,
+    mime_type: str,
+    width: int,
+    height: int,
+    byte_size: int,
+    sha256: str,
+    storage_key: str,
+) -> int:
+    asset_key = f"ref:{reference_key}"
+    async with pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """INSERT INTO visual_assets (
+                   asset_key, source_type, reference_key, mime_type, width, height,
+                   byte_size, sha256, storage_key, original_filename,
+                   analysis_status, annotation_json, attributes_json
+               ) VALUES ($1,'reference',$2,$3,$4,$5,$6,$7,$8,$9,'pending','{}'::jsonb,'{}'::jsonb)
+               ON CONFLICT (asset_key) DO UPDATE SET
+                   mime_type=EXCLUDED.mime_type,
+                   width=EXCLUDED.width,
+                   height=EXCLUDED.height,
+                   byte_size=EXCLUDED.byte_size,
+                   sha256=EXCLUDED.sha256,
+                   storage_key=EXCLUDED.storage_key,
+                   original_filename=EXCLUDED.original_filename,
+                   analysis_status='pending',
+                   analysis_error=NULL,
+                   analysis_updated_at=NOW(),
+                   updated_at=NOW()
+               WHERE visual_assets.source_type='reference'
+                 AND visual_assets.reference_key=EXCLUDED.reference_key
+               RETURNING id""",
+            asset_key, reference_key, mime_type, width, height, byte_size,
+            sha256, storage_key, original_filename,
+        )
+    if row is None:
+        raise ValueError("Reference key belongs to a different asset identity")
+    return int(row["id"])
+
+
+async def list_reference_assets(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+    async with pool.acquire() as connection:
+        rows = await connection.fetch(
+            """SELECT a.reference_key AS id,
+                      COALESCE(a.original_filename, a.asset_key) AS name,
+                      a.mime_type, a.width, a.height, a.byte_size, a.sha256,
+                      a.analysis_status, a.analysis_error, a.created_at AS added_at,
+                      EXISTS (
+                          SELECT 1 FROM visual_asset_embeddings e
+                          WHERE e.asset_id=a.id AND e.embedding_kind='global'
+                      ) AS embedding_ready
+               FROM visual_assets a
+               WHERE a.source_type='reference'
+               ORDER BY a.created_at, a.id"""
+        )
+    return [dict(row) for row in rows]
+
+
+async def get_reference_storage_key(pool: asyncpg.Pool, reference_key: str) -> str | None:
+    async with pool.acquire() as connection:
+        return await connection.fetchval(
+            """SELECT storage_key FROM visual_assets
+               WHERE source_type='reference' AND reference_key=$1""",
+            reference_key,
+        )
+
+
+async def list_reference_storage_keys(pool: asyncpg.Pool) -> list[str]:
+    async with pool.acquire() as connection:
+        rows = await connection.fetch(
+            """SELECT storage_key FROM visual_assets
+               WHERE source_type='reference' AND storage_key IS NOT NULL"""
+        )
+    return [str(row["storage_key"]) for row in rows]
+
+
+async def update_reference_analysis_status(
+    pool: asyncpg.Pool,
+    reference_key: str,
+    status: str,
+    error: str | None = None,
+) -> bool:
+    if status not in {"pending", "processing", "failed"}:
+        raise ValueError("Unsupported reference analysis status")
+    async with pool.acquire() as connection:
+        result = await connection.execute(
+            """UPDATE visual_assets
+               SET analysis_status=$2, analysis_error=$3,
+                   analysis_updated_at=NOW(), updated_at=NOW()
+               WHERE source_type='reference' AND reference_key=$1""",
+            reference_key, status, error[:1000] if error else None,
         )
     return result.endswith("1")

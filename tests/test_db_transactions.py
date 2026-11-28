@@ -34,7 +34,9 @@ class _Connection:
         self.transactions_entered = 0
         self.transactions_exited = 0
         self.fetchrow_calls = []
+        self.fetchval_calls = []
         self.execute_calls = []
+        self.reference_storage_key = None
 
     def transaction(self):
         return _Transaction(self)
@@ -42,6 +44,10 @@ class _Connection:
     async def fetchrow(self, query, *args):
         self.fetchrow_calls.append((query, args))
         return {"id": 42}
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls.append((query, args))
+        return self.reference_storage_key
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
@@ -99,5 +105,37 @@ def test_batch_upsert_uses_one_connection_and_one_transaction(monkeypatch):
     assert ids == [101, 102, 103]
     assert seen == [item["asset_key"] for item in payloads]
     assert pool.acquisitions == 1
+    assert connection.transactions_entered == 1
+    assert connection.transactions_exited == 1
+
+
+
+def test_reference_embedding_ingest_requires_locked_shared_storage_record():
+    connection = _Connection()
+    pool = _Pool(connection)
+    payload = {
+        "source_type": "reference",
+        "asset_key": "ref:123e4567-e89b-12d3-a456-426614174000",
+        "reference_key": "123e4567-e89b-12d3-a456-426614174000",
+        "embeddings": [{
+            "model_key": "fashionclip2_vision_512_v1",
+            "model_revision": "main",
+            "preprocessing_key": "fashionclip224_center_v1",
+            "embedding_kind": "global",
+            "crop_index": -1,
+            "vector": [1.0] + [0.0] * 511,
+        }],
+    }
+
+    try:
+        asyncio.run(db.upsert_asset_and_embeddings(pool, payload))
+    except ValueError as error:
+        assert "uploaded to shared storage" in str(error)
+    else:
+        raise AssertionError("Reference without a stored original must not be indexed")
+
+    assert len(connection.fetchval_calls) == 1
+    assert "FOR UPDATE" in connection.fetchval_calls[0][0]
+    assert connection.fetchrow_calls == []
     assert connection.transactions_entered == 1
     assert connection.transactions_exited == 1

@@ -119,3 +119,17 @@ CREATE TABLE IF NOT EXISTS app_annotations (
 CREATE INDEX IF NOT EXISTS ix_annotations_asset ON app_annotations(asset_id,created_at DESC);
 
 -- Never persist Telegram OTP, 2FA password, StringSession, auth key, or candidate image bytes.
+
+
+-- Shared private reference image metadata. The image bytes are stored in the
+-- private object bucket; vectors and annotations remain in this canonical row.
+ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS storage_key TEXT;
+ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS original_filename TEXT;
+ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS analysis_status TEXT NOT NULL DEFAULT 'ready';
+ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS analysis_error TEXT;
+ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS analysis_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_visual_assets_storage_key
+    ON visual_assets(storage_key) WHERE storage_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_visual_assets_reference_status
+    ON visual_assets(analysis_status, updated_at DESC) WHERE source_type='reference';
