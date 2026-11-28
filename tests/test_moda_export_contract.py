@@ -68,3 +68,13 @@ def test_moda_verifier_uses_exported_backbone_preprocessing_profile():
     assert "image_transform_v2(preprocess_cfg, is_train=False)" in source
     assert "ViT-B-16-SigLIP" not in source
     assert "load_test_batch(args.images, preprocess)" in source
+
+def test_moda_and_safety_models_are_not_runtime_dependencies():
+    runtime = (ROOT / "requirements.txt").read_text()
+    model = (ROOT / "requirements-models.txt").read_text()
+    assert "torch>=2.6" in model
+    assert "open_clip_torch==4.2.2" in model
+    assert "torch" not in runtime
+    assert "onnxruntime" not in runtime
+
+
