@@ -38,13 +38,20 @@ jobs:
             }
           }
 
-      - name: Parse PowerShell script
-        shell: pwsh
+      - name: Validate ASCII encoding and parse with Windows PowerShell 5.1
+        shell: powershell
         run: |
+          $scriptPath = Join-Path $PWD 'windows/Start-VisualSearchHost.ps1'
+          $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
+          foreach ($byte in $bytes) {
+            if ($byte -gt 127) {
+              throw 'Launcher must remain ASCII-only for Windows PowerShell 5.1 compatibility.'
+            }
+          }
           $tokens = $null
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'windows/Start-VisualSearchHost.ps1'),
+            $scriptPath,
             [ref]$tokens,
             [ref]$errors
           ) | Out-Null
@@ -53,7 +60,7 @@ jobs:
           }
 
       - name: Prepare persistent host folders without installing software
-        shell: pwsh
+        shell: powershell
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'telegram-visual-search-host'
           & (Join-Path $PWD 'windows/Start-VisualSearchHost.ps1') -RootPath $root -PrepareOnly

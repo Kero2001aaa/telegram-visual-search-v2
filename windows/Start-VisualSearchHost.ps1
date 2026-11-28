@@ -1,3 +1,5 @@
+# Keep this launcher ASCII-only so Windows PowerShell 5.1 can parse it
+# even when downloaded by a legacy CMD/PowerShell encoding combination.
 [CmdletBinding()]
 param(
     [string]$RootPath = 'G:\Visual Search',
@@ -22,7 +24,7 @@ function Resolve-VisualSearchBrowser {
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
 
     if (-not $candidates) {
-        throw 'لم يتم العثور على Google Chrome أو Microsoft Edge. ثبّت أحدهما أولًا، ثم أعد تشغيل هذا الملف.'
+        throw 'Google Chrome or Microsoft Edge was not found. Install one of them, then run this launcher again.'
     }
 
     return $candidates[0]
@@ -35,7 +37,7 @@ function Initialize-VisualSearchFolders {
     $driveRoot = [System.IO.Path]::GetPathRoot($fullPath)
 
     if (-not (Test-Path -LiteralPath $driveRoot -PathType Container)) {
-        throw "المسار $driveRoot غير متاح. تأكد أن قرص G: متصل."
+        throw "Drive root '$driveRoot' is not available. Make sure drive G: is connected."
     }
 
     $null = New-Item -ItemType Directory -Path $fullPath -Force
@@ -65,14 +67,14 @@ if (-not [Uri]::TryCreate($AppUrl, [UriKind]::Absolute, [ref]$parsedUrl) -or $pa
 $paths = Initialize-VisualSearchFolders -Path $RootPath
 
 Write-Host ''
-Write-Host 'Telegram Visual Search — Laptop Host' -ForegroundColor Cyan
+Write-Host 'Telegram Visual Search - Laptop Host' -ForegroundColor Cyan
 Write-Host "Root:      $($paths.RootPath)"
 Write-Host "Profile:   $($paths.ProfilePath)"
 Write-Host "Model dir: $($paths.ModelsPath)"
 Write-Host ''
 
 if ($PrepareOnly) {
-    Write-Host 'تم تجهيز المجلدات. لم يتم تشغيل المتصفح (PrepareOnly).' -ForegroundColor Green
+    Write-Host 'Folders are ready. Browser launch was skipped (PrepareOnly).' -ForegroundColor Green
     return
 }
 
@@ -89,8 +91,8 @@ $arguments = @(
 )
 
 Write-Host "Browser:   $browser"
-Write-Host 'سيتم حفظ جلسة Telegram وكاش النماذج وبيانات الموقع داخل BrowserProfile على G:.'
-Write-Host 'اترك نافذة المضيف مفتوحة أثناء الفهرسة والتحليل.'
+Write-Host 'Telegram session, model cache, and site data will be stored in BrowserProfile on drive G:.'
+Write-Host 'Keep this host browser window open while indexing and analysis are running.'
 Write-Host ''
 
 Start-Process -FilePath $browser -ArgumentList $arguments
