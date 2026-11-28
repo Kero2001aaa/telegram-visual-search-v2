@@ -29,14 +29,17 @@ module.exports = {
       {
         // Force cifrante (teleproto crypto) onto its pure JS backend.
         // Its WASM backend stalls the Telegram handshake on iOS Safari.
-        test: /[\\/]node_modules[\\/]cifrante[\\/]dist[\\/]cifrante\.(c|m)?js$/,
+        test: /[\\/]node_modules[\\/]cifrante[\\/]dist[\\/]cifrante\\.(c|m)?js$/,
         loader: path.resolve(__dirname, 'strip-cifrante-wasm.js'),
       },
     ],
   },
   plugins: [new CopyPlugin({ patterns: [
     { from: path.resolve(__dirname, 'public/models'), to: path.resolve(__dirname, '../app/static/models'), noErrorOnMissing: true },
-    { from: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist/*.wasm'), to: path.resolve(__dirname, '../app/static/ort'), noErrorOnMissing: true },
+    // ONNX Runtime Web needs both the WASM binary and its matching ESM loader.
+    // Copy all variants from the same installed package version to avoid ABI mismatch.
+    { from: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist/ort-wasm-*.wasm'), to: path.resolve(__dirname, '../app/static/ort') },
+    { from: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist/ort-wasm-*.mjs'), to: path.resolve(__dirname, '../app/static/ort') },
   ] })],
   experiments: { asyncWebAssembly: true },
   performance: { hints: 'warning', maxAssetSize: 2_000_000, maxEntrypointSize: 3_000_000 },
