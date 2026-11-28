@@ -128,3 +128,34 @@ NSFW analysis, mobile search and validation plan.
 ## Cross-device Telegram result previews
 
 For indexed Telegram candidates, the laptop uploads only a recompressed JPEG preview (maximum 320×420 pixels and 256 KiB) to the existing private Neon Object Storage bucket. The original candidate media remains in Telegram. Preview object keys are stored on the canonical visual_assets row and served through authenticated same-origin routes with private no-store response headers. No original Telegram candidate media is copied to the backend.
+
+
+## Laptop-only processing mode
+
+The Windows laptop is the sole Telegram and inference host. Mobile browsers are control surfaces only: they can upload reference images, submit or pause jobs, inspect results, and edit reference annotations. The mobile UI does not connect to Telegram, download model weights, or run inference.
+
+### Windows host setup
+
+1. Download [Install-VisualSearchHost.cmd](https://raw.githubusercontent.com/Kero2001aaa/telegram-visual-search-v2/feature/moda-onnx-encoder/windows/Install-VisualSearchHost.cmd) and save it to `G:\Visual Search`.
+2. Double-click `Install-VisualSearchHost.cmd`. It downloads `Start-VisualSearchHost.ps1` into the same folder and opens the app in an isolated Chrome or Edge profile.
+3. Sign in to the app on this laptop and connect Telegram once. The dedicated browser profile, encrypted Telegram vault, IndexedDB, Service Worker Cache Storage and model caches are held under `G:\Visual Search\BrowserProfile`; the Chromium disk cache is under `G:\Visual Search\BrowserCache`.
+4. Keep this host window open and the laptop awake while jobs are running. If Windows sleeps or the browser closes, work pauses; the server queue lease expires and the saved Telegram checkpoints let the host resume.
+
+The launcher uses an already-installed Google Chrome or Microsoft Edge. It does not install Python, Node.js, a second inference runtime, or another service. The `Models`, `Logs`, and `Backups` folders are reserved under `G:\Visual Search`. Browser-managed model files are physically stored inside the browser profile/cache directories on G:, not necessarily as loose ONNX files in the `Models` folder.
+
+### Model persistence
+
+FashionCLIP is downloaded once into the laptop browser's model cache during host setup. Image Safety is downloaded once if absent. Florence-2 and SigLIP are cached by Transformers.js when first used. MODA remains an explicit local ONNX + manifest import because the validated export artifact is distributed separately; download the ONNX and manifest into `G:\Visual Search\Models` and import them from the laptop's Models section. Reopening the dedicated host profile reuses the saved cache. Clearing the browser profile or its site data removes these caches.
+
+### Worker queue and controls
+
+- The API and PostgreSQL keep the durable job queue, checkpoints, host registration, and a 60-second renewable worker lease.
+- A random host token is generated on the laptop and only its SHA-256 hash is stored server-side. Endpoints that ingest embeddings, previews, or scan checkpoints require this host token.
+- Mobile pause is a request, not an immediate status flip. The laptop finishes the current image/page boundary, stores the checkpoint, and then marks the job paused. Resume is only accepted after that confirmed pause.
+- If the host disappears while running, its lease expires and another poll from the registered host can reclaim the running job from its last saved checkpoint.
+
+### Verification
+
+CI runs Python and JavaScript tests, syntax checks, the production Webpack build, and a separate PostgreSQL 17 + pgvector integration suite. The database integration test applies the schema twice and exercises host registration, queue claim, heartbeat, checkpoints, pause-request, confirmed pause and resume. A Windows runner also parses the PowerShell launcher and tests its directory preparation mode.
+
+Hosted tests do not replace final testing with the user's Telegram account and physical Windows/iPhone/Android devices. Those real-device checks are required before claiming the complete deployed workflow has been accepted.

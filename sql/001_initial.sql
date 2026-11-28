@@ -64,6 +64,15 @@ CREATE INDEX IF NOT EXISTS hnsw_fashionclip_garment_cosine
     WITH (m=16, ef_construction=64)
     WHERE model_key='fashionclip2_vision_512_v1' AND embedding_kind IN ('garment_crop','region_crop');
 
+CREATE INDEX IF NOT EXISTS hnsw_moda_global_cosine
+    ON visual_asset_embeddings USING hnsw (embedding vector_cosine_ops)
+    WITH (m=16, ef_construction=64)
+    WHERE model_key='moda_fashion_distilled_512d_v1' AND embedding_kind='global';
+CREATE INDEX IF NOT EXISTS hnsw_moda_garment_cosine
+    ON visual_asset_embeddings USING hnsw (embedding vector_cosine_ops)
+    WITH (m=16, ef_construction=64)
+    WHERE model_key='moda_fashion_distilled_512d_v1' AND embedding_kind IN ('garment_crop','region_crop');
+
 CREATE TABLE IF NOT EXISTS search_jobs (
     id UUID PRIMARY KEY,
     title TEXT NOT NULL DEFAULT 'Visual search',
@@ -138,3 +147,29 @@ CREATE INDEX IF NOT EXISTS ix_visual_assets_reference_status
 -- Small, recompressed previews for cross-device result rendering. Original
 -- Telegram media remains in Telegram and is never copied to object storage.
 ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS preview_storage_key TEXT;
+
+
+-- A single registered laptop processes every inference and Telegram scan job.
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS max_messages INTEGER NOT NULL DEFAULT 2000;
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS analysis_depth TEXT NOT NULL DEFAULT 'deep'
+    CHECK (analysis_depth IN ('fast','deep'));
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS worker_lease_until TIMESTAMPTZ;
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS pause_requested BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS processing_host (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    token_hash CHAR(64) NOT NULL,
+    host_label TEXT NOT NULL DEFAULT 'Windows laptop',
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS telegram_dialogs (
+    chat_id BIGINT PRIMARY KEY,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('group','channel')),
+    username TEXT,
+    entity_class TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_telegram_dialogs_title ON telegram_dialogs(title);

@@ -158,3 +158,63 @@ def test_reference_search_body_rejects_zero_chat_id_and_unknown_payload_fields()
         ReferenceSearchBody(selected_chat_ids=[0])
     with pytest.raises(ValidationError):
         ReferenceSearchBody(query_embedding=unit_vector())
+
+def test_reference_search_body_accepts_only_registered_embedding_models():
+    from app.main import ReferenceSearchBody
+
+    moda = ReferenceSearchBody(model_key="moda_fashion_distilled_512d_v1")
+    fallback = ReferenceSearchBody()
+    assert moda.model_key == "moda_fashion_distilled_512d_v1"
+    assert fallback.model_key == "fashionclip2_vision_512_v1"
+
+    with pytest.raises(ValidationError):
+        ReferenceSearchBody(model_key="unregistered_model")
+
+
+def test_models_endpoint_lists_separate_modas_search_profile():
+    client = TestClient(app)
+    response = client.get("/api/models")
+    assert response.status_code == 200
+    profiles = {item["key"]: item for item in response.json()["embedding_models"]}
+    assert profiles["fashionclip2_vision_512_v1"]["role"] == "fallback"
+    moda = profiles["moda_fashion_distilled_512d_v1"]
+    assert moda["dimensions"] == 512
+    assert moda["preprocessing_key"] == "moda_siglip224_squash_bicubic_v1"
+    assert moda["local_onnx_import_required"] is True
+
+
+
+
+def test_create_job_accepts_worker_options_and_rejects_invalid_analysis_depth():
+    from app.main import CreateJobBody
+
+    body = CreateJobBody(selected_chat_ids=[-100123], max_messages=0, analysis_depth="fast")
+    assert body.max_messages == 0
+    assert body.analysis_depth == "fast"
+    with pytest.raises(ValidationError):
+        CreateJobBody(selected_chat_ids=[-100123], analysis_depth="local-only")
+
+
+def test_host_registration_body_validates_token_length():
+    from app.main import HostRegistrationBody
+
+    body = HostRegistrationBody(token="x" * 48)
+    assert body.host_label == "Windows laptop"
+    with pytest.raises(ValidationError):
+        HostRegistrationBody(token="short")
+
+
+def test_telegram_dialog_sync_rejects_zero_and_duplicate_ids():
+    from app.main import TelegramDialogItem, TelegramDialogsBody
+
+    with pytest.raises(ValidationError):
+        TelegramDialogItem(id=0, title="Invalid", kind="group")
+    item = TelegramDialogItem(id=-100123, title="Group", kind="group")
+    with pytest.raises(ValidationError):
+        TelegramDialogsBody(items=[item, item])
+
+
+def test_job_status_allows_requeue_for_mobile_resume():
+    from app.main import JobStatusBody
+
+    assert JobStatusBody(status="queued").status == "queued"

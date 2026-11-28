@@ -1,0 +1,96 @@
+[CmdletBinding()]
+param(
+    [string]$RootPath = 'G:\Visual Search',
+    [string]$AppUrl = 'https://telegram-visual-search-v2.onrender.com',
+    [switch]$PrepareOnly
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Resolve-VisualSearchBrowser {
+    $programFiles = [Environment]::GetFolderPath('ProgramFiles')
+    $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+
+    $candidates = @(
+        (Join-Path $programFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $programFilesX86 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $localAppData 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $programFiles 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $programFilesX86 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $localAppData 'Microsoft\Edge\Application\msedge.exe')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+
+    if (-not $candidates) {
+        throw 'لم يتم العثور على Google Chrome أو Microsoft Edge. ثبّت أحدهما أولًا، ثم أعد تشغيل هذا الملف.'
+    }
+
+    return $candidates[0]
+}
+
+function Initialize-VisualSearchFolders {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    $driveRoot = [System.IO.Path]::GetPathRoot($fullPath)
+
+    if (-not (Test-Path -LiteralPath $driveRoot -PathType Container)) {
+        throw "المسار $driveRoot غير متاح. تأكد أن قرص G: متصل."
+    }
+
+    $null = New-Item -ItemType Directory -Path $fullPath -Force
+    foreach ($folder in @('BrowserProfile', 'BrowserCache', 'Models', 'Logs', 'Backups')) {
+        $null = New-Item -ItemType Directory -Path (Join-Path $fullPath $folder) -Force
+    }
+
+    return [pscustomobject]@{
+        RootPath     = $fullPath
+        ProfilePath  = Join-Path $fullPath 'BrowserProfile'
+        BrowserCache = Join-Path $fullPath 'BrowserCache'
+        ModelsPath   = Join-Path $fullPath 'Models'
+        LogsPath     = Join-Path $fullPath 'Logs'
+        BackupsPath  = Join-Path $fullPath 'Backups'
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($AppUrl)) {
+    throw 'AppUrl cannot be empty.'
+}
+
+$parsedUrl = $null
+if (-not [Uri]::TryCreate($AppUrl, [UriKind]::Absolute, [ref]$parsedUrl) -or $parsedUrl.Scheme -ne 'https') {
+    throw 'AppUrl must be an absolute HTTPS URL.'
+}
+
+$paths = Initialize-VisualSearchFolders -Path $RootPath
+
+Write-Host ''
+Write-Host 'Telegram Visual Search — Laptop Host' -ForegroundColor Cyan
+Write-Host "Root:      $($paths.RootPath)"
+Write-Host "Profile:   $($paths.ProfilePath)"
+Write-Host "Model dir: $($paths.ModelsPath)"
+Write-Host ''
+
+if ($PrepareOnly) {
+    Write-Host 'تم تجهيز المجلدات. لم يتم تشغيل المتصفح (PrepareOnly).' -ForegroundColor Green
+    return
+}
+
+$browser = Resolve-VisualSearchBrowser
+$arguments = @(
+    ('--user-data-dir="' + $paths.ProfilePath + '"'),
+    ('--disk-cache-dir="' + $paths.BrowserCache + '"'),
+    ('--app="' + $AppUrl + '"'),
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows'
+)
+
+Write-Host "Browser:   $browser"
+Write-Host 'سيتم حفظ جلسة Telegram وكاش النماذج وبيانات الموقع داخل BrowserProfile على G:.'
+Write-Host 'اترك نافذة المضيف مفتوحة أثناء الفهرسة والتحليل.'
+Write-Host ''
+
+Start-Process -FilePath $browser -ArgumentList $arguments

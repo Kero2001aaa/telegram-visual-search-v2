@@ -1,5 +1,5 @@
 {
-  "registry_version": "1.0.0",
+  "registry_version": "1.1.0",
   "active_embedding_model": {
     "model_key": "fashionclip2_vision_512_v1",
     "source_model": "patrickjohncyh/fashion-clip",
@@ -8,9 +8,17 @@
     "model_family": "CLIP ViT-B/32 fine-tuned for fashion domain",
     "license": "MIT (verify upstream model card and comply with upstream terms)",
     "input_name": "pixel_values",
-    "input_shape": [null, 3, 224, 224],
+    "input_shape": [
+      null,
+      3,
+      224,
+      224
+    ],
     "output_name": "image_embeds",
-    "output_shape": [null, 512],
+    "output_shape": [
+      null,
+      512
+    ],
     "embedding_dimensions": 512,
     "normalization": "L2",
     "distance_metric": "cosine",
@@ -18,11 +26,22 @@
     "index_type": "HNSW",
     "preprocessing": {
       "resize_shortest_edge": 224,
-      "center_crop": [224, 224],
+      "center_crop": [
+        224,
+        224
+      ],
       "rgb": true,
       "rescale": 0.00392156862745098,
-      "mean": [0.48145466, 0.4578275, 0.40821073],
-      "std": [0.26862954, 0.26130258, 0.27577711]
+      "mean": [
+        0.48145466,
+        0.4578275,
+        0.40821073
+      ],
+      "std": [
+        0.26862954,
+        0.26130258,
+        0.27577711
+      ]
     },
     "weights": {
       "download_command": "hf download Frapic/fashion-clip-onnx vision_model.onnx --local-dir weights/fashionclip",
@@ -30,7 +49,8 @@
       "bundled": false,
       "reason": "Large upstream model file; binary download unavailable in generation environment",
       "not_fine_tuned_on_user_telegram_data": true
-    }
+    },
+    "status": "existing_fallback"
   },
   "compatibility_rules": [
     "Never compare embeddings produced by different model keys or revisions.",
@@ -38,5 +58,33 @@
     "Use the same resize, crop, normalization and L2 normalization for query and indexed candidates.",
     "Do not treat cosine similarity as a calibrated probability.",
     "Keep global-image embeddings and garment-crop embeddings in separate embedding_kind namespaces."
+  ],
+  "available_embedding_models": [
+    {
+      "model_key": "moda_fashion_distilled_512d_v1",
+      "source_model": "HopitAI/moda-fashion-distilled-512d",
+      "architecture": "ViT-B-16-SigLIP + Linear(768,512)",
+      "license": "MIT",
+      "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+      "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+      "input_shape": [
+        null,
+        3,
+        224,
+        224
+      ],
+      "input_range": [
+        -1,
+        1
+      ],
+      "embedding_dimensions": 512,
+      "normalization": "L2",
+      "distance_metric": "cosine",
+      "weights_size_bytes_approx": 814000000,
+      "onnx_export_required": true,
+      "onnx_parity_required": true,
+      "activation_status": "not_activated",
+      "source_weights_sha256": "8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7"
+    }
   ]
 }

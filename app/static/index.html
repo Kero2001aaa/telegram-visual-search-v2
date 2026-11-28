@@ -19,6 +19,7 @@
         <p>Fashion intelligence · Private browser inference</p>
       </div>
       <div id="connection-state" class="status-pill offline"><span></span><b>غير متصل</b></div>
+      <div id="host-state" class="status-pill offline"><span></span><b>لم يتم تسجيل اللابتوب</b></div>
     </header>
 
         <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
@@ -74,7 +75,7 @@
 
       <section id="tab-scan" class="tab-panel hidden">
         <div class="section-head"><div><div class="eyebrow">LOCAL TELEGRAM SCAN</div><h2>فحص المجموعات والقنوات</h2></div><span class="badge neutral">استئناف تلقائي</span></div>
-        <p class="muted">يتم تنزيل الصور من Telegram إلى المتصفح مؤقتًا، ثم استخراج embedding وإرسال المتجه والبيانات الوصفية فقط إلى قاعدة البيانات. لن تُرفع ملفات الصور.</p>
+        <p class="muted">اللابتوب المسجل فقط يتصل بتيليجرام وينزّل الصور ويشغّل النماذج. الهاتف يرسل مهمة الفحص ويتابعها ويستطيع إيقافها مؤقتًا. لا تُنفّذ نماذج على الهاتف.</p>
         <div class="card inset">
           <div class="chat-toolbar"><label for="chat-search">اختيار المحادثات المسموح لك بالوصول إليها</label><input id="chat-search" placeholder="ابحث باسم المجموعة أو القناة"></div>
           <div class="selection-actions"><button id="select-all" class="link-button">تحديد الظاهر</button><button id="select-none" class="link-button">إلغاء التحديد</button><span id="selection-count" class="muted">0 محدد</span></div>
@@ -96,22 +97,45 @@
       <section id="tab-results" class="tab-panel hidden">
         <div class="section-head"><div><div class="eyebrow">VECTOR RETRIEVAL</div><h2>البحث البصري</h2></div><span class="badge success">FashionCLIP 512D</span></div>
         <div class="card inset">
-          <label for="query-reference">صورة المرجع</label><select id="query-reference"><option value="">اختر صورة تم تحليلها</option></select>
+          <div class="grid two">
+            <div><label for="search-model">نموذج البحث</label><select id="search-model"><option value="fashionclip2_vision_512_v1" selected>FashionCLIP 2.0 · احتياطي</option><option value="moda_fashion_distilled_512d_v1">MODA Fashion Distilled 512D</option></select></div>
+            <div><label for="query-reference">صورة المرجع</label><select id="query-reference"><option value="">اختر صورة تم تحليلها</option></select></div>
+          </div>
           <div class="grid two"><div><label for="search-mode">نوع التشابه</label><select id="search-mode">
             <option value="exact_visual_match">تطابق بصري دقيق</option><option value="same_outfit" selected>نفس الطقم</option><option value="same_category">نفس فئة الملابس</option><option value="similar_style">ستايل مشابه</option><option value="same_color_palette">نفس لوحة الألوان</option><option value="same_cut_different_color">نفس القَصّة مع لون مختلف</option><option value="garment_specific">قطعة ملابس محددة</option>
           </select></div><div><label for="result-limit">عدد النتائج</label><select id="result-limit"><option>20</option><option selected>60</option><option>100</option><option>200</option><option>500</option></select></div></div>
           <label>نطاق البحث</label><div id="search-chat-summary" class="fine-print">من دون تحديد مجموعات، سيبحث في كل الصور المفهرسة. يمكنك تضييق النطاق بتحديد مجموعات من قسم الفحص على جهاز متصل بتيليجرام.</div>
-          <div class="actions"><button id="run-search" class="primary" disabled>تنفيذ البحث</button></div>
+          <div class="actions"><button id="run-search" class="primary" disabled>تنفيذ البحث</button><button id="run-compare" class="secondary">مقارنة FashionCLIP وMODA</button></div>
         </div>
         <div id="results-meta" class="results-meta"></div>
         <div id="results-grid" class="results-grid"><p class="empty-state">لا توجد نتائج بعد.</p></div>
       </section>
 
       <section id="tab-models" class="tab-panel hidden">
-        <div class="section-head"><div><div class="eyebrow">ON-DEVICE AI</div><h2>إدارة النماذج</h2></div><span class="badge neutral">تحميل عند الحاجة</span></div>
+        <div class="section-head"><div><div class="eyebrow">LAPTOP AI HOST</div><h2>إدارة النماذج</h2></div><span class="badge neutral">اللابتوب فقط</span></div>
         <p class="muted">الأوزان الكبيرة ليست مضمنة في حزمة التطبيق. تُحمّل من مصادرها الرسمية إلى تخزين المتصفح/المجلد المخصص، ولا تُنسخ إلى قاعدة البيانات.</p>
         <div class="model-card"><div><strong>FashionCLIP 2.0 — Image Encoder</strong><small>512-d normalized image embeddings · ~353MB ONNX</small><small id="fashionclip-status" class="model-status">لم يتم التحقق بعد</small><small>التنزيل اختياري، ولا يُضمّن الملف داخل حزمة المصدر.</small></div><div class="actions"><button id="download-model" class="primary">تنزيل النموذج على هذا الجهاز</button><button id="check-model" class="secondary">فحص حالة النموذج</button></div></div>
+        <div class="model-card">
+          <div>
+            <strong>MODA Fashion Distilled 512D</strong>
+            <small>Local ONNX · 512D · model input is not uploaded to the server</small>
+            <small id="moda-status" class="model-status">جارٍ فحص التخزين المحلي…</small>
+          </div>
+          <div class="actions">
+            <input id="moda-model-files" type="file" accept=".onnx,.json" multiple hidden>
+            <button id="import-moda" class="secondary" type="button">استيراد ONNX + manifest</button>
+          </div>
+        </div>
         <div class="model-card"><div><strong>Florence-2-base-ft</strong><small>More detailed captions · dense regions · OCR with regions · object detection</small><small class="model-status">تنزيل متدرج عبر Transformers.js Cache</small></div><span class="badge neutral">Hugging Face</span></div>
+        <div class="model-card">
+          <div>
+            <strong>Image Safety Classifier S · NSFL / NSFW / SFW</strong>
+            <small>SwiftFormer · 6.1M parameters · 23.7MB ONNX · MIT</small>
+            <small id="safety-status" class="model-status">جارٍ فحص التخزين المحلي…</small>
+            <small>تحليل وصفي فقط؛ لا يخفي الصور ولا يحذفها ولا يوقف الفهرسة.</small>
+          </div>
+          <div class="actions"><button id="download-safety-model" class="secondary" type="button">تنزيل محرك السلامة</button></div>
+        </div>
         <div class="model-card"><div><strong>SigLIP base patch16 224</strong><small>Zero-shot visual facets and clothing attributes</small><small class="model-status">تنزيل متدرج عبر Transformers.js Cache</small></div><span class="badge neutral">Hugging Face</span></div>
         <div class="warning-note"><b>مهم على iPhone:</b> يعمل المسار الاحتياطي عبر WebAssembly CPU. WebGPU غير متاح في iOS Safari وفق مصفوفة دعم ONNX Runtime الحالية؛ التحليل التفصيلي قد يستغرق وقتًا أطول ويحتاج ذاكرة كافية. أغلق التبويبات الثقيلة أثناء تنزيل النماذج.</div>
         <div class="actions"><button id="release-models" class="danger-ghost">تحرير ذاكرة النماذج</button></div>
@@ -120,6 +144,18 @@
       <footer class="app-footer"><span>TVS v2.1.0</span><span>الصور المرجعية محفوظة سحابيًا · التحليل على اللابتوب</span><button id="lock-button" class="link-button">قفل التطبيق</button></footer>
     </div>
   </main>
+  <dialog id="reference-edit-dialog">
+    <form id="reference-edit-form" method="dialog" class="stack">
+      <h3>تعديل تحليل الصورة المرجعية</h3>
+      <p class="muted">عدّل JSON التحليل والسمات يدويًا. هذا التعديل لا يشغّل أي نموذج.</p>
+      <label for="reference-edit-json">تحليل الصورة (JSON)</label>
+      <textarea id="reference-edit-json" rows="16" spellcheck="false" required></textarea>
+      <div class="dialog-actions">
+        <button id="reference-edit-cancel" class="secondary" value="cancel">إلغاء</button>
+        <button class="primary" type="submit" value="save">حفظ التعديلات</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="input-dialog"><form method="dialog"><h3 id="dialog-title">تأكيد</h3><p id="dialog-message" class="muted"></p><label id="dialog-label" for="dialog-input">كلمة المرور</label><input id="dialog-input" type="password" autocomplete="off"><div class="dialog-actions"><button id="dialog-cancel" class="secondary" value="cancel">إلغاء</button><button id="dialog-confirm" class="primary" value="confirm">تأكيد</button></div></form></dialog>
   <script src="/static/app.bundle.js" defer></script>
 </body>

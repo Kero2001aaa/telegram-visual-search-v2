@@ -1,0 +1,10 @@
+# Laptop-only export/verification dependencies. Never install these in Render runtime.
+# OpenCLIP 4.2.2 exposes the pinned local-dir/no-weights model construction API.
+# It requires PyTorch >=2.6; keep this environment isolated from the web service.
+torch>=2.6,<2.16
+open_clip_torch==4.2.2
+safetensors>=0.4.3
+onnx>=1.16
+onnxruntime>=1.20
+numpy>=1.26
+huggingface_hub[cli]>=0.26

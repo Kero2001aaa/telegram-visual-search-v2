@@ -2,6 +2,15 @@ import { TelegramClient } from 'teleproto';
 import { StringSession } from 'teleproto/sessions';
 import QRCode from 'qrcode';
 import { embedFashionImage, releaseFashionClip } from './inference_fashionclip.js';
+import { checkModaModel, embedModaImage, hasModaBundle, importModaBundle, releaseModaModel } from './inference_moda.js';
+import { MODA_MODEL_KEY } from './moda_contract.mjs';
+import {
+  analyzeImageSafety,
+  checkImageSafetyModel,
+  hasImageSafetyBundle,
+  loadImageSafetyModel,
+  releaseImageSafetyModel,
+} from './inference_image_safety.js';
 import { analyzeFashionImage, releaseAnalysisModels } from './image_analysis.js';
 import { decryptVault, encryptVault, localStore } from './local_store.js';
 import { DiagnosticWebSocketTransport } from './telegram_transport.js';
@@ -23,6 +32,19 @@ const state = {
   activeJobId: null,
   pauseRequested: false,
   currentMode: 'same_outfit',
+  comparisonMode: false,
+  modaAvailable: false,
+  modaReady: false,
+  safetyAvailable: false,
+  safetyReady: false,
+  hostToken: null,
+  hostTimersStarted: false,
+  workerBusy: false,
+  hostHeartbeatTimer: null,
+  hostPollTimer: null,
+  hostStatusTimer: null,
+  referencePollBusy: false,
+  editingReferenceId: null,
 };
 
 function notify(message, type = '') {
@@ -50,6 +72,7 @@ async function api(path, options = {}) {
     body = JSON.stringify(body);
     headers['Content-Type'] = 'application/json';
   }
+  if (state.hostToken) headers['X-Host-Token'] = state.hostToken;
   const response = await fetch(path, {
     credentials: 'same-origin',
     cache: 'no-store',
@@ -106,6 +129,181 @@ function askUser(title, message, label, type = 'password') {
     dialog.showModal();
     input.focus();
   });
+}
+
+
+function createLaptopHostToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function hostApi(path, options = {}) {
+  if (!state.hostToken) throw new Error('اللابتوب غير مسجل كجهاز معالجة.');
+  return api(path, {
+    ...options,
+    headers: { ...(options.headers || {}), 'X-Host-Token': state.hostToken },
+  });
+}
+
+async function refreshHostStatus() {
+  const pill = $('host-state');
+  if (!pill) return;
+  try {
+    const result = await api('/api/host/status');
+    const online = Boolean(result.online);
+    pill.classList.toggle('online', online);
+    pill.classList.toggle('offline', !online);
+    pill.querySelector('b').textContent = online
+      ? 'اللابتوب متصل وجاهز'
+      : (result.registered ? 'اللابتوب غير متصل' : 'لم يتم تسجيل اللابتوب');
+  } catch (error) {
+    pill.classList.remove('online');
+    pill.classList.add('offline');
+    pill.querySelector('b').textContent = 'تعذر فحص اللابتوب';
+  }
+}
+
+async function processPendingReferenceAnalyses() {
+  if (state.referenceAnalysisRunning || state.referencePollBusy || isMobileAnalysisDevice()) return;
+  state.referencePollBusy = true;
+  try {
+    const result = await api('/api/references');
+    const items = result.items || [];
+    if (!items.some((item) => item.analysis_status === 'pending')) return;
+    state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
+    renderReferences();
+    await analyzeReferences();
+  } finally {
+    state.referencePollBusy = false;
+  }
+}
+
+async function pollLaptopQueue() {
+  if (!state.hostToken || state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) return;
+  try {
+    await processPendingReferenceAnalyses();
+    if (!state.client || !(await state.client.checkAuthorization().catch(() => false))) return;
+    const response = await hostApi('/api/host/next-job');
+    if (!response.job) return;
+    const jobId = response.job.id;
+    state.activeJobId = jobId;
+    await localStore.putState('active-job', jobId);
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+    if (state.modaAvailable && !state.modaReady) {
+      notify('تعذر تحميل MODA من التخزين المحلي؛ سيتم تنفيذ المهمة باستخدام FashionCLIP فقط.', 'error');
+    }
+    notify('استلم اللابتوب مهمة جديدة من الهاتف وبدأ تنفيذها.', 'success');
+    await scanJob(jobId);
+  } catch (error) {
+    console.warn('Laptop processing queue poll failed', error);
+  }
+}
+
+async function startLaptopHost() {
+  if (isMobileAnalysisDevice() || state.hostTimersStarted) return;
+  let token = await localStore.getState('processing-host-token');
+  if (typeof token !== 'string' || token.length < 40) token = createLaptopHostToken();
+  await api('/api/host/register', {
+    method: 'POST',
+    body: { token, host_label: 'Windows laptop' },
+  });
+  await localStore.putState('processing-host-token', token);
+  state.hostToken = token;
+  state.hostTimersStarted = true;
+  try {
+    const persistent = await navigator.storage?.persist?.();
+    if (persistent === false) {
+      notify('المتصفح لم يمنح التخزين الدائم. ملفات النماذج تبقى داخل ملف اللابتوب على G:، لكن لا تمسح بيانات الموقع.', 'error');
+    }
+    const fashionClipReady = await checkModel();
+    if (!fashionClipReady) await downloadFashionClipModel();
+  } catch (error) {
+    console.error('Persistent FashionCLIP preparation failed', error);
+    notify('تعذر تجهيز FashionCLIP محليًا: ' + error.message, 'error');
+  }
+  try {
+    const safetyReady = await hasImageSafetyBundle();
+    if (!safetyReady) {
+      const loaded = await loadImageSafetyModel();
+      state.safetyAvailable = true;
+      state.safetyReady = true;
+      const status = $('safety-status');
+      if (status) status.textContent = 'جاهز ومحفوظ على اللابتوب · ' + (loaded.bytes / 1024 / 1024).toFixed(1) + 'MB';
+    } else {
+      state.safetyAvailable = true;
+    }
+  } catch (error) {
+    state.safetyAvailable = false;
+    state.safetyReady = false;
+    console.warn('Optional image-safety model could not be prepared', error);
+  }
+  const heartbeat = async () => {
+    try {
+      await hostApi('/api/host/heartbeat', {
+        method: 'POST',
+        body: { active_job_id: state.activeJobId || null },
+      });
+      if (state.activeJobId && state.workerBusy) {
+        const active = await api(`/api/jobs/${state.activeJobId}`);
+        if (active.job.pause_requested || active.job.status === 'cancelled') {
+          state.pauseRequested = true;
+        }
+      }
+    } catch (error) {
+      console.warn('Laptop host heartbeat failed', error);
+    }
+    await refreshHostStatus();
+  };
+  await heartbeat();
+  state.hostHeartbeatTimer = window.setInterval(heartbeat, 3000);
+  state.hostPollTimer = window.setInterval(pollLaptopQueue, 4000);
+  notify('تم تسجيل هذا اللابتوب كجهاز المعالجة الوحيد. يمكن للهاتف إرسال المهام إليه.', 'success');
+}
+
+async function monitorQueuedJob(jobId) {
+  const wait = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+  while (state.activeJobId === jobId) {
+    const response = await api(`/api/jobs/${jobId}`);
+    const job = response.job;
+    const counts = { scanned: 0, images: 0, indexed: 0, skipped: 0 };
+    for (const chat of job.chats || []) {
+      counts.scanned += Number(chat.scanned_count || 0);
+      counts.images += Number(chat.image_count || 0);
+      counts.indexed += Number(chat.indexed_count || 0);
+      counts.skipped += Number(chat.skipped_count || 0);
+    }
+    updateScanProgress(counts, 'اللابتوب', null);
+    const labels = {
+      queued: 'في انتظار اتصال اللابتوب',
+      running: 'اللابتوب ينفذ التحليل',
+      paused: 'توقفت المهمة مؤقتًا',
+      completed: 'اكتملت المهمة',
+      failed: 'فشلت المهمة',
+      cancelled: 'ألغيت المهمة',
+    };
+    $('scan-label').textContent = job.pause_requested && job.status === 'running'
+      ? 'تم طلب الإيقاف — ينتظر اللابتوب إنهاء الدفعة وحفظ نقطة الاستئناف'
+      : (labels[job.status] || job.status);
+    if (['paused', 'completed', 'failed', 'cancelled'].includes(job.status)) {
+      if (job.status === 'completed') {
+        $('scan-percent').textContent = '100%';
+        $('scan-bar').style.width = '100%';
+        await localStore.deleteState('active-job');
+        state.activeJobId = null;
+        notify(`اكتمل الفحص على اللابتوب. تمت فهرسة ${counts.indexed} صورة.`, 'success');
+      } else if (job.status === 'paused') {
+        $('resume-scan').classList.remove('hidden');
+      } else {
+        await localStore.deleteState('active-job');
+        state.activeJobId = null;
+        notify(job.status === 'failed' ? 'فشلت المهمة على اللابتوب. راجع سجل التنفيذ ثم أنشئ مهمة جديدة.' : 'تم إلغاء المهمة.', 'error');
+      }
+      return;
+    }
+    await refreshHostStatus();
+    await wait(3000);
+  }
 }
 
 function showTab(name) {
@@ -390,6 +588,12 @@ async function loadDialogs() {
     });
   }
   state.dialogs = items;
+  await api('/api/telegram/dialogs', {
+    method: 'PUT',
+    body: { items: items.map(({ id, title, kind, username, entityClass }) => ({
+      id: Number(id), title, kind, username, entityClass,
+    })) },
+  });
   renderChats();
   $('group-count').textContent = String(items.filter((item) => item.kind === 'group').length);
   $('channel-count').textContent = String(items.filter((item) => item.kind === 'channel').length);
@@ -426,17 +630,25 @@ function renderChats() {
 
 function updateSelectionCount() {
   $('selection-count').textContent = `${state.selectedChats.size} محدد`;
-  $('start-scan').disabled = state.selectedChats.size === 0 || !state.client;
+  $('start-scan').disabled = state.selectedChats.size === 0
+    || (!state.client && !isMobileAnalysisDevice());
   $('search-chat-summary').textContent = state.selectedChats.size
     ? `سيتم البحث داخل ${state.selectedChats.size} محادثة محددة من حساب Telegram الحالي.`
     : 'لم يتم تحديد مجموعات؛ سيتم البحث في كل الصور المفهرسة.';
   updateSearchButton();
 }
 
+function referenceHasModel(reference, modelKey) {
+  const available = Array.isArray(reference?.embedding_models) ? reference.embedding_models : [];
+  if (available.includes(modelKey)) return true;
+  return modelKey === 'fashionclip2_vision_512_v1' && Boolean(reference?.embedding_ready);
+}
+
 function updateSearchButton() {
-  const hasReference = $('query-reference').value
-    && state.references.some((item) => item.id === $('query-reference').value && item.embedding_ready);
-  $('run-search').disabled = !hasReference;
+  const modelKey = $('search-model').value;
+  const referenceId = $('query-reference').value;
+  const reference = state.references.find((item) => item.id === referenceId);
+  $('run-search').disabled = !referenceHasModel(reference, modelKey);
 }
 
 function isMobileAnalysisDevice() {
@@ -464,6 +676,61 @@ async function restoreReferences() {
   renderReferences();
 }
 
+
+function openReferenceEditor(item) {
+  if (!item?.asset_id) return notify('معرّف الصورة المرجعية غير متاح. حدّث القائمة ثم أعد المحاولة.', 'error');
+  state.editingReferenceId = item.id;
+  $('reference-edit-json').value = JSON.stringify(item.annotation_json || {
+    caption: '',
+    attributes: item.attributes_json || {},
+    provenance: { annotator_type: 'human', human_approved: false },
+  }, null, 2);
+  $('reference-edit-dialog').showModal();
+}
+
+async function saveReferenceEditor(event) {
+  event.preventDefault();
+  const item = state.references.find((reference) => reference.id === state.editingReferenceId);
+  if (!item?.asset_id) {
+    $('reference-edit-dialog').close();
+    return notify('الصورة المرجعية لم تعد متاحة.', 'error');
+  }
+  let annotation;
+  try {
+    annotation = JSON.parse($('reference-edit-json').value);
+    if (!annotation || typeof annotation !== 'object' || Array.isArray(annotation)) {
+      throw new Error('يجب أن يكون التحليل JSON object.');
+    }
+  } catch (error) {
+    return notify('صيغة JSON غير صحيحة: ' + error.message, 'error');
+  }
+  const attributes = {
+    ...(item.attributes_json || {}),
+    ...(annotation.attributes && typeof annotation.attributes === 'object' ? annotation.attributes : {}),
+  };
+  annotation.provenance = {
+    ...(annotation.provenance || {}),
+    annotator_type: 'human',
+    human_approved: true,
+    edited_at: new Date().toISOString(),
+  };
+  try {
+    await api(`/api/assets/${item.asset_id}/annotation`, {
+      method: 'PUT',
+      body: { annotation, attributes },
+    });
+    item.annotation_json = annotation;
+    item.attributes_json = attributes;
+    item.target_audience_analysis = attributes.target_audience_analysis || item.target_audience_analysis;
+    $('reference-edit-dialog').close();
+    state.editingReferenceId = null;
+    renderReferences();
+    notify('تم حفظ تعديل التحليل يدويًا دون تشغيل نموذج على الهاتف.', 'success');
+  } catch (error) {
+    notify('تعذر حفظ التعديل: ' + error.message, 'error');
+  }
+}
+
 function renderReferences() {
   const target = $('reference-list');
   target.replaceChildren();
@@ -489,9 +756,23 @@ function renderReferences() {
     else if (item.analysis_status === 'processing') detail.textContent = 'بدأ التحليل سابقًا؛ يمكن استئنافه على اللابتوب';
     else if (item.analysis_status === 'failed') detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
     else detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
+    const metadata = [];
+    const audience = item.target_audience_analysis?.category;
+    if (audience && audience !== 'unknown') metadata.push('فئة الملابس: ' + audience);
+    const safety = item.safety_analysis?.classification;
+    if (safety) metadata.push('سلامة الصورة: ' + safety);
+    if (metadata.length) {
+      const annotation = document.createElement('small');
+      annotation.textContent = metadata.join(' · ');
+      copy.append(annotation);
+    }
     copy.append(name, detail);
     const actions = document.createElement('div');
     actions.className = 'actions';
+    const edit = document.createElement('button');
+    edit.className = 'secondary';
+    edit.textContent = 'تعديل التحليل';
+    edit.addEventListener('click', () => openReferenceEditor(item));
     const remove = document.createElement('button');
     remove.className = 'danger-ghost';
     remove.textContent = 'حذف';
@@ -506,7 +787,7 @@ function renderReferences() {
         notify(error.message || 'تعذر حذف الصورة المرجعية', 'error');
       }
     });
-    actions.append(remove);
+    actions.append(edit, remove);
     card.append(image, copy, actions);
     target.append(card);
   }
@@ -514,15 +795,24 @@ function renderReferences() {
   const select = $('query-reference');
   const selected = select.value;
   select.replaceChildren(new Option('اختر صورة تم تحليلها', ''));
-  for (const ref of state.references.filter((item) => item.embedding_ready)) {
+  const selectedModelKey = $('search-model').value;
+  for (const ref of state.references.filter((item) => referenceHasModel(item, selectedModelKey))) {
     select.add(new Option(ref.name || ref.id, ref.id));
   }
-  if (state.references.some((item) => item.id === selected && item.embedding_ready)) {
+  if (state.references.some((item) => item.id === selected && referenceHasModel(item, selectedModelKey))) {
     select.value = selected;
   }
-  $('analyze-references').disabled = isMobileAnalysisDevice()
-    || state.referenceAnalysisRunning
-    || !state.references.some((item) => !item.embedding_ready);
+  const hasPendingReferenceAnalysis = state.references.some((item) => (
+    !referenceHasModel(item, 'fashionclip2_vision_512_v1')
+    || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
+    || !item.target_audience_analysis
+    || (state.safetyAvailable && !item.safety_analysis)
+  ));
+  $('analyze-references').textContent = isMobileAnalysisDevice()
+    ? 'طلب إعادة التحليل من اللابتوب'
+    : 'تحليل الصور وإنشاء embeddings';
+  $('analyze-references').disabled = state.referenceAnalysisRunning
+    || (isMobileAnalysisDevice() ? state.references.length === 0 : !hasPendingReferenceAnalysis);
   updateSearchButton();
 }
 
@@ -540,7 +830,14 @@ async function addReferenceFiles(files) {
     form.append('file', file, file.name);
     try {
       const response = await api('/api/references', { method: 'POST', body: form });
-      state.references.push({ ...response.reference, analysis: null, embedding: null });
+      state.references.push({
+        ...response.reference,
+        asset_id: response.asset_id,
+        annotation_json: {},
+        attributes_json: {},
+        analysis: null,
+        embedding: null,
+      });
     } catch (error) {
       notify(`تعذر رفع ${file.name}: ${error.message}`, 'error');
     }
@@ -549,25 +846,49 @@ async function addReferenceFiles(files) {
 }
 
 function createModelEmbeddings(reference) {
-  return [reference.embedding, ...(reference.analysis?.crop_embeddings || [])].filter(Boolean).map((item) => ({
-    model_key: item.model_key,
-    model_revision: item.model_revision,
-    preprocessing_key: item.preprocessing_key,
-    embedding_kind: item.embedding_kind,
-    crop_index: item.crop_index ?? -1,
-    crop_label: item.crop_label ?? null,
-    vector: item.vector,
-    is_l2_normalized: true,
-  }));
+  const fashionEmbeddings = [reference.embedding, ...(reference.analysis?.crop_embeddings || [])]
+    .filter(Boolean).map((item) => ({
+      model_key: item.model_key,
+      model_revision: item.model_revision,
+      preprocessing_key: item.preprocessing_key,
+      embedding_kind: item.embedding_kind,
+      crop_index: item.crop_index ?? -1,
+      crop_label: item.crop_label ?? null,
+      vector: item.vector,
+      is_l2_normalized: true,
+    }));
+  if (reference.modaEmbedding) fashionEmbeddings.push({
+    ...reference.modaEmbedding,
+    embedding_kind: 'global',
+    crop_index: -1,
+    crop_label: null,
+  });
+  return fashionEmbeddings;
 }
 
 async function analyzeReferences() {
   if (isMobileAnalysisDevice()) {
-    notify('رفع الصور متاح من الموبايل، لكن التحليل البصري الثقيل يتم من اللابتوب.', 'error');
+    const pending = state.references;
+    for (const item of pending) {
+      await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
+        method: 'PATCH', body: { status: 'pending', error: null },
+      });
+      item.analysis_status = 'pending';
+    }
+    notify(`تم وضع ${pending.length} صورة مرجعية في قائمة تحليل اللابتوب.`, 'success');
+    renderReferences();
     return;
   }
   const button = $('analyze-references');
-  const pending = state.references.filter((item) => !item.embedding_ready);
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  const pending = state.references.filter((item) => (
+    item.analysis_status === 'pending'
+    || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
+    || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
+    || !item.target_audience_analysis
+    || (state.safetyReady && !item.safety_analysis)
+  ));
   if (!pending.length) return;
   state.referenceAnalysisRunning = true;
   busy(button, true, 'تحليل الصور…');
@@ -592,6 +913,12 @@ async function analyzeReferences() {
         if (!imageResponse.ok) throw new Error(`تعذر تنزيل الصورة المرجعية: HTTP ${imageResponse.status}`);
         const blob = await imageResponse.blob();
         const embedding = await embedFashionImage(blob);
+        const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
+        let safetyAnalysis = null;
+        if (state.safetyReady) {
+          try { safetyAnalysis = await analyzeImageSafety(blob); }
+          catch (error) { notify('تعذر تحليل سلامة الصورة؛ سيستمر فهرستها: ' + error.message, 'error'); }
+        }
         let analysis;
         try {
           analysis = await analyzeFashionImage(blob, {
@@ -611,7 +938,12 @@ async function analyzeReferences() {
           };
           notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
         }
+        if (safetyAnalysis) {
+          analysis.safety_analysis = safetyAnalysis;
+          item.safety_analysis = safetyAnalysis;
+        }
         item.embedding = embedding;
+        item.modaEmbedding = modaEmbedding;
         item.analysis = analysis;
         const dims = analysis.dimensions || await createImageBitmap(blob).then((img) => {
           const value = { width: img.width, height: img.height };
@@ -631,12 +963,20 @@ async function analyzeReferences() {
             byte_size: blob.size,
             sha256: digest,
             annotation: analysis,
-            attributes: analysis.attributes || {},
+            attributes: {
+              ...(analysis.attributes || {}),
+              ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+            },
             embeddings: createModelEmbeddings(item),
           },
         });
         item.analysis_status = 'ready';
         item.embedding_ready = true;
+        item.embedding_models = Array.from(new Set([
+          ...(item.embedding_models || []),
+          embedding.model_key,
+          ...(modaEmbedding ? [modaEmbedding.model_key] : []),
+        ]));
         item.analysis_error = null;
       } catch (error) {
         failed += 1;
@@ -721,7 +1061,7 @@ async function checkpoint(jobId, chat, values) {
   });
 }
 
-async function processTelegramImage(message, chat) {
+async function processTelegramImage(message, chat, analysisDepth = 'deep') {
   const mime = messageImageMime(message);
   if (!mime) return { kind: 'not-image' };
   const expectedSize = Number(message.document?.size || message.media?.document?.size || 0);
@@ -735,8 +1075,14 @@ async function processTelegramImage(message, chat) {
   if (!blob) return { kind: 'skipped' };
   // Telegram media is decoded and embedded locally; raw image bytes never leave this page.
   const embedding = await embedFashionImage(blob);
+  const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
+  let safetyAnalysis = null;
+  if (state.safetyReady) {
+    try { safetyAnalysis = await analyzeImageSafety(blob); }
+    catch (error) { console.warn('Image-safety analysis failed; retaining the indexed image', error); }
+  }
   let analysis = null;
-  if ($('scan-analysis-depth').value === 'deep') {
+  if (analysisDepth === 'deep') {
     try {
       analysis = await analyzeFashionImage(blob, { deep: true, facets: true, makeCropEmbeddings: true });
     } catch (error) {
@@ -766,13 +1112,24 @@ async function processTelegramImage(message, chat) {
       chat_title: chat.title, message_date: messageDate, message_url: messageUrl,
       message_caption: String(message.message || '').slice(0, 4000), mime_type: mime,
       width: dimensions.width, height: dimensions.height, byte_size: blob.size, sha256: digest,
-      annotation: analysis || { state: 'embedding_only', deep_analysis: 'not_requested', human_approved: false },
-      attributes: analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' },
-      embeddings: [{ ...embedding, crop_index: -1 }, ...(analysis?.crop_embeddings || [])].slice(0, 12),
+      annotation: {
+        ...(analysis || { state: 'embedding_only', deep_analysis: 'not_requested', human_approved: false }),
+        ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+      },
+      attributes: {
+        ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
+        ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+      },
+      embeddings: [
+        { ...embedding, crop_index: -1 },
+        ...(modaEmbedding ? [modaEmbedding] : []),
+        ...(analysis?.crop_embeddings || []),
+      ].slice(0, 12),
     },
     thumbnailRecord: {
       blob: thumbnail,
       globalEmbedding: embedding,
+      modaEmbedding,
       analysis,
       mime_type: mime,
       sha256: digest,
@@ -787,7 +1144,7 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
   const entity = await state.client.getEntity(Number(chat.id));
   let cursor = Number(checkpointData?.last_message_id || 0);
   const requestedSince = job.requested_since ? new Date(job.requested_since) : null;
-  const maxMessages = Number($('scan-limit').value);
+  const maxMessages = Number(job.max_messages ?? $('scan-limit').value);
   const counts = {
     scanned: Number(checkpointData?.scanned_count || 0),
     images: Number(checkpointData?.image_count || 0),
@@ -798,6 +1155,11 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
   let reachedBoundary = false;
   let lastDate = checkpointData?.last_message_date || null;
   while (!state.pauseRequested && (maxMessages === 0 || processedInThisRun < maxMessages)) {
+    const control = await api(`/api/jobs/${jobId}`);
+    if (control.job.pause_requested || control.job.status === 'paused' || control.job.status === 'cancelled') {
+      state.pauseRequested = true;
+      break;
+    }
     const pageLimit = maxMessages === 0 ? 30 : Math.min(30, maxMessages - processedInThisRun);
     const params = { limit: pageLimit };
     if (cursor > 0) params.maxId = cursor;
@@ -818,7 +1180,7 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
       const imageMime = messageImageMime(message);
       if (imageMime) {
         counts.images += 1;
-        const outcome = await processTelegramImage(message, chat);
+        const outcome = await processTelegramImage(message, chat, job.analysis_depth || 'deep');
         if (outcome.kind === 'indexed') pendingAssets.push(outcome);
         else counts.skipped += 1;
       }
@@ -870,8 +1232,18 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
 }
 
 async function scanJob(jobId) {
+  if (state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) {
+    throw new Error('اللابتوب ينفّذ عملية تحليل أخرى بالفعل.');
+  }
   if (!state.client || !(await state.client.checkAuthorization())) throw new Error('جلسة Telegram غير متصلة. أعد الاتصال أولًا.');
-  const jobResult = await api(`/api/jobs/${jobId}`);
+  state.workerBusy = true;
+  let jobResult;
+  try {
+    jobResult = await api(`/api/jobs/${jobId}`);
+  } catch (error) {
+    state.workerBusy = false;
+    throw error;
+  }
   const job = jobResult.job;
   const checkpointByChat = new Map(job.chats.map((item) => [String(item.chat_id), item]));
   const chats = job.selected_chat_ids.map((id) => state.dialogs.find((item) => item.id === String(id)) || { id: String(id), title: `Chat ${id}` });
@@ -930,12 +1302,22 @@ async function scanJob(jobId) {
     $('resume-scan').classList.remove('hidden');
     notify(error.message || 'توقف الفحص بسبب خطأ', 'error');
   } finally {
+    state.workerBusy = false;
+    state.activeJobId = null;
+    state.pauseRequested = false;
     $('start-scan').disabled = state.selectedChats.size === 0;
     $('pause-scan').disabled = true;
   }
 }
 
 async function startNewScan() {
+  if (!isMobileAnalysisDevice()) {
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  }
+  if (state.modaAvailable && !state.modaReady) {
+    notify('تعذر تحميل MODA من التخزين المحلي؛ سيستمر الفحص باستخدام FashionCLIP فقط.', 'error');
+  }
   const selected = Array.from(state.selectedChats).map(Number);
   if (!selected.length) return notify('حدد مجموعة واحدة على الأقل.', 'error');
   const requestedSince = $('scan-since').value ? new Date(`${$('scan-since').value}T00:00:00`).toISOString() : null;
@@ -947,10 +1329,20 @@ async function startNewScan() {
       selected_chat_ids: selected,
       requested_since: requestedSince,
       top_k: Number($('result-limit').value),
+      max_messages: Number($('scan-limit').value),
+      analysis_depth: $('scan-analysis-depth').value,
     },
   });
   state.activeJobId = response.job_id;
   await localStore.putState('active-job', response.job_id);
+  if (isMobileAnalysisDevice()) {
+    $('scan-progress').classList.remove('hidden');
+    $('scan-label').textContent = 'المهمة في قائمة انتظار اللابتوب';
+    $('resume-scan').classList.remove('hidden');
+    notify('تم إرسال المهمة إلى اللابتوب. سيبدأ التحليل عندما يكون جهاز المعالجة متصلًا.', 'success');
+    monitorQueuedJob(response.job_id).catch((error) => console.warn('Job monitor stopped', error));
+    return;
+  }
   await scanJob(response.job_id);
 }
 
@@ -961,23 +1353,53 @@ async function resumeSavedJob() {
   state.activeJobId = jobId;
   state.selectedChats = new Set(data.job.selected_chat_ids.map(String));
   renderChats();
+  if (data.job.status === 'completed') {
+    await localStore.deleteState('active-job');
+    state.activeJobId = null;
+    return notify('المهمة محفوظة بالفعل بحالة مكتملة.', 'success');
+  }
+  if (isMobileAnalysisDevice()) {
+    if (data.job.status === 'paused') {
+      await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
+      $('scan-label').textContent = 'تمت إعادة المهمة إلى قائمة انتظار اللابتوب';
+      notify('تم إرسال طلب الاستئناف إلى اللابتوب.', 'success');
+    } else if (data.job.status === 'running') {
+      $('scan-label').textContent = data.job.pause_requested
+        ? 'الإيقاف قيد التنفيذ على اللابتوب'
+        : 'المهمة تعمل بالفعل على اللابتوب';
+    } else if (data.job.status !== 'queued') {
+      return notify('هذه المهمة لا يمكن استئنافها. أنشئ مهمة جديدة.', 'error');
+    }
+    monitorQueuedJob(jobId).catch((error) => console.warn('Job monitor stopped', error));
+    return;
+  }
+  if (data.job.status === 'paused') {
+    await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
+  }
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   await scanJob(jobId);
 }
 
 async function runSearch() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
-  if (!reference?.embedding_ready) return notify('اختر صورة مرجعية اكتمل تحليلها على اللابتوب.', 'error');
+  const modelKey = $('search-model').value;
+  if (!referenceHasModel(reference, modelKey)) {
+    return notify('الصورة المرجعية لا تحتوي على متجهات للنموذج المحدد. حلّل الصورة على اللابتوب أو اختر مرجعًا آخر.', 'error');
+  }
   const button = $('run-search');
   busy(button, true, 'جارٍ البحث البصري…');
   try {
     const response = await api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
       method: 'POST',
       body: {
+        model_key: modelKey,
         selected_chat_ids: Array.from(state.selectedChats).map(Number),
         search_mode: $('search-mode').value,
         top_k: Number($('result-limit').value),
       },
     });
+    state.comparisonMode = false;
     state.results = response.items || [];
     state.currentMode = response.mode;
     const scope = response.scope === 'all_indexed_chats'
@@ -991,6 +1413,48 @@ async function runSearch() {
   } finally { busy(button, false); }
 }
 
+async function runCompareSearch() {
+  const reference = state.references.find((item) => item.id === $('query-reference').value);
+  if (!reference) return notify('اختر صورة مرجعية أولًا.', 'error');
+  const button = $('run-compare');
+  busy(button, true, 'مقارنة FashionCLIP وMODA…');
+  try {
+    const response = await api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
+      method: 'POST',
+      body: {
+        selected_chat_ids: Array.from(state.selectedChats).map(Number),
+        search_mode: $('search-mode').value,
+        top_k: Number($('result-limit').value),
+      },
+    });
+    state.comparisonMode = true;
+    state.results = [];
+    const lines = [];
+    for (const model of response.models || []) {
+      if (!model.available) {
+        lines.push(model.label + ': المتجه المرجعي غير مفهرس');
+        continue;
+      }
+      lines.push(model.label + ': ' + model.count + ' نتيجة');
+      state.results.push(...(model.items || []).map((item) => ({
+        ...item,
+        comparison_model_key: model.model_key,
+        comparison_model_label: model.label,
+      })));
+    }
+    const scope = response.scope === 'all_indexed_chats'
+      ? 'كل المجموعات المفهرسة'
+      : state.selectedChats.size + ' مجموعة محددة';
+    $('results-meta').textContent = 'مقارنة على نفس الصورة والنطاق · ' + scope + ' · ' + lines.join(' | ');
+    await renderResults(reference);
+    showTab('results');
+  } catch (error) {
+    notify(error.message || 'فشلت مقارنة محركي البحث', 'error');
+  } finally {
+    busy(button, false);
+  }
+}
+
 function appendText(parent, tag, text, className = '') {
   const element = document.createElement(tag);
   element.textContent = text ?? '';
@@ -1000,14 +1464,35 @@ function appendText(parent, tag, text, className = '') {
 }
 
 function renderAnalysisDetails(parent, analysis) {
-  if (!analysis || (!analysis.detailed_description && !analysis.caption)) return;
+  if (!analysis) return;
+  const safety = analysis.safety_analysis || analysis.attributes?.safety_analysis;
+  const audience = analysis.attributes?.target_audience_analysis;
+  if (!analysis.detailed_description && !analysis.caption && !safety && !audience) return;
   const details = document.createElement('details');
   details.className = 'analysis-details';
   const summary = document.createElement('summary');
   summary.textContent = 'الوصف والتحليل البصري التفصيلي';
-  const body = document.createElement('pre');
-  body.textContent = analysis.detailed_description || analysis.caption || 'لا يوجد وصف نصي';
-  details.append(summary, body);
+  details.append(summary);
+  if (analysis.detailed_description || analysis.caption) {
+    const body = document.createElement('pre');
+    body.textContent = analysis.detailed_description || analysis.caption;
+    details.append(body);
+  }
+  if (audience) {
+    const line = document.createElement('p');
+    line.textContent = 'الفئة المستهدفة للملابس: ' + (audience.category || 'unknown')
+      + ' · هذه فئة المنتج وليست تحديدًا لهوية الشخص في الصورة.';
+    details.append(line);
+  }
+  if (safety) {
+    const line = document.createElement('p');
+    line.textContent = 'تصنيف سلامة الصورة: ' + safety.classification
+      + ' · NSFL ' + Number(safety.scores?.NSFL ?? 0).toFixed(3)
+      + ' · NSFW ' + Number(safety.scores?.NSFW ?? 0).toFixed(3)
+      + ' · SFW ' + Number(safety.scores?.SFW ?? 0).toFixed(3)
+      + (safety.manual_review_suggested ? ' · يحتاج مراجعة بشرية' : '');
+    details.append(line);
+  }
   const scores = analysis.attributes?.attribute_scores || {};
   for (const [key, title] of Object.entries({ categories: 'الفئات', colors: 'الألوان', fit_and_cut: 'القَصّة والـFit', lengths_and_sleeves: 'الطول والأكمام', neckline_and_construction: 'الرقبة والتفاصيل', fabric_appearance: 'مظهر الخامة', patterns: 'النقشات' })) {
     const entries = (scores[key] || []).slice(0, 4);
@@ -1025,7 +1510,12 @@ async function renderResults(reference) {
   if (!state.results.length) {
     const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'لا توجد نتائج في الفهرس الحالي. افحص مجموعات أكثر أو جرّب نمط بحث آخر.'; target.append(empty); return;
   }
+  let lastComparisonModel = null;
   for (const item of state.results) {
+    if (item.comparison_model_key && item.comparison_model_key !== lastComparisonModel) {
+      lastComparisonModel = item.comparison_model_key;
+      const heading = appendText(target, 'h3', item.comparison_model_label, 'results-group-title');
+    }
     const card = document.createElement('article'); card.className = 'result-card'; card.dataset.assetKey = item.asset_key;
     const image = document.createElement('img'); image.alt = `Telegram result ${item.chat_title || ''}`; image.loading = 'lazy';
     const thumbnailData = await localStore.getThumbnail(item.asset_key);
@@ -1050,7 +1540,9 @@ async function renderResults(reference) {
     const inspect = document.createElement('button'); inspect.className = 'secondary'; inspect.textContent = 'تحليل عميق'; inspect.disabled = !state.client; inspect.title = state.client ? '' : 'التحليل العميق يحتاج اتصال Telegram على هذا الجهاز'; inspect.addEventListener('click', () => deepInspect(item, reference));
     const relevant = document.createElement('button'); relevant.className = 'secondary'; relevant.textContent = 'مطابق'; relevant.addEventListener('click', () => sendFeedback(reference.id, item, 'relevant'));
     const irrelevant = document.createElement('button'); irrelevant.className = 'danger-ghost'; irrelevant.textContent = 'غير مطابق'; irrelevant.addEventListener('click', () => sendFeedback(reference.id, item, 'irrelevant'));
-    actions.append(open, inspect, relevant, irrelevant);
+    actions.append(open);
+    if (!isMobileAnalysisDevice()) actions.append(inspect);
+    actions.append(relevant, irrelevant);
     card.append(image, copy, actions); target.append(card);
   }
 }
@@ -1066,6 +1558,9 @@ async function sendFeedback(referenceKey, item, rating) {
 }
 
 async function deepInspect(item, reference) {
+  if (isMobileAnalysisDevice()) {
+    return notify('التحليل التفصيلي لصورة النتيجة يتم من اللابتوب فقط.', 'error');
+  }
   if (!state.client) return notify('سجّل اتصال Telegram أولًا لتحليل الصورة الأصلية.', 'error');
   try {
     notify(`جارٍ تنزيل الصورة من ${item.chat_title} للتحليل محليًا…`);
@@ -1077,13 +1572,22 @@ async function deepInspect(item, reference) {
     if (!mime) throw new Error('الرسالة لم تعد تحتوي على صورة مدعومة');
     const blob = await downloadMessageBlob(message, mime);
     if (!blob) throw new Error('تعذر تنزيل الصورة من Telegram');
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
     const analysis = await analyzeFashionImage(blob, { deep: true, facets: true, makeCropEmbeddings: true });
     let cached = await localStore.getThumbnail(item.asset_key);
     const globalEmbedding = cached?.globalEmbedding || await embedFashionImage(blob);
-    if (!cached?.blob) {
-      cached = { ...(cached || {}), blob: await makeThumbnail(blob), globalEmbedding, mime_type: mime, byte_size: blob.size, width: analysis.dimensions.width, height: analysis.dimensions.height, sha256: await sha256(blob) };
+    const modaEmbedding = state.modaReady ? await embedModaImage(blob) : (cached?.modaEmbedding || null);
+    let safetyAnalysis = null;
+    if (state.safetyReady) {
+      try { safetyAnalysis = await analyzeImageSafety(blob); }
+      catch (error) { console.warn('Image-safety deep inspection failed; keeping analysis results', error); }
     }
-    const embeddings = [globalEmbedding, ...(analysis.crop_embeddings || [])].map((embedding) => ({
+    if (safetyAnalysis) analysis.safety_analysis = safetyAnalysis;
+    if (!cached?.blob) {
+      cached = { ...(cached || {}), blob: await makeThumbnail(blob), globalEmbedding, modaEmbedding, mime_type: mime, byte_size: blob.size, width: analysis.dimensions.width, height: analysis.dimensions.height, sha256: await sha256(blob) };
+    }
+    const embeddings = [globalEmbedding, ...(modaEmbedding ? [modaEmbedding] : []), ...(analysis.crop_embeddings || [])].map((embedding) => ({
       model_key: embedding.model_key,
       model_revision: embedding.model_revision,
       preprocessing_key: embedding.preprocessing_key,
@@ -1110,13 +1614,17 @@ async function deepInspect(item, reference) {
         byte_size: cached.byte_size || blob.size,
         sha256: cached.sha256 || await sha256(blob),
         annotation: analysis,
-        attributes: analysis.attributes || {},
+        attributes: {
+          ...(analysis.attributes || {}),
+          ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+        },
         embeddings,
       },
     });
     item.annotation_json = analysis;
-    item.attributes_json = analysis.attributes;
-    await localStore.putThumbnail(item.asset_key, { ...cached, analysis });
+    item.attributes_json = { ...(analysis.attributes || {}), ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}) };
+    if (safetyAnalysis) item.safety_analysis = safetyAnalysis;
+    await localStore.putThumbnail(item.asset_key, { ...cached, analysis, modaEmbedding, safetyAnalysis });
     const card = Array.from($('results-grid').children).find((node) => node.dataset.assetKey === item.asset_key);
     if (card) {
       const copy = card.querySelector('.result-copy');
@@ -1140,29 +1648,57 @@ async function restoreWorkspace(legacyPassphrase = '') {
   const activeJob = await localStore.getState('active-job');
   if (activeJob) $('resume-scan').classList.remove('hidden');
 
-  const vault = await decryptVault(legacyPassphrase);
-  if (vault) {
-    $('api-id').value = vault.apiId || '';
-    $('api-hash').value = vault.apiHash || '';
-    if (vault.session) {
-      try {
-        await hydrateTelegramClient(vault);
-        notify('تم استعادة جلسة Telegram تلقائيًا من التخزين المحلي المشفّر.', 'success');
-      } catch (error) {
+  if (isMobileAnalysisDevice()) {
+    document.querySelector('.tab[data-tab="telegram"]')?.classList.add('hidden');
+    $('tab-telegram').classList.add('hidden');
+    $('tg-badge').textContent = 'على اللابتوب فقط';
+    $('tg-name').textContent = 'اتصال Telegram محفوظ على اللابتوب';
+    showTab('library');
+  } else {
+    const vault = await decryptVault(legacyPassphrase);
+    if (vault) {
+      $('api-id').value = vault.apiId || '';
+      $('api-hash').value = vault.apiHash || '';
+      if (vault.session) {
+        try {
+          await hydrateTelegramClient(vault);
+          notify('تم استعادة جلسة Telegram تلقائيًا من التخزين المحلي المشفّر.', 'success');
+        } catch (error) {
+          renderDisconnected();
+          notify(error.message, 'error');
+        }
+      } else {
         renderDisconnected();
-        notify(error.message, 'error');
+        notify('تم استعادة Telegram API ID وAPI HASH. أنشئ QR لإكمال تسجيل الدخول.');
       }
     } else {
       renderDisconnected();
-      notify('تم استعادة Telegram API ID وAPI HASH. أنشئ QR لإكمال تسجيل الدخول.');
+      notify('أدخل Telegram API ID وAPI HASH ثم أنشئ QR لتسجيل الدخول.');
     }
-  } else {
-    renderDisconnected();
-    notify('أدخل Telegram API ID وAPI HASH ثم أنشئ QR لتسجيل الدخول.');
   }
 
   const meta = await localStore.getState('dialog-meta');
   if (meta && !state.dialogs.length) { state.dialogs = meta; renderChats(); }
+  if (!state.dialogs.length) {
+    try {
+      const remote = await api('/api/telegram/dialogs');
+      state.dialogs = remote.items || [];
+      renderChats();
+    } catch (error) {
+      console.warn('Could not restore shared Telegram dialog list', error);
+    }
+  }
+  updateSelectionCount();
+  if (isMobileAnalysisDevice()) {
+    await refreshHostStatus();
+    if (!state.hostStatusTimer) state.hostStatusTimer = window.setInterval(refreshHostStatus, 10000);
+    if (activeJob) {
+      state.activeJobId = activeJob;
+      monitorQueuedJob(activeJob).catch((error) => console.warn('Restored job monitor stopped', error));
+    }
+  } else {
+    await startLaptopHost();
+  }
 }
 
 async function unlockApp(event) {
@@ -1285,12 +1821,22 @@ async function downloadFashionClipModel() {
 }
 
 async function releaseModels() {
-  await Promise.allSettled([releaseFashionClip(), releaseAnalysisModels()]);
+  await Promise.allSettled([
+    releaseFashionClip(), releaseModaModel(), releaseImageSafetyModel(), releaseAnalysisModels(),
+  ]);
+  state.modaReady = false;
+  state.safetyReady = false;
   notify('تم إسقاط مراجع جلسات النماذج. قد يحتفظ المتصفح ببعض الذاكرة حتى يجمعها أو تعيد تحميل الصفحة؛ ملفات النماذج المحفوظة لم تُحذف.', 'success');
 }
 
 function bindEvents() {
   $('unlock-form').addEventListener('submit', unlockApp);
+  $('reference-edit-form').addEventListener('submit', saveReferenceEditor);
+  $('reference-edit-cancel').addEventListener('click', (event) => {
+    event.preventDefault();
+    state.editingReferenceId = null;
+    $('reference-edit-dialog').close();
+  });
   $('qr-button').addEventListener('click', startQrLogin);
   $('refresh-chats').addEventListener('click', refreshChatButton);
   $('forget-session').addEventListener('click', forgetTelegramSession);
@@ -1319,12 +1865,67 @@ function bindEvents() {
     } catch (error) { notify(error.message || 'تعذر حذف الصور المرجعية', 'error'); }
   });
   $('query-reference').addEventListener('change', updateSearchButton);
+  $('search-model').addEventListener('change', renderReferences);
+  $('download-safety-model').addEventListener('click', async () => {
+    const button = $('download-safety-model');
+    busy(button, true, 'تنزيل وفحص 23.7MB…');
+    $('safety-status').textContent = 'جارٍ تنزيل النموذج والتحقق من SHA-256…';
+    try {
+      const result = await loadImageSafetyModel();
+      state.safetyAvailable = true;
+      state.safetyReady = true;
+      $('safety-status').textContent = 'جاهز على هذا الجهاز · ' + (result.bytes / 1024 / 1024).toFixed(1) + 'MB · NSFL / NSFW / SFW';
+      renderReferences();
+      notify('تم تنزيل محرك تحليل السلامة والتحقق من بصمته.', 'success');
+    } catch (error) {
+      state.safetyAvailable = false;
+      state.safetyReady = false;
+      $('safety-status').textContent = 'فشل تحميل المحرك: ' + error.message;
+      notify(error.message, 'error');
+    } finally {
+      busy(button, false);
+    }
+  });
+  $('import-moda').addEventListener('click', () => $('moda-model-files').click());
+  $('moda-model-files').addEventListener('change', async (event) => {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    const status = $('moda-status');
+    const button = $('import-moda');
+    busy(button, true, 'التحقق من MODA…');
+    status.textContent = 'جارٍ التحقق من البصمة وتحميل ONNX محليًا…';
+    try {
+      const result = await importModaBundle(files);
+      state.modaAvailable = true;
+      state.modaReady = true;
+      status.textContent = 'MODA جاهز على هذا الجهاز · ' + (result.bytes / 1024 / 1024).toFixed(0) + 'MB · 512D';
+      renderReferences();
+      notify('تم استيراد MODA والتحقق من ملف ONNX على هذا اللابتوب.', 'success');
+    } catch (error) {
+      state.modaAvailable = false;
+      state.modaReady = false;
+      status.textContent = 'فشل الاستيراد: ' + error.message;
+      notify(error.message, 'error');
+    } finally {
+      busy(button, false);
+      event.target.value = '';
+    }
+  });
   $('run-search').addEventListener('click', runSearch);
+  $('run-compare').addEventListener('click', runCompareSearch);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
-  $('pause-scan').addEventListener('click', () => {
+  $('pause-scan').addEventListener('click', async () => {
     state.pauseRequested = true;
     $('pause-scan').disabled = true;
-    $('scan-label').textContent = 'سيتم الإيقاف بعد إنهاء العنصر الحالي وحفظ نقطة الاستئناف…';
+    $('scan-label').textContent = 'سيتم الإيقاف بعد إنهاء الدفعة الحالية وحفظ نقطة الاستئناف…';
+    if (isMobileAnalysisDevice() && state.activeJobId) {
+      try {
+        await api(`/api/jobs/${state.activeJobId}/pause-request`, { method: 'POST', body: {} });
+        notify('تم إرسال طلب الإيقاف. سيظهر زر الاستئناف بعد أن يحفظ اللابتوب نقطة الاستئناف.', 'success');
+      } catch (error) {
+        notify('تعذر إرسال أمر الإيقاف: ' + error.message, 'error');
+      }
+    }
   });
   $('resume-scan').addEventListener('click', () => resumeSavedJob().catch((error) => notify(error.message, 'error')));
   $('select-all').addEventListener('click', () => {
@@ -1350,7 +1951,27 @@ async function initialize() {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA service worker unavailable', error)));
   }
-  checkModel().catch(() => {});
+  if (isMobileAnalysisDevice()) {
+    document.querySelector('.tab[data-tab="models"]')?.classList.add('hidden');
+    $('tab-models').classList.add('hidden');
+    $('fashionclip-status').textContent = 'النماذج محفوظة على اللابتوب فقط';
+    $('moda-status').textContent = 'MODA يُدار من اللابتوب فقط';
+    $('safety-status').textContent = 'محرك السلامة يُدار من اللابتوب فقط';
+  } else {
+    await checkModel().catch(() => {});
+    const [modaAvailable, safetyAvailable] = await Promise.all([
+      hasModaBundle().catch(() => false),
+      hasImageSafetyBundle().catch(() => false),
+    ]);
+    state.modaAvailable = modaAvailable;
+    state.safetyAvailable = safetyAvailable;
+    $('moda-status').textContent = modaAvailable
+      ? 'موديل محفوظ على هذا اللابتوب'
+      : 'لم يتم استيراد MODA إلى هذا اللابتوب';
+    $('safety-status').textContent = safetyAvailable
+      ? 'النموذج محفوظ على هذا اللابتوب'
+      : 'سيتم تنزيل محرك السلامة على اللابتوب عند التجهيز';
+  }
   try {
     const health = await fetch('/health', { cache: 'no-store' }).then((response) => response.json());
     if (health.ok) setConnection(true, health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');
@@ -1365,7 +1986,8 @@ async function initialize() {
     $('workspace').classList.add('hidden');
     $('unlock-panel').classList.remove('hidden');
   }
-  $('start-scan').disabled = !state.client;
+  $('start-scan').disabled = state.selectedChats.size === 0
+    || (!state.client && !isMobileAnalysisDevice());
   $('run-search').disabled = true;
 }
 

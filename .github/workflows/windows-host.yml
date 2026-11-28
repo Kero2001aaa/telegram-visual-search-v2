@@ -1,0 +1,66 @@
+name: Windows laptop host launcher
+
+on:
+  push:
+    branches: [main, feature/moda-onnx-encoder]
+    paths:
+      - windows/Start-VisualSearchHost.ps1
+      - windows/Install-VisualSearchHost.cmd
+      - .github/workflows/windows-host.yml
+  pull_request:
+    paths:
+      - windows/Start-VisualSearchHost.ps1
+      - windows/Install-VisualSearchHost.cmd
+      - .github/workflows/windows-host.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-host-launcher:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate one-click G drive bootstrapper
+        shell: pwsh
+        run: |
+          $cmdPath = Join-Path $PWD 'windows/Install-VisualSearchHost.cmd'
+          if (-not (Test-Path -LiteralPath $cmdPath -PathType Leaf)) {
+            throw 'Windows bootstrapper is missing.'
+          }
+          $cmd = Get-Content -LiteralPath $cmdPath -Raw
+          foreach ($required in @('G:\Visual Search', 'Start-VisualSearchHost.ps1', 'Invoke-WebRequest', 'ExecutionPolicy Bypass')) {
+            if (-not $cmd.Contains($required)) {
+              throw "Bootstrapper is missing required content: $required"
+            }
+          }
+
+      - name: Parse PowerShell script
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'windows/Start-VisualSearchHost.ps1'),
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | Format-List | Out-String | Write-Error
+          }
+
+      - name: Prepare persistent host folders without installing software
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'telegram-visual-search-host'
+          & (Join-Path $PWD 'windows/Start-VisualSearchHost.ps1') -RootPath $root -PrepareOnly
+          $expected = @('BrowserProfile', 'BrowserCache', 'Models', 'Logs', 'Backups')
+          foreach ($name in $expected) {
+            $path = Join-Path $root $name
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+              throw "Missing expected host directory: $path"
+            }
+          }

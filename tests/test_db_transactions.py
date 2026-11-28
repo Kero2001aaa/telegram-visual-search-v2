@@ -236,3 +236,22 @@ def test_replace_telegram_preview_key_rejects_missing_asset():
     result = asyncio.run(db.replace_telegram_asset_preview_key(pool, 999, "telegram-previews/999/new.jpg"))
     assert result == (False, None)
     assert connection.execute_calls == []
+def test_reference_list_returns_per_model_vectors_and_saved_safety_analysis():
+    connection = _Connection()
+    connection.fetch_rows = [{
+        "id": "123e4567-e89b-12d3-a456-426614174000",
+        "name": "reference.jpg",
+        "embedding_ready": True,
+        "embedding_models": ["fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"],
+        "safety_analysis": {"classification": "SFW", "scores": {"NSFL": 0.01, "NSFW": 0.02, "SFW": 0.97}},
+    }]
+    result = asyncio.run(db.list_reference_assets(_Pool(connection)))
+    assert result[0]["embedding_models"] == [
+        "fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"
+    ]
+    assert result[0]["safety_analysis"]["classification"] == "SFW"
+    query, _ = connection.fetch_calls[0]
+    assert "attributes_json->'safety_analysis' AS safety_analysis" in query
+    assert "attributes_json->'target_audience_analysis' AS target_audience_analysis" in query
+
+

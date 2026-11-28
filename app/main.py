@@ -155,9 +155,35 @@ SEARCH_MODES = {
 }
 
 
+class ReferenceCompareBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
+    search_mode: str = Field(default="same_outfit", max_length=80)
+    top_k: int = Field(default=60, ge=1, le=500)
+
+    @field_validator("selected_chat_ids")
+    @classmethod
+    def unique_optional_chat_ids(cls, values: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(values))
+        if any(value == 0 for value in deduped):
+            raise ValueError("Invalid chat ID")
+        return deduped
+
+    @field_validator("search_mode")
+    @classmethod
+    def supported_reference_search_mode(cls, value: str) -> str:
+        if value not in SEARCH_MODES:
+            raise ValueError("Unsupported search mode")
+        return value
+
+
 class ReferenceSearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
+    model_key: Literal[
+        "fashionclip2_vision_512_v1",
+        "moda_fashion_distilled_512d_v1",
+    ] = "fashionclip2_vision_512_v1"
     search_mode: str = Field(default="same_outfit", max_length=80)
     top_k: int = Field(default=60, ge=1, le=500)
 
@@ -245,6 +271,8 @@ class CreateJobBody(BaseModel):
     selected_chat_ids: list[int] = Field(min_length=1, max_length=200)
     requested_since: datetime | None = None
     top_k: int = Field(default=60, ge=1, le=500)
+    max_messages: int = Field(default=2000, ge=0, le=100000)
+    analysis_depth: Literal["fast", "deep"] = "deep"
 
     @field_validator("search_mode")
     @classmethod
@@ -282,7 +310,43 @@ class CheckpointBody(BaseModel):
 
 
 class JobStatusBody(BaseModel):
-    status: Literal["paused", "completed", "failed", "cancelled"]
+    status: Literal["queued", "paused", "completed", "failed", "cancelled"]
+
+
+class HostRegistrationBody(BaseModel):
+    token: str = Field(min_length=40, max_length=128)
+    host_label: str = Field(default="Windows laptop", min_length=1, max_length=120)
+
+
+class HostHeartbeatBody(BaseModel):
+    active_job_id: UUID | None = None
+
+
+class TelegramDialogItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int
+    title: str = Field(min_length=1, max_length=512)
+    kind: Literal["group", "channel"]
+    username: str | None = Field(default=None, max_length=120)
+    entityClass: str = Field(default="", max_length=120)
+
+    @field_validator("id")
+    @classmethod
+    def nonzero_chat_id(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("Chat ID cannot be zero")
+        return value
+
+
+class TelegramDialogsBody(BaseModel):
+    items: list[TelegramDialogItem] = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def unique_chat_ids(self):
+        ids = [item.id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Telegram dialog IDs must be unique")
+        return self
 
 
 class FeedbackBody(BaseModel):
@@ -313,8 +377,19 @@ async def require_access(request: Request) -> None:
         raise HTTPException(status_code=401, detail="افتح التطبيق بكلمة مرور الوصول أولًا")
 
 
+async def require_processing_host(request: Request, pool: Any = Depends(get_pool)) -> str:
+    token = request.headers.get("X-Host-Token", "")
+    if len(token) < 40 or len(token) > 128:
+        raise HTTPException(status_code=401, detail="Laptop host token is missing or invalid")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if not await db.verify_processing_host(pool, token_hash):
+        raise HTTPException(status_code=403, detail="This device is not the registered processing host")
+    return token_hash
+
+
 Access = Annotated[None, Depends(require_access)]
 Pool = Annotated[Any, Depends(get_pool)]
+HostToken = Annotated[str, Depends(require_processing_host)]
 
 
 @app.middleware("http")
@@ -548,7 +623,9 @@ MAX_TELEGRAM_PREVIEW_HEIGHT = 420
 
 
 @app.put("/api/assets/{asset_id}/preview", dependencies=[Depends(require_access)])
-async def upload_telegram_asset_preview(asset_id: int, pool: Pool, file: UploadFile = File(...)):
+async def upload_telegram_asset_preview(
+    asset_id: int, pool: Pool, token_hash: HostToken, file: UploadFile = File(...)
+):
     if asset_id <= 0:
         raise HTTPException(status_code=400, detail="معرّف الصورة غير صالح")
     if not object_storage.is_configured():
@@ -628,7 +705,7 @@ async def read_telegram_asset_preview(asset_id: int, pool: Pool):
 
 
 @app.post("/api/assets/ingest", dependencies=[Depends(require_access)])
-async def ingest_asset(body: IngestBody, pool: Pool):
+async def ingest_asset(body: IngestBody, pool: Pool, token_hash: HostToken):
     try:
         asset_id = await db.upsert_asset_and_embeddings(pool, body.model_dump())
     except ValueError as error:
@@ -642,7 +719,7 @@ async def ingest_asset(body: IngestBody, pool: Pool):
 
 
 @app.post("/api/assets/ingest-batch", dependencies=[Depends(require_access)])
-async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
+async def ingest_assets_batch(body: BatchIngestBody, pool: Pool, token_hash: HostToken):
     try:
         asset_ids = await db.upsert_assets_batch(pool, [item.model_dump() for item in body.assets])
     except Exception:
@@ -653,17 +730,24 @@ async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
             "stored_image_bytes": all_references}
 
 
-ACTIVE_REFERENCE_SEARCH_MODEL = {
-    "model_key": "fashionclip2_vision_512_v1",
-    "model_revision": "main",
-    "preprocessing_key": "fashionclip224_center_v1",
+EMBEDDING_MODEL_PROFILES = {
+    "fashionclip2_vision_512_v1": {
+        "model_key": "fashionclip2_vision_512_v1",
+        "model_revision": "main",
+        "preprocessing_key": "fashionclip224_center_v1",
+    },
+    "moda_fashion_distilled_512d_v1": {
+        "model_key": "moda_fashion_distilled_512d_v1",
+        "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+        "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+    },
 }
 
 
 @app.post("/api/references/{reference_key}/search", dependencies=[Depends(require_access)])
 async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, pool: Pool):
     """Search from persisted reference vectors; the browser sends only an ID and options."""
-    profile = ACTIVE_REFERENCE_SEARCH_MODEL
+    profile = EMBEDDING_MODEL_PROFILES[body.model_key]
     try:
         query = await db.get_reference_search_data(
             pool, str(reference_key),
@@ -704,8 +788,60 @@ async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, po
     }
 
 
+@app.post("/api/references/{reference_key}/compare", dependencies=[Depends(require_access)])
+async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBody, pool: Pool):
+    """Run both encoders on the same persisted reference and candidate scope."""
+    labels = {
+        "fashionclip2_vision_512_v1": "FashionCLIP 2.0",
+        "moda_fashion_distilled_512d_v1": "MODA Fashion Distilled 512D",
+    }
+    results = []
+    for model_key, label in labels.items():
+        profile = EMBEDDING_MODEL_PROFILES[model_key]
+        try:
+            query = await db.get_reference_search_data(
+                pool, str(reference_key),
+                profile["model_key"], profile["model_revision"], profile["preprocessing_key"],
+            )
+            if query is None:
+                results.append({
+                    "model_key": model_key, "label": label, "available": False,
+                    "reason": "reference_vector_missing", "items": [], "count": 0,
+                })
+                continue
+            items = await db.search_assets(
+                pool, query["query_embedding"], query["query_crop_embeddings"],
+                body.selected_chat_ids, query["model_key"], query["model_revision"],
+                query["preprocessing_key"], body.top_k,
+            )
+            ranked = []
+            for item in items:
+                score, components = rerank_candidate(
+                    item["cosine_similarity"], query["query_attributes"],
+                    item.get("attributes_json") or {}, body.search_mode,
+                    crop_similarity=item.get("crop_similarity"),
+                )
+                item["ranking_score"] = score
+                item["score_components"] = components
+                item["score_type"] = "ranking_signal_not_probability"
+                ranked.append(item)
+            ranked.sort(key=lambda item: item["ranking_score"], reverse=True)
+            results.append({
+                "model_key": model_key, "model_revision": profile["model_revision"],
+                "label": label, "available": True, "items": ranked, "count": len(ranked),
+            })
+        except Exception:
+            logger.exception("Paired reference model comparison failed for %s", model_key)
+            raise HTTPException(status_code=500, detail="فشل تشغيل مقارنة محركي البحث")
+    return {
+        "ok": True, "models": results, "mode": body.search_mode,
+        "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
+        "score_semantics": "ranking_signal_not_probability",
+    }
+
+
 @app.post("/api/search", dependencies=[Depends(require_access)])
-async def search(body: SearchBody, pool: Pool):
+async def search(body: SearchBody, pool: Pool, token_hash: HostToken):
     try:
         items = await db.search_assets(
             pool, body.query_embedding, body.query_crop_embeddings, body.selected_chat_ids,
@@ -762,7 +898,8 @@ async def delete_references(pool: Pool):
 async def update_annotation(asset_id: int, body: AnnotationBody, pool: Pool):
     if not await db.update_asset_annotation(pool, asset_id, body.annotation, body.attributes):
         raise HTTPException(status_code=404, detail="الصورة غير موجودة في الفهرس")
-    return {"ok": True, "asset_id": asset_id, "human_approved": False}
+    human_approved = bool((body.annotation.get("provenance") or {}).get("human_approved", False))
+    return {"ok": True, "asset_id": asset_id, "human_approved": human_approved}
 
 
 @app.post("/api/jobs", dependencies=[Depends(require_access)])
@@ -771,7 +908,8 @@ async def new_job(body: CreateJobBody, pool: Pool):
     try:
         await db.create_job(pool, job_id=job_id, title=body.title, search_mode=body.search_mode,
                             selected_chat_ids=body.selected_chat_ids,
-                            requested_since=body.requested_since, top_k=body.top_k)
+                            requested_since=body.requested_since, top_k=body.top_k,
+                            max_messages=body.max_messages, analysis_depth=body.analysis_depth)
     except Exception:
         logger.exception("Could not create search job")
         raise HTTPException(status_code=500, detail="تعذر إنشاء مهمة البحث")
@@ -787,7 +925,7 @@ async def read_job(job_id: UUID, pool: Pool):
 
 
 @app.put("/api/jobs/{job_id}/checkpoint", dependencies=[Depends(require_access)])
-async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool):
+async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool, token_hash: HostToken):
     try:
         await db.checkpoint_chat(pool, job_id, body.model_dump())
     except LookupError:
@@ -798,11 +936,69 @@ async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool):
     return {"ok": True, "job_id": str(job_id), "chat_id": str(body.chat_id), "status": body.status}
 
 
+@app.post("/api/jobs/{job_id}/pause-request", dependencies=[Depends(require_access)])
+async def request_job_pause(job_id: UUID, pool: Pool):
+    result = await db.request_job_pause(pool, job_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة أو انتهت")
+    return {"ok": True, **result}
+
+
 @app.patch("/api/jobs/{job_id}/status", dependencies=[Depends(require_access)])
-async def change_job_status(job_id: UUID, body: JobStatusBody, pool: Pool):
-    if not await db.set_job_status(pool, job_id, body.status):
-        raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
+async def change_job_status(
+    job_id: UUID, body: JobStatusBody, pool: Pool, request: Request
+):
+    if body.status == "queued":
+        if not await db.requeue_job(pool, job_id):
+            raise HTTPException(status_code=409, detail="لا يمكن الاستئناف قبل تأكيد الإيقاف وحفظ نقطة الاستئناف")
+    else:
+        token = request.headers.get("X-Host-Token", "")
+        if len(token) < 40 or not await db.verify_processing_host(
+            pool, hashlib.sha256(token.encode("utf-8")).hexdigest()
+        ):
+            raise HTTPException(status_code=403, detail="تحديث حالة تنفيذ المهمة مسموح لجهاز اللابتوب فقط")
+        if not await db.set_job_status(pool, job_id, body.status):
+            raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
     return {"ok": True, "status": body.status}
+
+
+@app.post("/api/host/register", dependencies=[Depends(require_access)])
+async def register_laptop_host(body: HostRegistrationBody, pool: Pool):
+    token_hash = hashlib.sha256(body.token.encode("utf-8")).hexdigest()
+    await db.register_processing_host(pool, token_hash, body.host_label)
+    return {"ok": True, "registered": True}
+
+
+@app.get("/api/host/status", dependencies=[Depends(require_access)])
+async def laptop_host_status(pool: Pool):
+    return {"ok": True, **(await db.get_processing_host_status(pool))}
+
+
+@app.post("/api/host/heartbeat")
+async def laptop_host_heartbeat(body: HostHeartbeatBody, pool: Pool, token_hash: HostToken):
+    await db.heartbeat_processing_host(pool, body.active_job_id)
+    return {"ok": True, "server_time": datetime.utcnow().isoformat() + "Z"}
+
+
+@app.get("/api/host/next-job")
+async def laptop_host_next_job(pool: Pool, token_hash: HostToken):
+    job_id = await db.claim_next_job(pool)
+    if job_id is None:
+        return {"ok": True, "job": None}
+    job = await db.get_job(pool, job_id)
+    return {"ok": True, "job": job}
+
+
+@app.put("/api/telegram/dialogs", dependencies=[Depends(require_access)])
+async def sync_telegram_dialogs(body: TelegramDialogsBody, pool: Pool):
+    await db.replace_telegram_dialogs(pool, [item.model_dump() for item in body.items])
+    return {"ok": True, "count": len(body.items)}
+
+
+@app.get("/api/telegram/dialogs", dependencies=[Depends(require_access)])
+async def read_telegram_dialogs(pool: Pool):
+    items = await db.list_telegram_dialogs(pool)
+    return {"ok": True, "items": items}
 
 
 @app.post("/api/feedback", dependencies=[Depends(require_access)])
@@ -821,9 +1017,33 @@ async def feedback(body: FeedbackBody, pool: Pool):
 @app.get("/api/models")
 async def models():
     return {
+        # Keep the legacy key for older frontends; new clients use embedding_models.
         "embedding": {"key": "fashionclip2_vision_512_v1", "revision": "main",
                       "dimensions": 512, "file": "https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx",
                       "download_required": True},
+        "embedding_models": [
+            {
+                "key": "fashionclip2_vision_512_v1",
+                "revision": "main",
+                "preprocessing_key": "fashionclip224_center_v1",
+                "dimensions": 512,
+                "label": "FashionCLIP 2.0",
+                "role": "fallback",
+                "search_enabled": True,
+                "local_onnx_import_required": False,
+            },
+            {
+                "key": "moda_fashion_distilled_512d_v1",
+                "revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+                "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+                "dimensions": 512,
+                "label": "MODA Fashion Distilled 512D",
+                "role": "primary_candidate",
+                "search_enabled": True,
+                "local_onnx_import_required": True,
+                "onnx_import_only": True,
+            },
+        ],
         "analysis": [
             {"key": "florence-2-base-ft", "provider": "onnx-community/Florence-2-base-ft",
              "tasks": ["MORE_DETAILED_CAPTION", "DENSE_REGION_CAPTION", "OCR_WITH_REGION", "OD"]},
