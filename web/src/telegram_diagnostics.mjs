@@ -4,7 +4,7 @@ export function safeWebSocketTarget(rawUrl) {
   try {
     const url = new URL(String(rawUrl));
     // Never log query strings or fragments: transports may include opaque values.
-    return `${url.protocol}//${url.host}${url.pathname}`;
+    return url.protocol + '//' + url.host + url.pathname;
   } catch {
     return 'unparseable-websocket-url';
   }
@@ -53,7 +53,7 @@ export function bytesToBase64Url(value) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
   }
 
-  return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 export function formatQrExpiry(expires, now = Date.now()) {
@@ -61,5 +61,5 @@ export function formatQrExpiry(expires, now = Date.now()) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   const remainingSeconds = Math.max(0, Math.ceil((seconds * 1000 - now) / 1000));
   if (remainingSeconds <= 0) return 'انتهت صلاحية الرمز؛ جارٍ طلب رمز جديد…';
-  return `صلاحية الرمز: ${remainingSeconds} ثانية`;
+  return 'صلاحية الرمز: ' + remainingSeconds + ' ثانية';
 }
