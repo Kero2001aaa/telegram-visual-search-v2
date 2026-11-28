@@ -1,19 +1,98 @@
-import { TelegramClient } from 'teleproto';
-import { StringSession } from 'teleproto/sessions';
-import QRCode from 'qrcode';
-import { embedFashionImage, releaseFashionClip } from './inference_fashionclip.js';
-import { checkModaModel, embedModaImage, hasModaBundle, importModaBundle, releaseModaModel } from './inference_moda.js';
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
-import {
-  analyzeImageSafety,
-  checkImageSafetyModel,
-  hasImageSafetyBundle,
-  loadImageSafetyModel,
-  releaseImageSafetyModel,
-} from './inference_image_safety.js';
-import { analyzeFashionImage, releaseAnalysisModels } from './image_analysis.js';
+
+// Model runtimes are split into lazy chunks. The mobile control client never
+// imports ONNX Runtime or Transformers.js; only the laptop host asks for these.
+const lazyModules = new Map();
+
+function loadLazyModule(key, loader) {
+  if (!lazyModules.has(key)) {
+    const promise = loader().catch((error) => {
+      lazyModules.delete(key);
+      throw error;
+    });
+    lazyModules.set(key, promise);
+  }
+  return lazyModules.get(key);
+}
+
+const fashionClipModule = () => loadLazyModule(
+  'fashionclip',
+  () => import('./inference_fashionclip.js'),
+);
+const modaModule = () => loadLazyModule(
+  'moda',
+  () => import('./inference_moda.js'),
+);
+const safetyModule = () => loadLazyModule(
+  'safety',
+  () => import('./inference_image_safety.js'),
+);
+const analysisModule = () => loadLazyModule(
+  'analysis',
+  () => import('./image_analysis.js'),
+);
+
+
+const telegramRuntimeModule = () => loadLazyModule(
+  'telegram-runtime',
+  async () => {
+    const [client, sessions, transport] = await Promise.all([
+      import('teleproto'),
+      import('teleproto/sessions'),
+      import('./telegram_transport.js'),
+    ]);
+    return {
+      TelegramClient: client.TelegramClient,
+      StringSession: sessions.StringSession,
+      DiagnosticWebSocketTransport: transport.DiagnosticWebSocketTransport,
+    };
+  },
+);
+const qrCodeModule = () => loadLazyModule('qr-code', () => import('qrcode'));
+
+async function embedFashionImage(...args) {
+  return (await fashionClipModule()).embedFashionImage(...args);
+}
+async function releaseFashionClip(...args) {
+  return (await fashionClipModule()).releaseFashionClip(...args);
+}
+async function checkModaModel(...args) {
+  return (await modaModule()).checkModaModel(...args);
+}
+async function embedModaImage(...args) {
+  return (await modaModule()).embedModaImage(...args);
+}
+async function hasModaBundle(...args) {
+  return (await modaModule()).hasModaBundle(...args);
+}
+async function importModaBundle(...args) {
+  return (await modaModule()).importModaBundle(...args);
+}
+async function releaseModaModel(...args) {
+  return (await modaModule()).releaseModaModel(...args);
+}
+async function analyzeImageSafety(...args) {
+  return (await safetyModule()).analyzeImageSafety(...args);
+}
+async function checkImageSafetyModel(...args) {
+  return (await safetyModule()).checkImageSafetyModel(...args);
+}
+async function hasImageSafetyBundle(...args) {
+  return (await safetyModule()).hasImageSafetyBundle(...args);
+}
+async function loadImageSafetyModel(...args) {
+  return (await safetyModule()).loadImageSafetyModel(...args);
+}
+async function releaseImageSafetyModel(...args) {
+  return (await safetyModule()).releaseImageSafetyModel(...args);
+}
+async function analyzeFashionImage(...args) {
+  return (await analysisModule()).analyzeFashionImage(...args);
+}
+async function releaseAnalysisModels(...args) {
+  return (await analysisModule()).releaseAnalysisModels(...args);
+}
 import { decryptVault, encryptVault, localStore } from './local_store.js';
-import { DiagnosticWebSocketTransport } from './telegram_transport.js';
 import { bytesToBase64Url, describeTelegramError, formatQrExpiry } from './telegram_diagnostics.mjs';
 
 
@@ -395,6 +474,7 @@ async function buildClient(apiId, apiHash, session = '') {
   if (!Number.isInteger(id) || id <= 0 || !apiHash || apiHash.length < 20) {
     throw new Error('أدخل Telegram API ID وAPI HASH الصحيحين من my.telegram.org');
   }
+  const { TelegramClient, StringSession, DiagnosticWebSocketTransport } = await telegramRuntimeModule();
   const client = new TelegramClient(new StringSession(session), id, apiHash, {
     connectionRetries: 5,
     requestRetries: 2,
@@ -481,6 +561,8 @@ async function startQrLogin() {
       });
     }
 
+    const qrModule = await qrCodeModule();
+    const QRCode = qrModule.default || qrModule;
     const user = await client.signInUserWithQrCode(
       { apiId: Number(apiId), apiHash },
       {
