@@ -467,7 +467,7 @@ function renderReferences() {
     const card = document.createElement('article');
     card.className = 'reference-item';
     const image = document.createElement('img');
-    image.src = \`/api/references/\${encodeURIComponent(item.id)}/image\`;
+    image.src = `/api/references/${encodeURIComponent(item.id)}/image`;
     image.alt = item.name || 'Reference image';
     image.loading = 'lazy';
     const copy = document.createElement('div');
@@ -477,7 +477,7 @@ function renderReferences() {
     const detail = document.createElement('small');
     if (item.embedding_ready) detail.textContent = 'تحليل مكتمل · الفهرس البصري جاهز';
     else if (item.analysis_status === 'processing') detail.textContent = 'اللابتوب يحلل الصورة حاليًا';
-    else if (item.analysis_status === 'failed') detail.textContent = \`فشل التحليل · \${item.analysis_error || 'إعادة المحاولة متاحة'}\`;
+    else if (item.analysis_status === 'failed') detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
     else detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
     copy.append(name, detail);
     const actions = document.createElement('div');
@@ -487,7 +487,7 @@ function renderReferences() {
     remove.textContent = 'حذف';
     remove.addEventListener('click', async () => {
       try {
-        await api(\`/api/references/\${encodeURIComponent(item.id)}\`, { method: 'DELETE' });
+        await api(`/api/references/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
         await localStore.deleteReference(item.id);
         state.references = state.references.filter((ref) => ref.id !== item.id);
         renderReferences();
@@ -518,11 +518,11 @@ function renderReferences() {
 async function addReferenceFiles(files) {
   for (const file of Array.from(files)) {
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      notify(\`تم تخطي \${file.name}: صيغة غير مدعومة.\`, 'error');
+      notify(`تم تخطي ${file.name}: صيغة غير مدعومة.`, 'error');
       continue;
     }
     if (file.size > 8 * 1024 * 1024) {
-      notify(\`تم تخطي \${file.name}: حجم الصورة أكبر من 8MB.\`, 'error');
+      notify(`تم تخطي ${file.name}: حجم الصورة أكبر من 8MB.`, 'error');
       continue;
     }
     const form = new FormData();
@@ -531,7 +531,7 @@ async function addReferenceFiles(files) {
       const response = await api('/api/references', { method: 'POST', body: form });
       state.references.push({ ...response.reference, analysis: null, embedding: null });
     } catch (error) {
-      notify(\`تعذر رفع \${file.name}: \${error.message}\`, 'error');
+      notify(`تعذر رفع ${file.name}: ${error.message}`, 'error');
     }
   }
   renderReferences();
@@ -566,20 +566,20 @@ async function analyzeReferences() {
   let failed = 0;
   try {
     for (const item of pending) {
-      $('reference-progress-label').textContent = \`تحليل: \${item.name || item.id}\`;
-      $('reference-progress-count').textContent = \`\${done + failed}/\${pending.length}\`;
+      $('reference-progress-label').textContent = `تحليل: ${item.name || item.id}`;
+      $('reference-progress-count').textContent = `${done + failed}/${pending.length}`;
       try {
-        await api(\`/api/references/\${encodeURIComponent(item.id)}/analysis\`, {
+        await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
           method: 'PATCH', body: { status: 'processing', error: null },
         });
         item.analysis_status = 'processing';
         renderReferences();
 
         const imageResponse = await fetch(
-          \`/api/references/\${encodeURIComponent(item.id)}/image\`,
+          `/api/references/${encodeURIComponent(item.id)}/image`,
           { credentials: 'same-origin', cache: 'no-store' },
         );
-        if (!imageResponse.ok) throw new Error(\`تعذر تنزيل الصورة المرجعية: HTTP \${imageResponse.status}\`);
+        if (!imageResponse.ok) throw new Error(`تعذر تنزيل الصورة المرجعية: HTTP ${imageResponse.status}`);
         const blob = await imageResponse.blob();
         const embedding = await embedFashionImage(blob);
         let analysis;
@@ -599,7 +599,7 @@ async function analyzeReferences() {
             analysis_error: error.message,
             provenance: { annotator_type: 'partial_model', human_approved: false },
           };
-          notify(\`تم إنشاء embedding لـ\${item.name || item.id}، لكن التحليل التفصيلي تعذر: \${error.message}\`, 'error');
+          notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
         }
         item.embedding = embedding;
         item.analysis = analysis;
@@ -613,7 +613,7 @@ async function analyzeReferences() {
           method: 'POST',
           body: {
             source_type: 'reference',
-            asset_key: \`ref:\${item.id}\`,
+            asset_key: `ref:${item.id}`,
             reference_key: item.id,
             mime_type: item.mime_type || blob.type || 'image/jpeg',
             width: dims.width,
@@ -633,24 +633,24 @@ async function analyzeReferences() {
         item.analysis_status = 'failed';
         item.analysis_error = error.message || 'فشل تحليل الصورة';
         try {
-          await api(\`/api/references/\${encodeURIComponent(item.id)}/analysis\`, {
+          await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
             method: 'PATCH',
             body: { status: 'failed', error: item.analysis_error },
           });
         } catch (statusError) {
           console.error('Could not persist reference failure status', statusError);
         }
-        notify(\`تعذر تحليل \${item.name || item.id}: \${item.analysis_error}\`, 'error');
+        notify(`تعذر تحليل ${item.name || item.id}: ${item.analysis_error}`, 'error');
       }
       done += 1;
-      $('reference-progress-count').textContent = \`\${done}/\${pending.length}\`;
-      $('reference-progress-bar').style.width = \`\${Math.round(done / pending.length * 100)}%\`;
+      $('reference-progress-count').textContent = `${done}/${pending.length}`;
+      $('reference-progress-bar').style.width = `${Math.round(done / pending.length * 100)}%`;
       renderReferences();
     }
     notify(
       failed
-        ? \`اكتمل تحليل \${pending.length - failed} صورة، وفشل \${failed}. يمكنك إعادة المحاولة.\`
-        : \`اكتمل تحليل \${done} صورة مرجعية وحفظ الفهرس البصري.\`,
+        ? `اكتمل تحليل ${pending.length - failed} صورة، وفشل ${failed}. يمكنك إعادة المحاولة.`
+        : `اكتمل تحليل ${done} صورة مرجعية وحفظ الفهرس البصري.`,
       failed ? 'error' : 'success',
     );
   } finally {
