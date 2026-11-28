@@ -1,6 +1,3 @@
-import { TelegramClient } from 'teleproto';
-import { StringSession } from 'teleproto/sessions';
-import QRCode from 'qrcode';
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
 
 // Model runtimes are split into lazy chunks. The mobile control client never
@@ -34,6 +31,24 @@ const analysisModule = () => loadLazyModule(
   'analysis',
   () => import('./image_analysis.js'),
 );
+
+
+const telegramRuntimeModule = () => loadLazyModule(
+  'telegram-runtime',
+  async () => {
+    const [client, sessions, transport] = await Promise.all([
+      import('teleproto'),
+      import('teleproto/sessions'),
+      import('./telegram_transport.js'),
+    ]);
+    return {
+      TelegramClient: client.TelegramClient,
+      StringSession: sessions.StringSession,
+      DiagnosticWebSocketTransport: transport.DiagnosticWebSocketTransport,
+    };
+  },
+);
+const qrCodeModule = () => loadLazyModule('qr-code', () => import('qrcode'));
 
 async function embedFashionImage(...args) {
   return (await fashionClipModule()).embedFashionImage(...args);
@@ -78,7 +93,6 @@ async function releaseAnalysisModels(...args) {
   return (await analysisModule()).releaseAnalysisModels(...args);
 }
 import { decryptVault, encryptVault, localStore } from './local_store.js';
-import { DiagnosticWebSocketTransport } from './telegram_transport.js';
 import { bytesToBase64Url, describeTelegramError, formatQrExpiry } from './telegram_diagnostics.mjs';
 
 
@@ -460,6 +474,7 @@ async function buildClient(apiId, apiHash, session = '') {
   if (!Number.isInteger(id) || id <= 0 || !apiHash || apiHash.length < 20) {
     throw new Error('أدخل Telegram API ID وAPI HASH الصحيحين من my.telegram.org');
   }
+  const { TelegramClient, StringSession, DiagnosticWebSocketTransport } = await telegramRuntimeModule();
   const client = new TelegramClient(new StringSession(session), id, apiHash, {
     connectionRetries: 5,
     requestRetries: 2,
@@ -546,6 +561,8 @@ async function startQrLogin() {
       });
     }
 
+    const qrModule = await qrCodeModule();
+    const QRCode = qrModule.default || qrModule;
     const user = await client.signInUserWithQrCode(
       { apiId: Number(apiId), apiHash },
       {
