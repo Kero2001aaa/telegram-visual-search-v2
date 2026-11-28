@@ -206,6 +206,33 @@ async function startLaptopHost() {
   await localStore.putState('processing-host-token', token);
   state.hostToken = token;
   state.hostTimersStarted = true;
+  try {
+    const persistent = await navigator.storage?.persist?.();
+    if (persistent === false) {
+      notify('المتصفح لم يمنح التخزين الدائم. ملفات النماذج تبقى داخل ملف اللابتوب على G:، لكن لا تمسح بيانات الموقع.', 'error');
+    }
+    const fashionClipReady = await checkModel();
+    if (!fashionClipReady) await downloadFashionClipModel();
+  } catch (error) {
+    console.error('Persistent FashionCLIP preparation failed', error);
+    notify('تعذر تجهيز FashionCLIP محليًا: ' + error.message, 'error');
+  }
+  try {
+    const safetyReady = await hasImageSafetyBundle();
+    if (!safetyReady) {
+      const loaded = await loadImageSafetyModel();
+      state.safetyAvailable = true;
+      state.safetyReady = true;
+      const status = $('safety-status');
+      if (status) status.textContent = 'جاهز ومحفوظ على اللابتوب · ' + (loaded.bytes / 1024 / 1024).toFixed(1) + 'MB';
+    } else {
+      state.safetyAvailable = true;
+    }
+  } catch (error) {
+    state.safetyAvailable = false;
+    state.safetyReady = false;
+    console.warn('Optional image-safety model could not be prepared', error);
+  }
   const heartbeat = async () => {
     try {
       await hostApi('/api/host/heartbeat', {
