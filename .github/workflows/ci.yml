@@ -32,6 +32,32 @@ jobs:
         run: npm --prefix web test
       - name: Build browser application
         run: npm --prefix web run build
+      - name: Verify ONNX Runtime assets are packaged and served
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from fastapi.testclient import TestClient
+          from app.main import app
+
+          asset_dir = Path("app/static/ort")
+          required = {
+              "ort-wasm-simd-threaded.mjs": "text/javascript",
+              "ort-wasm-simd-threaded.wasm": "application/wasm",
+              "ort-wasm-simd-threaded.jsep.mjs": "text/javascript",
+              "ort-wasm-simd-threaded.jsep.wasm": "application/wasm",
+          }
+          for filename, content_type in required.items():
+              path = asset_dir / filename
+              assert path.is_file() and path.stat().st_size > 0, f"Missing ONNX Runtime asset: {path}"
+
+          with TestClient(app) as client:
+              for filename, content_type in required.items():
+                  response = client.get(f"/static/ort/{filename}")
+                  assert response.status_code == 200, f"{filename}: HTTP {response.status_code}"
+                  actual = response.headers.get("content-type", "").split(";", 1)[0]
+                  assert actual == content_type, f"{filename}: expected {content_type}, got {actual}"
+          print("ONNX Runtime ESM loader and WASM binary are present and served with valid MIME types.")
+          PY
 
   postgres-integration:
     runs-on: ubuntu-latest

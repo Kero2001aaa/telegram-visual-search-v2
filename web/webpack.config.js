@@ -36,7 +36,19 @@ module.exports = {
   },
   plugins: [new CopyPlugin({ patterns: [
     { from: path.resolve(__dirname, 'public/models'), to: path.resolve(__dirname, '../app/static/models'), noErrorOnMissing: true },
-    { from: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist/*.wasm'), to: path.resolve(__dirname, '../app/static/ort'), noErrorOnMissing: true },
+    // ONNX Runtime Web needs both the WASM binary and its matching ESM loader.
+    // Use the dist folder as context so assets land directly under /static/ort/.
+    // Keep binaries and loaders from the same installed package version.
+    {
+      context: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist'),
+      from: 'ort-wasm-*.wasm',
+      to: path.resolve(__dirname, '../app/static/ort'),
+    },
+    {
+      context: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist'),
+      from: 'ort-wasm-*.mjs',
+      to: path.resolve(__dirname, '../app/static/ort'),
+    },
   ] })],
   experiments: { asyncWebAssembly: true },
   performance: { hints: 'warning', maxAssetSize: 2_000_000, maxEntrypointSize: 3_000_000 },
