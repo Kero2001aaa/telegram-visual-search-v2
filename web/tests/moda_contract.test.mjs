@@ -8,6 +8,7 @@ import {
   MODA_SOURCE_WEIGHTS_SHA256,
   normalizeModaVector,
   rgbaToModaTensorData,
+  resizeRgbaToModaTensorData,
   validateModaManifest,
 } from '../src/moda_contract.mjs';
 
