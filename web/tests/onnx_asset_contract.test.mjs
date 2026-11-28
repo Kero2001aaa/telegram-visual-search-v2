@@ -131,3 +131,13 @@ test('SigLIP batches the full facet vocabulary into one image classification pas
   assert.ok(siglipScoring.includes('independent_sigmoid_similarity_score'));
   assert.ok(!analysis.includes("pipeline('zero-shot-image-classification'"));
 });
+
+
+test('analysis records per-stage durations and exposes per-reference runtime in the UI', () => {
+  for (const key of ['total_ms', 'image_preparation_ms', 'florence_ms', 'siglip_ms', 'region_analysis_and_crop_embeddings_ms']) {
+    assert.ok(analysis.includes(key), `Missing analysis timing: ${key}`);
+  }
+  assert.ok(app.includes('item.annotation_json?.performance || item.analysis?.performance'));
+  assert.ok(app.includes('زمن التحليل:'));
+  assert.ok(app.includes('analysis.performance'));
+});
