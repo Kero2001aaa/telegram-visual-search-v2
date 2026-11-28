@@ -35,7 +35,10 @@ def test_reference_upload_stores_valid_image_and_returns_shared_metadata(monkeyp
         saved.update(key=key, content=content, content_type=content_type)
 
     monkeypatch.setattr(main.object_storage, "upload_reference_object", upload)
-    monkeypatch.setattr(main.db, "create_reference_asset", lambda *args, **kwargs: 27)
+    async def create_reference_asset(*args, **kwargs):
+        return 27
+
+    monkeypatch.setattr(main.db, "create_reference_asset", create_reference_asset)
     client = client_with_test_dependencies()
     try:
         response = client.post(

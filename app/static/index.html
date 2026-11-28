@@ -63,8 +63,8 @@
       </section>
 
       <section id="tab-library" class="tab-panel hidden">
-        <div class="section-head"><div><div class="eyebrow">QUERY IMAGES</div><h2>صور المرجع</h2></div><span class="badge neutral">تخزين محلي</span></div>
-        <p class="muted">ارفع صورة أو أكثر. يجهّز التطبيق لكل صورة وصفًا تفصيليًا ومناطق الملابس وOCR وسمات بصرية، ثم ينشئ embedding حقيقيًا من FashionCLIP.</p>
+        <div class="section-head"><div><div class="eyebrow">QUERY IMAGES</div><h2>صور المرجع</h2></div><span class="badge neutral">تخزين مشترك خاص</span></div>
+        <p class="muted">ارفع صورًا مرجعية من الموبايل أو اللابتوب. يحفظها التطبيق في التخزين المشترك، ثم يحللها اللابتوب بصريًا وينشئ embeddings.</p>
         <label class="upload-zone" for="reference-files"><span class="upload-icon">＋</span><b>إضافة صور مرجعية من هذا الجهاز</b><small>JPG · PNG · WEBP · حتى 8MB للصورة</small><input id="reference-files" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
         <div class="notice">الصور الأصلية تُحفظ في تخزين خاص مشترك بين الموبايل واللابتوب. يمكنك رفع الصور من أي جهاز؛ التحليل البصري الثقيل وإنشاء الفهرس يتم من اللابتوب. الصور التي لم تُحلّل تظل محفوظة وتنتظر.</div>
         <div id="reference-list" class="reference-list"><p class="empty-state">لم تتم إضافة صور حتى الآن.</p></div>
@@ -117,7 +117,7 @@
         <div class="actions"><button id="release-models" class="danger-ghost">تحرير ذاكرة النماذج</button></div>
       </section>
 
-      <footer class="app-footer"><span>TVS v2.1.0</span><span>الصور تبقى على جهازك · vectors فقط إلى الخادم</span><button id="lock-button" class="link-button">قفل التطبيق</button></footer>
+      <footer class="app-footer"><span>TVS v2.1.0</span><span>الصور المرجعية محفوظة سحابيًا · التحليل على اللابتوب</span><button id="lock-button" class="link-button">قفل التطبيق</button></footer>
     </div>
   </main>
   <dialog id="input-dialog"><form method="dialog"><h3 id="dialog-title">تأكيد</h3><p id="dialog-message" class="muted"></p><label id="dialog-label" for="dialog-input">كلمة المرور</label><input id="dialog-input" type="password" autocomplete="off"><div class="dialog-actions"><button id="dialog-cancel" class="secondary" value="cancel">إلغاء</button><button id="dialog-confirm" class="primary" value="confirm">تأكيد</button></div></form></dialog>
