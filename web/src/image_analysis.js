@@ -9,6 +9,7 @@ import {
 import { embedFashionImage } from './inference_fashionclip.js';
 import { normalizeTargetAudience } from './clothing_audience.mjs';
 import { probeWebGPU } from './webgpu_runtime.mjs';
+import { rankSiglipFacetEntries, scoresFromSiglipLogits } from './siglip_scoring.mjs';
 
 const FLORENCE_ID = 'onnx-community/Florence-2-base-ft';
 const SIGLIP_ID = 'Xenova/siglip-base-patch16-224';
@@ -343,35 +344,13 @@ async function classifyFacets(image, onProgress, requireWebGPU = false) {
     const imageInputs = await processor(image);
     const modelOutput = await model({ ...textInputs, ...imageInputs });
     const logits = modelOutput.logits_per_image;
-    if (!logits?.data || logits.dims?.[0] !== 1 || logits.dims?.[1] !== labels.length) {
-      throw new Error('SigLIP returned an invalid image-text logits tensor.');
-    }
-    const scoreByLabel = new Map();
-    for (let index = 0; index < labels.length; index += 1) {
-      const value = Number(logits.data[index]);
-      if (!Number.isFinite(value)) throw new Error('SigLIP returned a non-finite image-text logit.');
-      // SigLIP uses an independent sigmoid per image-text pair (not softmax).
-      const score = value >= 0
-        ? 1 / (1 + Math.exp(-value))
-        : Math.exp(value) / (1 + Math.exp(value));
-      scoreByLabel.set(labels[index], score);
-    }
-
-    const result = {};
-    for (const [facet, candidates] of entries) {
-      const missing = candidates.filter((label) => !scoreByLabel.has(label));
-      if (missing.length) {
-        throw new Error(`SigLIP omitted ${missing.length} candidate scores in facet ${facet}.`);
-      }
-      result[facet] = candidates.map((label) => ({
-        label,
-        score: scoreByLabel.get(label),
-        score_semantics: 'independent_sigmoid_similarity_score',
-      })).sort((left, right) => right.score - left.score).slice(0, 8);
+    const scoreByLabel = scoresFromSiglipLogits(labels, logits);
+    const result = rankSiglipFacetEntries(entries, scoreByLabel, 8);
+    for (const [index, [facet]] of entries.entries()) {
       reportAnalysisProgress(onProgress, {
         stage: 'facet_done',
         facet,
-        facetIndex: entries.findIndex(([name]) => name === facet),
+        facetIndex: index,
         facetCount: entries.length,
         message: `اكتمل تصنيف ${ANALYSIS_FACET_LABELS[facet] || facet}`,
       });
@@ -457,30 +436,8 @@ async function classifyRegionFacets(image, onProgress, requireWebGPU = false) {
     const imageInputs = await processor(image);
     const modelOutput = await model({ ...textInputs, ...imageInputs });
     const logits = modelOutput.logits_per_image;
-    if (!logits?.data || logits.dims?.[0] !== 1 || logits.dims?.[1] !== labels.length) {
-      throw new Error('SigLIP returned an invalid region logits tensor.');
-    }
-    const scoreByLabel = new Map(labels.map((label, index) => {
-      const value = Number(logits.data[index]);
-      if (!Number.isFinite(value)) throw new Error('SigLIP returned a non-finite region logit.');
-      const score = value >= 0
-        ? 1 / (1 + Math.exp(-value))
-        : Math.exp(value) / (1 + Math.exp(value));
-      return [label, score];
-    }));
-    const result = {};
-    for (const [facet, candidates] of entries) {
-      const missing = candidates.filter((label) => !Number.isFinite(scoreByLabel.get(label)));
-      if (missing.length) {
-        throw new Error(`SigLIP omitted ${missing.length} region scores in facet ${facet}.`);
-      }
-      result[facet] = candidates.map((label) => ({
-        label,
-        score: scoreByLabel.get(label),
-        score_semantics: 'independent_sigmoid_similarity_score',
-      })).sort((left, right) => right.score - left.score).slice(0, 5);
-    }
-    return result;
+    const scoreByLabel = scoresFromSiglipLogits(labels, logits);
+    return rankSiglipFacetEntries(entries, scoreByLabel, 5);
   }, onProgress, requireWebGPU);
 }
 
