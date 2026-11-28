@@ -18,6 +18,7 @@ const state = {
   dialogs: [],
   selectedChats: new Set(),
   references: [],
+  referenceAnalysisRunning: false,
   results: [],
   activeJobId: null,
   pauseRequested: false,
@@ -476,7 +477,7 @@ function renderReferences() {
     name.textContent = item.name || item.id;
     const detail = document.createElement('small');
     if (item.embedding_ready) detail.textContent = 'تحليل مكتمل · الفهرس البصري جاهز';
-    else if (item.analysis_status === 'processing') detail.textContent = 'اللابتوب يحلل الصورة حاليًا';
+    else if (item.analysis_status === 'processing') detail.textContent = 'بدأ التحليل سابقًا؛ يمكن استئنافه على اللابتوب';
     else if (item.analysis_status === 'failed') detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
     else detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
     copy.append(name, detail);
@@ -504,14 +505,15 @@ function renderReferences() {
   const select = $('query-reference');
   const selected = select.value;
   select.replaceChildren(new Option('اختر صورة تم تحليلها', ''));
-  for (const ref of state.references.filter((item) => item.embedding_ready || item.embedding)) {
+  for (const ref of state.references.filter((item) => item.embedding)) {
     select.add(new Option(ref.name || ref.id, ref.id));
   }
-  if (state.references.some((item) => item.id === selected && (item.embedding_ready || item.embedding))) {
+  if (state.references.some((item) => item.id === selected && item.embedding)) {
     select.value = selected;
   }
   $('analyze-references').disabled = isMobileAnalysisDevice()
-    || !state.references.some((item) => !item.embedding_ready && item.analysis_status !== 'processing');
+    || state.referenceAnalysisRunning
+    || !state.references.some((item) => !item.embedding_ready);
   updateSearchButton();
 }
 
@@ -556,10 +558,9 @@ async function analyzeReferences() {
     return;
   }
   const button = $('analyze-references');
-  const pending = state.references.filter((item) =>
-    !item.embedding_ready && item.analysis_status !== 'processing'
-  );
+  const pending = state.references.filter((item) => !item.embedding_ready);
   if (!pending.length) return;
+  state.referenceAnalysisRunning = true;
   busy(button, true, 'تحليل الصور…');
   $('reference-progress').classList.remove('hidden');
   let done = 0;
@@ -654,6 +655,7 @@ async function analyzeReferences() {
       failed ? 'error' : 'success',
     );
   } finally {
+    state.referenceAnalysisRunning = false;
     $('reference-progress').classList.add('hidden');
     busy(button, false);
     renderReferences();

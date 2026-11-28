@@ -143,3 +143,102 @@ def test_reference_status_updates_are_persisted(monkeypatch):
     assert response.status_code == 200
     assert seen["status"] == "failed"
     assert seen["error"] == "model memory limit"
+
+
+
+def test_replacing_reference_image_deletes_old_object_only_after_metadata_update(monkeypatch):
+    import app.main as main
+
+    reference_id = "123e4567-e89b-12d3-a456-426614174000"
+    old_key = f"references/{reference_id}/old.png"
+    events = []
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(old_key))
+    monkeypatch.setattr(
+        main.object_storage, "upload_reference_object",
+        lambda key, content, mime: events.append(("upload", key)),
+    )
+
+    async def save_reference(*args, **kwargs):
+        events.append(("save", kwargs["storage_key"]))
+        return 31
+
+    monkeypatch.setattr(main.db, "create_reference_asset", save_reference)
+    monkeypatch.setattr(
+        main.object_storage, "delete_reference_object",
+        lambda key: events.append(("delete", key)),
+    )
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references",
+            data={"reference_key": reference_id},
+            files={"file": ("replacement.png", png_bytes(), "image/png")},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert [event[0] for event in events] == ["upload", "save", "delete"]
+    assert events[-1] == ("delete", old_key)
+
+
+def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
+    import app.main as main
+
+    reference_id = "123e4567-e89b-12d3-a456-426614174000"
+    digest = main.hashlib.sha256(png_bytes()).hexdigest()
+    same_key = main.object_storage.build_reference_object_key(reference_id, digest, ".png")
+    deleted = []
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(same_key))
+    monkeypatch.setattr(main.object_storage, "upload_reference_object", lambda *args: None)
+
+    async def fail_save(*args, **kwargs):
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr(main.db, "create_reference_asset", fail_save)
+    monkeypatch.setattr(main.object_storage, "delete_reference_object", lambda key: deleted.append(key))
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references",
+            data={"reference_key": reference_id},
+            files={"file": ("same.png", png_bytes(), "image/png")},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 500
+    assert deleted == []
+
+
+def test_ingest_reports_reference_bytes_as_stored_and_telegram_bytes_as_not_stored(monkeypatch):
+    import app.main as main
+
+    async def upsert(*args, **kwargs):
+        return 42
+
+    monkeypatch.setattr(main.db, "upsert_asset_and_embeddings", upsert)
+    client = client_with_test_dependencies()
+    try:
+        reference = {
+            "source_type": "reference",
+            "asset_key": "ref:123e4567-e89b-12d3-a456-426614174000",
+            "reference_key": "123e4567-e89b-12d3-a456-426614174000",
+            "embeddings": [{
+                "model_key": "fashionclip2_vision_512_v1",
+                "model_revision": "main",
+                "preprocessing_key": "fashionclip224_center_v1",
+                "vector": [1.0] + [0.0] * 511,
+            }],
+        }
+        response = client.post("/api/assets/ingest", json=reference)
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert response.json()["stored_image_bytes"] is True
