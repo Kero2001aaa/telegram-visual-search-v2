@@ -495,3 +495,67 @@ def test_ingest_and_preview_routes_are_registered():
     assert ("/api/assets/ingest", ("POST",)) in routes
     assert ("/api/assets/{asset_id}/preview", ("PUT",)) in routes
     assert ("/api/assets/{asset_id}/preview", ("GET",)) in routes
+
+
+def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch):
+    import app.main as main
+
+    calls = []
+
+    async def load_query(pool, reference_key, model_key, model_revision, preprocessing_key):
+        calls.append(("load", model_key, model_revision, preprocessing_key))
+        if model_key == "moda_fashion_distilled_512d_v1":
+            return None
+        return {
+            "query_embedding": [1.0] + [0.0] * 511,
+            "query_crop_embeddings": [],
+            "query_attributes": {},
+            "model_key": model_key,
+            "model_revision": model_revision,
+            "preprocessing_key": preprocessing_key,
+        }
+
+    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, top_k):
+        calls.append(("search", model_key, tuple(chat_ids), top_k))
+        return [{
+            "asset_id": 99, "asset_key": "tg:-100123:5", "chat_id": "-100123",
+            "message_id": "5", "cosine_similarity": 0.91, "crop_similarity": None,
+            "attributes_json": {}, "annotation_json": {}, "ranking_score": 0.91,
+            "message_url": "https://t.me/c/123/5", "chat_title": "Test group",
+        }]
+
+    monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
+    monkeypatch.setattr(main.db, "search_assets", search)
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references/123e4567-e89b-12d3-a456-426614174000/compare",
+            json={"selected_chat_ids": [-100123], "top_k": 25},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 200
+    models = response.json()["models"]
+    assert [item["model_key"] for item in models] == [
+        "fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"
+    ]
+    assert models[0]["available"] is True and models[0]["count"] == 1
+    assert models[1]["available"] is False
+    assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 25)) == 1
+    assert not any(call[0] == "search" and call[1] == "moda_fashion_distilled_512d_v1" for call in calls)
+
+
+def test_reference_compare_rejects_unknown_search_mode():
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references/123e4567-e89b-12d3-a456-426614174000/compare",
+            json={"search_mode": "invalid"},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 422
+
+

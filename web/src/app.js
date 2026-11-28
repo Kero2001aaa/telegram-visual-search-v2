@@ -32,6 +32,7 @@ const state = {
   activeJobId: null,
   pauseRequested: false,
   currentMode: 'same_outfit',
+  comparisonMode: false,
   modaAvailable: false,
   modaReady: false,
   safetyAvailable: false,
@@ -1075,6 +1076,7 @@ async function runSearch() {
         top_k: Number($('result-limit').value),
       },
     });
+    state.comparisonMode = false;
     state.results = response.items || [];
     state.currentMode = response.mode;
     const scope = response.scope === 'all_indexed_chats'
@@ -1086,6 +1088,48 @@ async function runSearch() {
   } catch (error) {
     notify(error.message || 'فشل البحث', 'error');
   } finally { busy(button, false); }
+}
+
+async function runCompareSearch() {
+  const reference = state.references.find((item) => item.id === $('query-reference').value);
+  if (!reference) return notify('اختر صورة مرجعية أولًا.', 'error');
+  const button = $('run-compare');
+  busy(button, true, 'مقارنة FashionCLIP وMODA…');
+  try {
+    const response = await api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
+      method: 'POST',
+      body: {
+        selected_chat_ids: Array.from(state.selectedChats).map(Number),
+        search_mode: $('search-mode').value,
+        top_k: Number($('result-limit').value),
+      },
+    });
+    state.comparisonMode = true;
+    state.results = [];
+    const lines = [];
+    for (const model of response.models || []) {
+      if (!model.available) {
+        lines.push(model.label + ': المتجه المرجعي غير مفهرس');
+        continue;
+      }
+      lines.push(model.label + ': ' + model.count + ' نتيجة');
+      state.results.push(...(model.items || []).map((item) => ({
+        ...item,
+        comparison_model_key: model.model_key,
+        comparison_model_label: model.label,
+      })));
+    }
+    const scope = response.scope === 'all_indexed_chats'
+      ? 'كل المجموعات المفهرسة'
+      : state.selectedChats.size + ' مجموعة محددة';
+    $('results-meta').textContent = 'مقارنة على نفس الصورة والنطاق · ' + scope + ' · ' + lines.join(' | ');
+    await renderResults(reference);
+    showTab('results');
+  } catch (error) {
+    notify(error.message || 'فشلت مقارنة محركي البحث', 'error');
+  } finally {
+    busy(button, false);
+  }
 }
 
 function appendText(parent, tag, text, className = '') {
@@ -1143,7 +1187,12 @@ async function renderResults(reference) {
   if (!state.results.length) {
     const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'لا توجد نتائج في الفهرس الحالي. افحص مجموعات أكثر أو جرّب نمط بحث آخر.'; target.append(empty); return;
   }
+  let lastComparisonModel = null;
   for (const item of state.results) {
+    if (item.comparison_model_key && item.comparison_model_key !== lastComparisonModel) {
+      lastComparisonModel = item.comparison_model_key;
+      const heading = appendText(target, 'h3', item.comparison_model_label, 'results-group-title');
+    }
     const card = document.createElement('article'); card.className = 'result-card'; card.dataset.assetKey = item.asset_key;
     const image = document.createElement('img'); image.alt = `Telegram result ${item.chat_title || ''}`; image.loading = 'lazy';
     const thumbnailData = await localStore.getThumbnail(item.asset_key);
@@ -1501,6 +1550,7 @@ function bindEvents() {
     }
   });
   $('run-search').addEventListener('click', runSearch);
+  $('run-compare').addEventListener('click', runCompareSearch);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
   $('pause-scan').addEventListener('click', () => {
     state.pauseRequested = true;

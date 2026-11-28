@@ -3,3 +3,5 @@
 .model-card .upload-zone{max-width:320px;margin:0}.model-card .upload-zone input{font-size:11px;padding:7px;min-height:auto;border:0;background:transparent}.model-card .upload-zone small{display:block}
 
 .model-card .actions{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.model-card .actions button{white-space:normal}
+
+.results-group-title{grid-column:1/-1;margin:16px 0 2px;padding:8px 0;border-bottom:1px solid var(--border-color,rgba(127,127,127,.25))}
