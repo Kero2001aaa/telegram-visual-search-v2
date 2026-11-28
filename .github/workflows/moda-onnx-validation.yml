@@ -1,0 +1,61 @@
+name: MODA real checkpoint export and parity
+
+on:
+  push:
+    branches:
+      - feature/moda-onnx-encoder
+    paths:
+      - .github/workflows/moda-onnx-validation.yml
+      - models/export_moda_onnx.py
+      - models/verify_moda_onnx.py
+      - requirements-models.txt
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-models.txt
+
+      - name: Install CPU PyTorch
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.6.0+cpu torchvision==0.21.0+cpu --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install isolated export requirements
+        run: python -m pip install -r requirements-models.txt
+
+      - name: Download pinned official checkpoint
+        run: |
+          mkdir -p weights/moda
+          hf download HopitAI/moda-fashion-distilled-512d model.safetensors --revision 5db870476a54eb48b5c24b4e17243c953fd03056 --local-dir weights/moda
+
+      - name: Export ONNX
+        run: |
+          python models/export_moda_onnx.py --weights weights/moda/model.safetensors --output weights/moda/moda-fashion-512d.onnx
+
+      - name: Verify PyTorch and ONNX numerical parity
+        run: |
+          python models/verify_moda_onnx.py --weights weights/moda/model.safetensors --onnx weights/moda/moda-fashion-512d.onnx
+
+      - name: Upload verified model bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: moda-fashion-512d-onnx
+          path: |
+            weights/moda/moda-fashion-512d.onnx
+            weights/moda/moda-fashion-512d.onnx.manifest.json
+          if-no-files-found: error
+          retention-days: 14
