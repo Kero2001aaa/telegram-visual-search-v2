@@ -529,12 +529,16 @@ function renderReferences() {
   for (const ref of state.references.filter((item) => referenceHasModel(item, selectedModelKey))) {
     select.add(new Option(ref.name || ref.id, ref.id));
   }
-  if (state.references.some((item) => item.id === selected && item.embedding_ready)) {
+  if (state.references.some((item) => item.id === selected && referenceHasModel(item, selectedModelKey))) {
     select.value = selected;
   }
+  const hasPendingReferenceAnalysis = state.references.some((item) => (
+    !referenceHasModel(item, 'fashionclip2_vision_512_v1')
+    || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
+  ));
   $('analyze-references').disabled = isMobileAnalysisDevice()
     || state.referenceAnalysisRunning
-    || !state.references.some((item) => !item.embedding_ready);
+    || !hasPendingReferenceAnalysis;
   updateSearchButton();
 }
 
@@ -1331,7 +1335,8 @@ async function downloadFashionClipModel() {
 }
 
 async function releaseModels() {
-  await Promise.allSettled([releaseFashionClip(), releaseAnalysisModels()]);
+  await Promise.allSettled([releaseFashionClip(), releaseModaModel(), releaseAnalysisModels()]);
+  state.modaReady = false;
   notify('تم إسقاط مراجع جلسات النماذج. قد يحتفظ المتصفح ببعض الذاكرة حتى يجمعها أو تعيد تحميل الصفحة؛ ملفات النماذج المحفوظة لم تُحذف.', 'success');
 }
 
@@ -1379,6 +1384,7 @@ function bindEvents() {
       state.modaAvailable = true;
       state.modaReady = true;
       status.textContent = 'MODA جاهز على هذا الجهاز · ' + (result.bytes / 1024 / 1024).toFixed(0) + 'MB · 512D';
+      renderReferences();
       notify('تم استيراد MODA والتحقق من ملف ONNX على هذا اللابتوب.', 'success');
     } catch (error) {
       state.modaAvailable = false;

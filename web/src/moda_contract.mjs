@@ -56,6 +56,95 @@ export function normalizeModaVector(values) {
   return Array.from(vector);
 }
 
+
+function cubicWeight(distance) {
+  const value = Math.abs(distance);
+  if (value < 1) return ((1.5 * value - 2.5) * value) * value + 1;
+  if (value < 2) return (((-0.5 * value + 2.5) * value - 4) * value) + 2;
+  return 0;
+}
+
+function buildBicubicContributors(sourceSize, targetSize = MODA_IMAGE_SIZE) {
+  if (!Number.isInteger(sourceSize) || sourceSize < 1) {
+    throw new Error('Invalid MODA source image dimension.');
+  }
+  const scale = sourceSize / targetSize;
+  const filterScale = Math.max(1, scale);
+  const support = 2 * filterScale;
+  const result = [];
+  for (let target = 0; target < targetSize; target++) {
+    const center = (target + 0.5) * scale;
+    const first = Math.max(0, Math.ceil(center - support - 0.5));
+    const last = Math.min(sourceSize - 1, Math.floor(center + support - 0.5));
+    const weights = [];
+    let total = 0;
+    for (let source = first; source <= last; source++) {
+      const weight = cubicWeight((source + 0.5 - center) / filterScale);
+      if (weight !== 0) {
+        weights.push([source, weight]);
+        total += weight;
+      }
+    }
+    if (!weights.length || !Number.isFinite(total) || total === 0) {
+      throw new Error('Could not calculate MODA bicubic resize coefficients.');
+    }
+    result.push(weights.map(([index, weight]) => [index, weight / total]));
+  }
+  return result;
+}
+
+export function resizeRgbaToModaTensorData(rgba, sourceWidth, sourceHeight) {
+  if (!rgba || sourceWidth < 1 || sourceHeight < 1
+      || rgba.length !== sourceWidth * sourceHeight * 4
+      || sourceWidth * sourceHeight > 40_000_000) {
+    throw new Error('Invalid or oversized MODA source image.');
+  }
+  const horizontal = buildBicubicContributors(sourceWidth);
+  const vertical = buildBicubicContributors(sourceHeight);
+  const target = MODA_IMAGE_SIZE;
+  const intermediate = new Float32Array(sourceHeight * target * 3);
+
+  // Separable bicubic resampling (Keys a=-0.5), with antialias support when downscaling.
+  for (let y = 0; y < sourceHeight; y++) {
+    const rowOffset = y * sourceWidth * 4;
+    const targetRowOffset = y * target * 3;
+    for (let x = 0; x < target; x++) {
+      const coefficients = horizontal[x];
+      let red = 0, green = 0, blue = 0;
+      for (const [sx, weight] of coefficients) {
+        const offset = rowOffset + sx * 4;
+        red += rgba[offset] * weight;
+        green += rgba[offset + 1] * weight;
+        blue += rgba[offset + 2] * weight;
+      }
+      const output = targetRowOffset + x * 3;
+      intermediate[output] = red;
+      intermediate[output + 1] = green;
+      intermediate[output + 2] = blue;
+    }
+  }
+
+  const plane = target * target;
+  const chw = new Float32Array(3 * plane);
+  for (let y = 0; y < target; y++) {
+    const coefficients = vertical[y];
+    for (let x = 0; x < target; x++) {
+      let red = 0, green = 0, blue = 0;
+      for (const [sy, weight] of coefficients) {
+        const offset = (sy * target + x) * 3;
+        red += intermediate[offset] * weight;
+        green += intermediate[offset + 1] * weight;
+        blue += intermediate[offset + 2] * weight;
+      }
+      const output = y * target + x;
+      chw[output] = (red / 255 - 0.5) / 0.5;
+      chw[plane + output] = (green / 255 - 0.5) / 0.5;
+      chw[2 * plane + output] = (blue / 255 - 0.5) / 0.5;
+    }
+  }
+  return chw;
+}
+
 export function rgbaToModaTensorData(rgba, width = MODA_IMAGE_SIZE, height = MODA_IMAGE_SIZE) {
   const expected = width * height * 4;
   if (!rgba || rgba.length !== expected || width !== MODA_IMAGE_SIZE || height !== MODA_IMAGE_SIZE) {

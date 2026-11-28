@@ -80,3 +80,33 @@ test('MODA RGB conversion produces CHW float32 values in [-1,1]', () => {
   assert.equal(tensor[plane * 2], -1);
   assert.throws(() => rgbaToModaTensorData(new Uint8Array(4)), /224/);
 });
+
+test('MODA bicubic squash resize preserves full-frame aspect by stretching to 224x224', async () => {
+  const { resizeRgbaToModaTensorData } = await import('../src/moda_contract.mjs');
+  const rgba = new Uint8Array(2 * 1 * 4);
+  rgba[0] = 255; rgba[3] = 255;
+  rgba[4] = 0; rgba[5] = 0; rgba[6] = 255; rgba[7] = 255;
+  const tensor = resizeRgbaToModaTensorData(rgba, 2, 1);
+  const plane = 224 * 224;
+  assert.equal(tensor.length, 3 * plane);
+  assert.ok(tensor.every(Number.isFinite));
+  assert.ok(tensor[plane - 1] <= 1 && tensor[plane - 1] >= -1);
+  assert.ok(tensor[plane] <= 1 && tensor[plane] >= -1);
+  assert.ok(tensor[2 * plane - 1] <= 1 && tensor[2 * plane - 1] >= -1);
+  assert.ok(tensor[2 * plane] <= 1 && tensor[2 * plane] >= -1);
+});
+
+test('MODA bicubic resize returns a stable normalized tensor for a square 224px source', async () => {
+  const { resizeRgbaToModaTensorData } = await import('../src/moda_contract.mjs');
+  const rgba = new Uint8Array(224 * 224 * 4);
+  for (let i = 0; i < 224 * 224; i++) {
+    rgba[i * 4] = 128;
+    rgba[i * 4 + 1] = 64;
+    rgba[i * 4 + 2] = 255;
+    rgba[i * 4 + 3] = 255;
+  }
+  const tensor = resizeRgbaToModaTensorData(rgba, 224, 224);
+  assert.ok(Math.abs(tensor[0] - (128 / 255 * 2 - 1)) < 1e-6);
+  assert.ok(Math.abs(tensor[224 * 224] - (64 / 255 * 2 - 1)) < 1e-6);
+  assert.ok(Math.abs(tensor[2 * 224 * 224] - 1) < 1e-6);
+});

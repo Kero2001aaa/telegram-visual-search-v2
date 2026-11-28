@@ -6,7 +6,7 @@ import {
   MODA_MODEL_REVISION,
   MODA_PREPROCESSING_KEY,
   normalizeModaVector,
-  rgbaToModaTensorData,
+  resizeRgbaToModaTensorData,
   validateModaManifest,
 } from './moda_contract.mjs';
 
@@ -167,17 +167,18 @@ export async function importModaBundle(fileList) {
 async function imageToTensor(blob) {
   const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
+    if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40_000_000) {
+      throw new Error('MODA supports images up to 40 megapixels.');
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = MODA_IMAGE_SIZE;
-    canvas.height = MODA_IMAGE_SIZE;
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Canvas 2D context is unavailable.');
-    // MODA's squash resize keeps the full frame instead of center-cropping it.
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(bitmap, 0, 0, MODA_IMAGE_SIZE, MODA_IMAGE_SIZE);
-    const rgba = context.getImageData(0, 0, MODA_IMAGE_SIZE, MODA_IMAGE_SIZE).data;
-    const data = rgbaToModaTensorData(rgba);
+    // Keep source pixels intact; resize with the same separable bicubic filter used by Pillow/OpenCLIP.
+    context.drawImage(bitmap, 0, 0);
+    const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const data = resizeRgbaToModaTensorData(rgba, bitmap.width, bitmap.height);
     return new ort.Tensor('float32', data, [1, 3, MODA_IMAGE_SIZE, MODA_IMAGE_SIZE]);
   } finally {
     bitmap.close?.();
