@@ -27,8 +27,8 @@ test('Transformers.js deep analysis uses locally served ONNX Runtime JSEP assets
   assert.ok(analysis.includes('requestAdapter'));
   assert.ok(analysis.includes('withAnalysisBackendFallback'));
   assert.ok(analysis.includes('forceWasmFallback'));
-  assert.ok(analysis.includes('loadFlorence(device)'));
-  assert.ok(analysis.includes('loadSiglip(device)'));
+  assert.ok(analysis.includes('loadFlorence(device, onProgress)'));
+  assert.ok(analysis.includes('loadSiglip(device, onProgress)'));
   assert.ok(!analysis.includes('cdn.jsdelivr.net'));
 });
 
@@ -60,7 +60,8 @@ test('analysis progress reports each Florence task and each SigLIP facet', () =>
   assert.ok(analysis.includes('stage: \'florence_task_done\''));
   assert.ok(analysis.includes('stage: \'facet_start\''));
   assert.ok(analysis.includes('stage: \'facet_done\''));
-  assert.ok(analysis.includes('onProgress:'));
+  assert.ok(analysis.includes('onProgress, index, tasks.length'));
+  assert.ok(analysis.includes('classifyFacets(image, onProgress)'));
 });
 
 test('model test UI shows phase progress, individual file progress, activity log and elapsed time', () => {
