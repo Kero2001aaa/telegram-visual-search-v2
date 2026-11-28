@@ -1,4 +1,4 @@
-import * as ort from 'onnxruntime-web';
+import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
 import {
   SAFETY_INPUT_SIZE,
   SAFETY_LABELS,
@@ -78,47 +78,44 @@ async function readModelBytes() {
   }
 }
 
-function providers() {
-  return globalThis.navigator?.gpu ? ['webgpu', 'wasm'] : ['wasm'];
-}
-
-async function getSession() {
+async function getSession(options = {}) {
   if (!sessionPromise) {
     sessionPromise = (async () => {
       const bytes = await readModelBytes();
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.wasmPaths = '/static/ort/';
-      let lastError;
-      for (const provider of providers()) {
-        try {
-          const session = await ort.InferenceSession.create(new Uint8Array(bytes), {
-            executionProviders: [provider],
-            graphOptimizationLevel: 'all',
-            enableCpuMemArena: true,
-            enableMemPattern: true,
-          });
-          if (session.inputNames.length !== 1 || session.inputNames[0] !== 'image') {
-            session.release();
-            throw new Error('Unexpected image-safety ONNX input: ' + session.inputNames.join(', '));
-          }
-          if (session.outputNames.length !== 1) {
-            session.release();
-            throw new Error('Unexpected image-safety ONNX outputs: ' + session.outputNames.join(', '));
-          }
-          return session;
-        } catch (error) {
-          lastError = error;
-        }
+      const runtime = await createOnnxSession('ImageSafety', new Uint8Array(bytes), {
+        requireWebGPU: options.requireWebGPU === true,
+        graphOptimizationLevel: 'all',
+        enableCpuMemArena: true,
+        enableMemPattern: true,
+      });
+      const { session } = runtime;
+      if (session.inputNames.length !== 1 || session.inputNames[0] !== 'image') {
+        session.release();
+        throw new Error('Unexpected image-safety ONNX input: ' + session.inputNames.join(', '));
       }
-      throw new Error('Could not initialize image-safety model: ' + (lastError?.message || 'unknown error'));
+      if (session.outputNames.length !== 1) {
+        session.release();
+        throw new Error('Unexpected image-safety ONNX outputs: ' + session.outputNames.join(', '));
+      }
+      return runtime;
     })();
   }
   try {
-    return await sessionPromise;
+    let runtime = await sessionPromise;
+    if (options.requireWebGPU && runtime.provider !== 'webgpu') {
+      runtime.session.release();
+      sessionPromise = null;
+      return getSession(options);
+    }
+    return runtime;
   } catch (error) {
     sessionPromise = null;
     throw error;
   }
+}
+
+export function getImageSafetyRuntimeStatus() {
+  return getOnnxRuntimeStatus('ImageSafety');
 }
 
 export async function hasImageSafetyBundle() {
@@ -152,7 +149,7 @@ export async function checkImageSafetyModel() {
   }
 }
 
-async function imageToTensor(blob) {
+async function imageToTensor(blob, ort) {
   const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
     if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40_000_000) {
@@ -181,9 +178,10 @@ async function imageToTensor(blob) {
   }
 }
 
-export async function analyzeImageSafety(blob) {
-  const session = await getSession();
-  const input = await imageToTensor(blob);
+export async function analyzeImageSafety(blob, options = {}) {
+  const runtime = await getSession(options);
+  const { session, ort } = runtime;
+  const input = await imageToTensor(blob, ort);
   const outputName = session.outputNames[0];
   const results = await session.run({ image: input });
   const output = results[outputName];
@@ -197,12 +195,13 @@ export async function analyzeImageSafety(blob) {
     model_revision: SAFETY_MODEL_REVISION,
     model_license: 'MIT',
     source: 'OwenElliott/image-safety-classifier-s',
+    execution_provider: runtime.provider,
   };
 }
 
 export async function releaseImageSafetyModel() {
   if (sessionPromise) {
-    try { (await sessionPromise).release(); } catch { /* ignore release failures */ }
+    try { (await sessionPromise).session.release(); } catch { /* ignore release failures */ }
   }
   sessionPromise = null;
   modelBytesPromise = null;
