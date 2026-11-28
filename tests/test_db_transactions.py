@@ -215,7 +215,7 @@ def test_reference_search_loads_saved_global_and_crop_vectors_for_one_model():
     assert result["query_attributes"]["garment_categories"] == ["dress"]
     query, args = connection.fetch_calls[0]
     assert "a.storage_key IS NOT NULL" in query
-    assert "a.analysis_status IN ('ready','failed')" in query
+    assert "AND a.analysis_status" not in query
     assert "e.model_key=$2" in query
     assert args[1] == "fashionclip2_vision_512_v1"
 
