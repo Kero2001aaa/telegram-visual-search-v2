@@ -1119,7 +1119,7 @@ async function initialize() {
   try {
     const response = await fetch('/health', { cache: 'no-store' });
     const health = await response.json();
-    if (health.ok) setConnection(false, health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');
+    if (health.ok) setConnection(true, health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');
   } catch { setConnection(false, 'الخادم غير متصل'); }
   $('start-scan').disabled = true;
   $('run-search').disabled = true;
