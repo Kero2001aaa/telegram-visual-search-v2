@@ -421,13 +421,14 @@ function updateSelectionCount() {
   $('start-scan').disabled = state.selectedChats.size === 0 || !state.client;
   $('search-chat-summary').textContent = state.selectedChats.size
     ? `سيتم البحث داخل ${state.selectedChats.size} محادثة محددة من حساب Telegram الحالي.`
-    : 'لم يتم اختيار مجموعات بعد.';
+    : 'لم يتم تحديد مجموعات؛ سيتم البحث في كل الصور المفهرسة.';
   updateSearchButton();
 }
 
 function updateSearchButton() {
-  const hasReference = $('query-reference').value && state.references.some((item) => item.id === $('query-reference').value && item.embedding);
-  $('run-search').disabled = !hasReference || !state.selectedChats.size;
+  const hasReference = $('query-reference').value
+    && state.references.some((item) => item.id === $('query-reference').value && item.embedding_ready);
+  $('run-search').disabled = !hasReference;
 }
 
 function isMobileAnalysisDevice() {
@@ -505,10 +506,10 @@ function renderReferences() {
   const select = $('query-reference');
   const selected = select.value;
   select.replaceChildren(new Option('اختر صورة تم تحليلها', ''));
-  for (const ref of state.references.filter((item) => item.embedding)) {
+  for (const ref of state.references.filter((item) => item.embedding_ready)) {
     select.add(new Option(ref.name || ref.id, ref.id));
   }
-  if (state.references.some((item) => item.id === selected && item.embedding)) {
+  if (state.references.some((item) => item.id === selected && item.embedding_ready)) {
     select.value = selected;
   }
   $('analyze-references').disabled = isMobileAnalysisDevice()
@@ -945,28 +946,24 @@ async function resumeSavedJob() {
 
 async function runSearch() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
-  if (!reference?.embedding) return notify('اختر صورة مرجعية تم تحليلها.', 'error');
-  if (!state.selectedChats.size) return notify('حدد المجموعات التي تريد البحث داخلها.', 'error');
+  if (!reference?.embedding_ready) return notify('اختر صورة مرجعية اكتمل تحليلها على اللابتوب.', 'error');
   const button = $('run-search');
-  busy(button, true, 'جارٍ البحث المتجهي…');
+  busy(button, true, 'جارٍ البحث البصري…');
   try {
-    const response = await api('/api/search', {
+    const response = await api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
       method: 'POST',
       body: {
-        query_embedding: reference.embedding.vector,
-        query_crop_embeddings: (reference.analysis?.crop_embeddings || []).slice(0, 6).map((item) => item.vector),
         selected_chat_ids: Array.from(state.selectedChats).map(Number),
-        model_key: reference.embedding.model_key,
-        model_revision: reference.embedding.model_revision,
-        preprocessing_key: reference.embedding.preprocessing_key,
         search_mode: $('search-mode').value,
-        query_attributes: reference.analysis?.attributes || {},
         top_k: Number($('result-limit').value),
       },
     });
     state.results = response.items || [];
     state.currentMode = response.mode;
-    $('results-meta').textContent = `${response.count} نتيجة · ترتيب بصري يعتمد على cosine + attributes؛ الدرجة ليست احتمالًا إحصائيًا.`;
+    const scope = response.scope === 'all_indexed_chats'
+      ? 'كل المجموعات المفهرسة'
+      : `${state.selectedChats.size} مجموعة محددة`;
+    $('results-meta').textContent = `${response.count} نتيجة · ${scope} · ${response.model_key} باستخدام المتجه المحفوظ · الدرجة إشارة ترتيب وليست احتمالًا.`;
     await renderResults(reference);
     showTab('results');
   } catch (error) {
@@ -1023,7 +1020,7 @@ async function renderResults(reference) {
     appendText(copy, 'span', `Ranking ${Number(item.ranking_score).toFixed(3)}`, 'score');
     const actions = document.createElement('div'); actions.className = 'result-actions';
     const open = document.createElement('a'); open.href = item.message_url; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.textContent = 'فتح الرسالة'; open.className = 'link-button';
-    const inspect = document.createElement('button'); inspect.className = 'secondary'; inspect.textContent = 'تحليل عميق'; inspect.addEventListener('click', () => deepInspect(item, reference));
+    const inspect = document.createElement('button'); inspect.className = 'secondary'; inspect.textContent = 'تحليل عميق'; inspect.disabled = !state.client; inspect.title = state.client ? '' : 'التحليل العميق يحتاج اتصال Telegram على هذا الجهاز'; inspect.addEventListener('click', () => deepInspect(item, reference));
     const relevant = document.createElement('button'); relevant.className = 'secondary'; relevant.textContent = 'مطابق'; relevant.addEventListener('click', () => sendFeedback(reference.id, item, 'relevant'));
     const irrelevant = document.createElement('button'); irrelevant.className = 'danger-ghost'; irrelevant.textContent = 'غير مطابق'; irrelevant.addEventListener('click', () => sendFeedback(reference.id, item, 'irrelevant'));
     actions.append(open, inspect, relevant, irrelevant);
