@@ -136,7 +136,10 @@
           <div class="actions"><button id="test-analysis-models" class="secondary" type="button">اختبار Florence-2 وSigLIP</button></div>
           <div id="analysis-test-progress" class="analysis-test-progress hidden" role="status" aria-live="polite">
             <div class="progress-meta"><span id="analysis-test-stage">لم يبدأ الاختبار</span><b id="analysis-test-percent">0%</b></div>
+            <small class="analysis-progress-caption">تقدم مراحل الاختبار</small>
             <div class="progress"><span id="analysis-test-bar"></span></div>
+            <small id="analysis-test-file-label" class="analysis-progress-caption">تقدم تنزيل الملف الحالي</small>
+            <div class="progress file-progress"><span id="analysis-test-file-bar"></span></div>
             <div class="analysis-progress-meta">
               <small id="analysis-test-detail">ستظهر هنا تفاصيل تحميل ملفات النماذج وتنفيذ المهام.</small>
               <small id="analysis-test-elapsed">الوقت: 0:00</small>
