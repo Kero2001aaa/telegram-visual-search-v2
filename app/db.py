@@ -140,7 +140,7 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
             byte_size=COALESCE(EXCLUDED.byte_size, visual_assets.byte_size),
             sha256=COALESCE(EXCLUDED.sha256, visual_assets.sha256),
             perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
-            annotation_json=visual_assets.annotation_json || EXCLUDED.annotation_json,
+            annotation_json=(visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json,
             attributes_json=visual_assets.attributes_json || EXCLUDED.attributes_json,
             analysis_status=CASE
                 WHEN EXCLUDED.source_type='reference'
