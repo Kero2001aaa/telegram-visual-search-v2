@@ -1603,25 +1603,33 @@ async function restoreWorkspace(legacyPassphrase = '') {
   const activeJob = await localStore.getState('active-job');
   if (activeJob) $('resume-scan').classList.remove('hidden');
 
-  const vault = await decryptVault(legacyPassphrase);
-  if (vault) {
-    $('api-id').value = vault.apiId || '';
-    $('api-hash').value = vault.apiHash || '';
-    if (vault.session) {
-      try {
-        await hydrateTelegramClient(vault);
-        notify('تم استعادة جلسة Telegram تلقائيًا من التخزين المحلي المشفّر.', 'success');
-      } catch (error) {
+  if (isMobileAnalysisDevice()) {
+    document.querySelector('.tab[data-tab="telegram"]')?.classList.add('hidden');
+    $('tab-telegram').classList.add('hidden');
+    $('tg-badge').textContent = 'على اللابتوب فقط';
+    $('tg-name').textContent = 'اتصال Telegram محفوظ على اللابتوب';
+    showTab('library');
+  } else {
+    const vault = await decryptVault(legacyPassphrase);
+    if (vault) {
+      $('api-id').value = vault.apiId || '';
+      $('api-hash').value = vault.apiHash || '';
+      if (vault.session) {
+        try {
+          await hydrateTelegramClient(vault);
+          notify('تم استعادة جلسة Telegram تلقائيًا من التخزين المحلي المشفّر.', 'success');
+        } catch (error) {
+          renderDisconnected();
+          notify(error.message, 'error');
+        }
+      } else {
         renderDisconnected();
-        notify(error.message, 'error');
+        notify('تم استعادة Telegram API ID وAPI HASH. أنشئ QR لإكمال تسجيل الدخول.');
       }
     } else {
       renderDisconnected();
-      notify('تم استعادة Telegram API ID وAPI HASH. أنشئ QR لإكمال تسجيل الدخول.');
+      notify('أدخل Telegram API ID وAPI HASH ثم أنشئ QR لتسجيل الدخول.');
     }
-  } else {
-    renderDisconnected();
-    notify('أدخل Telegram API ID وAPI HASH ثم أنشئ QR لتسجيل الدخول.');
   }
 
   const meta = await localStore.getState('dialog-meta');
