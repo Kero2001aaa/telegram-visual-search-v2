@@ -1,0 +1,42 @@
+{
+  "registry_version": "1.0.0",
+  "active_embedding_model": {
+    "model_key": "fashionclip2_vision_512_v1",
+    "source_model": "patrickjohncyh/fashion-clip",
+    "onnx_source": "Frapic/fashion-clip-onnx",
+    "task": "fashion_image_retrieval",
+    "model_family": "CLIP ViT-B/32 fine-tuned for fashion domain",
+    "license": "MIT (verify upstream model card and comply with upstream terms)",
+    "input_name": "pixel_values",
+    "input_shape": [null, 3, 224, 224],
+    "output_name": "image_embeds",
+    "output_shape": [null, 512],
+    "embedding_dimensions": 512,
+    "normalization": "L2",
+    "distance_metric": "cosine",
+    "pgvector_type": "vector(512)",
+    "index_type": "HNSW",
+    "preprocessing": {
+      "resize_shortest_edge": 224,
+      "center_crop": [224, 224],
+      "rgb": true,
+      "rescale": 0.00392156862745098,
+      "mean": [0.48145466, 0.4578275, 0.40821073],
+      "std": [0.26862954, 0.26130258, 0.27577711]
+    },
+    "weights": {
+      "download_command": "hf download Frapic/fashion-clip-onnx vision_model.onnx --local-dir weights/fashionclip",
+      "file": "weights/fashionclip/vision_model.onnx",
+      "bundled": false,
+      "reason": "Large upstream model file; binary download unavailable in generation environment",
+      "not_fine_tuned_on_user_telegram_data": true
+    }
+  },
+  "compatibility_rules": [
+    "Never compare embeddings produced by different model keys or revisions.",
+    "Re-embed every indexed asset after changing model or preprocessing revision.",
+    "Use the same resize, crop, normalization and L2 normalization for query and indexed candidates.",
+    "Do not treat cosine similarity as a calibrated probability.",
+    "Keep global-image embeddings and garment-crop embeddings in separate embedding_kind namespaces."
+  ]
+}

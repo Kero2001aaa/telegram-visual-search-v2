@@ -1,0 +1,142 @@
+import math
+import pytest
+from pydantic import ValidationError
+from fastapi.testclient import TestClient
+
+from app.main import app, EmbeddingItem, IngestBody, SearchBody
+
+
+def unit_vector():
+    values = [0.0] * 512
+    values[0] = 1.0
+    return values
+
+
+def test_search_body_accepts_normalized_global_and_crop_vectors():
+    body = SearchBody(
+        query_embedding=unit_vector(),
+        query_crop_embeddings=[unit_vector(), unit_vector()],
+        selected_chat_ids=[-1001234567890, -1001234567890],
+    )
+    assert len(body.query_crop_embeddings) == 2
+    assert body.selected_chat_ids == [-1001234567890]
+
+
+def test_search_body_rejects_bad_crop_dimensions_and_nan():
+    with pytest.raises(ValidationError):
+        SearchBody(query_embedding=unit_vector(), query_crop_embeddings=[[1.0] * 511], selected_chat_ids=[-100123])
+    bad = unit_vector(); bad[3] = math.nan
+    with pytest.raises(ValidationError):
+        SearchBody(query_embedding=unit_vector(), query_crop_embeddings=[bad], selected_chat_ids=[-100123])
+
+
+def test_embedding_item_rejects_non_unit_vector_and_duplicate_source_shape():
+    with pytest.raises(ValidationError):
+        EmbeddingItem(model_key="fashionclip2", model_revision="main", preprocessing_key="v1", vector=[0.0] * 512)
+    with pytest.raises(ValidationError):
+        EmbeddingItem(model_key="fashionclip2", model_revision="main", preprocessing_key="v1", embedding_kind="region_crop", vector=unit_vector(), crop_index=-1)
+
+
+def test_ingest_requires_one_global_vector_and_source_ids():
+    base = dict(model_key="fashionclip2_vision_512_v1", model_revision="main", preprocessing_key="fashionclip224_center_v1", vector=unit_vector())
+    with pytest.raises(ValidationError):
+        IngestBody(source_type="telegram_message", asset_key="tg:1:2", chat_id=-100123, message_id=2, message_url="https://t.me/c/123/2", embeddings=[])
+    with pytest.raises(ValidationError):
+        IngestBody(source_type="reference", asset_key="ref:one", reference_key="one", embeddings=[{**base, "embedding_kind":"region_crop", "crop_index":0}])
+
+
+def test_health_endpoint_is_available_without_database_driver_or_database():
+    client = TestClient(app)
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert response.json()["database_connected"] is False
+
+
+def test_private_api_routes_require_access_cookie():
+    client = TestClient(app)
+    response = client.get("/api/state")
+    assert response.status_code == 401
+
+
+def test_embedding_item_rejects_false_normalization_flag():
+    with pytest.raises(ValidationError):
+        EmbeddingItem(
+            model_key="fashionclip2", model_revision="main", preprocessing_key="v1",
+            vector=unit_vector(), is_l2_normalized=False,
+        )
+
+
+def test_telegram_asset_rejects_non_telegram_message_url():
+    base = dict(
+        model_key="fashionclip2_vision_512_v1", model_revision="main",
+        preprocessing_key="fashionclip224_center_v1", vector=unit_vector(),
+    )
+    with pytest.raises(ValidationError):
+        IngestBody(
+            source_type="telegram_message", asset_key="tg:-100123:2",
+            chat_id=-100123, message_id=2, message_url="javascript:alert(1)",
+            embeddings=[base],
+        )
+
+
+def test_models_endpoint_reports_upstream_model_and_custom_training_gate():
+    client = TestClient(app)
+    response = client.get("/api/models")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["embedding"]["dimensions"] == 512
+    assert body["custom_finetuning"]["status"] == "NOT_TRAINED"
+
+
+def valid_ingest(asset_key="tg:-100123:2"):
+    base = {
+        "model_key": "fashionclip2_vision_512_v1",
+        "model_revision": "main",
+        "preprocessing_key": "fashionclip224_center_v1",
+        "vector": unit_vector(),
+    }
+    return IngestBody(
+        source_type="telegram_message",
+        asset_key=asset_key,
+        chat_id=-100123,
+        message_id=int(asset_key.rsplit(":", 1)[-1]),
+        message_url=f"https://t.me/c/123/{asset_key.rsplit(':', 1)[-1]}",
+        embeddings=[base],
+    )
+
+
+def test_batch_ingest_rejects_duplicates_and_non_telegram_assets():
+    from app.main import BatchIngestBody
+
+    with pytest.raises(ValidationError):
+        BatchIngestBody(assets=[valid_ingest(), valid_ingest()])
+
+    reference = IngestBody(
+        source_type="reference",
+        asset_key="ref:one",
+        reference_key="one",
+        embeddings=[{
+            "model_key": "fashionclip2_vision_512_v1",
+            "model_revision": "main",
+            "preprocessing_key": "fashionclip224_center_v1",
+            "vector": unit_vector(),
+        }],
+    )
+    with pytest.raises(ValidationError):
+        BatchIngestBody(assets=[reference])
+
+
+def test_batch_ingest_accepts_at_most_thirty_unique_messages():
+    from app.main import BatchIngestBody
+
+    assets = [valid_ingest(f"tg:-100123:{index}") for index in range(1, 31)]
+    assert len(BatchIngestBody(assets=assets).assets) == 30
+    with pytest.raises(ValidationError):
+        BatchIngestBody(assets=assets + [valid_ingest("tg:-100123:31")])
+
+
+def test_ready_endpoint_fails_closed_when_database_is_unavailable():
+    client = TestClient(app)
+    response = client.get("/ready")
+    assert response.status_code == 503

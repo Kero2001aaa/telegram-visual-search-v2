@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <meta name="description" content="بحث بصري محلي داخل صور مجموعات Telegram مع تحليل ملابس تفصيلي وفهرس متجهي خاص.">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <title>Telegram Visual Search</title>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand-mark">TV</div>
+      <div class="brand-copy">
+        <h1>Telegram Visual Search</h1>
+        <p>Fashion intelligence · Private browser inference</p>
+      </div>
+      <div id="connection-state" class="status-pill offline"><span></span><b>غير متصل</b></div>
+    </header>
+
+    <section id="unlock-panel" class="panel auth-panel">
+      <div class="eyebrow">PRIVATE WORKSPACE</div>
+      <h2>فتح مساحة البحث</h2>
+      <p class="muted">كلمة المرور تحمي الوصول إلى التطبيق، وتُستخدم محليًا لاشتقاق مفتاح تشفير جلسة Telegram المحفوظة على هذا الجهاز.</p>
+      <form id="unlock-form" class="stack">
+        <label for="app-password">كلمة مرور التطبيق</label>
+        <input id="app-password" type="password" minlength="16" autocomplete="current-password" required placeholder="16 حرفًا على الأقل">
+        <button class="primary" type="submit">فتح التطبيق</button>
+      </form>
+      <p class="fine-print">لن تُحفظ كلمة المرور كنص صريح في المتصفح. استخدم HTTPS خارج جهازك.</p>
+    </section>
+
+    <div id="workspace" class="hidden">
+      <nav class="tabs" aria-label="أقسام التطبيق">
+        <button class="tab active" data-tab="telegram">Telegram</button>
+        <button class="tab" data-tab="library">صور البحث</button>
+        <button class="tab" data-tab="scan">فحص المجموعات</button>
+        <button class="tab" data-tab="results">النتائج</button>
+        <button class="tab" data-tab="models">النماذج</button>
+      </nav>
+
+      <section id="tab-telegram" class="tab-panel">
+        <div class="section-head"><div><div class="eyebrow">ACCOUNT LINK</div><h2>ربط حساب Telegram</h2></div><span id="tg-badge" class="badge neutral">غير مسجل</span></div>
+        <p class="muted">يتم الاتصال مباشرة من المتصفح عبر MTProto. امسح QR من جهاز Telegram مفتوح بالفعل. لا نرسل الجلسة إلى الخادم.</p>
+        <div id="telegram-setup" class="card inset">
+          <div class="grid two">
+            <div><label for="api-id">Telegram API ID</label><input id="api-id" inputmode="numeric" placeholder="من my.telegram.org"></div>
+            <div><label for="api-hash">Telegram API HASH</label><input id="api-hash" type="password" placeholder="لن يخرج من هذا المتصفح"></div>
+          </div>
+          <div class="actions"><button id="qr-button" class="primary">إنشاء QR وتسجيل الدخول</button><button id="forget-session" class="danger-ghost" type="button">حذف الجلسة من هذا الجهاز</button></div>
+          <div id="qr-area" class="qr-area hidden"><canvas id="qr-canvas" width="240" height="240"></canvas><div><strong>امسح الرمز من Telegram</strong><p class="muted">Settings → Devices → Link Desktop Device</p><p id="qr-status" class="fine-print">بانتظار المسح…</p></div></div>
+        </div>
+        <div id="telegram-connected" class="card inset hidden">
+          <div class="connected-row"><div class="avatar">TG</div><div><strong id="tg-name">Telegram متصل</strong><p id="tg-user" class="muted"></p></div><span class="badge success">مصرّح</span></div>
+          <div class="actions"><button id="refresh-chats" class="primary">تحديث المجموعات والقنوات</button><button id="disconnect-telegram" class="danger-ghost">فصل الجلسة</button></div>
+          <div class="stats-row"><div><b id="group-count">0</b><span>مجموعة</span></div><div><b id="channel-count">0</b><span>قناة</span></div><div><b id="chat-count">0</b><span>إجمالي</span></div></div>
+        </div>
+        <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
+      </section>
+
+      <section id="tab-library" class="tab-panel hidden">
+        <div class="section-head"><div><div class="eyebrow">QUERY IMAGES</div><h2>صور المرجع</h2></div><span class="badge neutral">تخزين محلي</span></div>
+        <p class="muted">ارفع صورة أو أكثر. يجهّز التطبيق لكل صورة وصفًا تفصيليًا ومناطق الملابس وOCR وسمات بصرية، ثم ينشئ embedding حقيقيًا من FashionCLIP.</p>
+        <label class="upload-zone" for="reference-files"><span class="upload-icon">＋</span><b>إضافة صور مرجعية</b><small>JPG · PNG · WEBP · حتى 8MB للصورة</small><input id="reference-files" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+        <div id="reference-list" class="reference-list"><p class="empty-state">لم تتم إضافة صور حتى الآن.</p></div>
+        <div class="actions"><button id="analyze-references" class="primary" disabled>تحليل الصور وإنشاء embeddings</button><button id="clear-references" class="danger-ghost">مسح الصور المرجعية</button></div>
+        <div class="progress-wrap hidden" id="reference-progress"><div class="progress-meta"><span id="reference-progress-label">تحليل الصور…</span><b id="reference-progress-count">0/0</b></div><div class="progress"><span id="reference-progress-bar"></span></div></div>
+      </section>
+
+      <section id="tab-scan" class="tab-panel hidden">
+        <div class="section-head"><div><div class="eyebrow">LOCAL TELEGRAM SCAN</div><h2>فحص المجموعات والقنوات</h2></div><span class="badge neutral">استئناف تلقائي</span></div>
+        <p class="muted">يتم تنزيل الصور من Telegram إلى المتصفح مؤقتًا، ثم استخراج embedding وإرسال المتجه والبيانات الوصفية فقط إلى قاعدة البيانات. لن تُرفع ملفات الصور.</p>
+        <div class="card inset">
+          <div class="chat-toolbar"><label for="chat-search">اختيار المحادثات المسموح لك بالوصول إليها</label><input id="chat-search" placeholder="ابحث باسم المجموعة أو القناة"></div>
+          <div class="selection-actions"><button id="select-all" class="link-button">تحديد الظاهر</button><button id="select-none" class="link-button">إلغاء التحديد</button><span id="selection-count" class="muted">0 محدد</span></div>
+          <div id="chat-list" class="chat-list"><p class="empty-state">اتصل بـTelegram ثم حدّث المحادثات.</p></div>
+        </div>
+        <div class="grid two scan-options">
+          <div><label for="scan-analysis-depth">عمق تحليل الصور</label><select id="scan-analysis-depth"><option value="deep" selected>عميق: Florence-2 + SigLIP + قصاصات الملابس</option><option value="fast">سريع: FashionCLIP فقط</option></select></div>
+          <div><label for="scan-limit">عدد الرسائل لكل مجموعة</label><select id="scan-limit"><option value="500">500</option><option value="2000" selected>2,000</option><option value="5000">5,000</option><option value="10000">10,000</option><option value="0">كل السجل المتاح</option></select></div>
+          <div><label for="scan-since">ابدأ من تاريخ (اختياري)</label><input id="scan-since" type="date"></div>
+        </div>
+        <div class="actions"><button id="start-scan" class="primary" disabled>بدء الفحص</button><button id="pause-scan" class="secondary" disabled>إيقاف مؤقت</button><button id="resume-scan" class="secondary hidden">استئناف المهمة المحفوظة</button></div>
+        <div id="scan-progress" class="card inset hidden">
+          <div class="progress-meta"><span id="scan-label">الفحص جارٍ</span><b id="scan-percent">0%</b></div><div class="progress"><span id="scan-bar"></span></div>
+          <div class="stats-row"><div><b id="scan-scanned">0</b><span>رسائل مفحوصة</span></div><div><b id="scan-images">0</b><span>صور مكتشفة</span></div><div><b id="scan-indexed">0</b><span>صور مفهرسة</span></div><div><b id="scan-skipped">0</b><span>تخطي</span></div></div>
+          <p id="scan-current-chat" class="fine-print"></p>
+        </div>
+      </section>
+
+      <section id="tab-results" class="tab-panel hidden">
+        <div class="section-head"><div><div class="eyebrow">VECTOR RETRIEVAL</div><h2>البحث البصري</h2></div><span class="badge success">FashionCLIP 512D</span></div>
+        <div class="card inset">
+          <label for="query-reference">صورة المرجع</label><select id="query-reference"><option value="">اختر صورة تم تحليلها</option></select>
+          <div class="grid two"><div><label for="search-mode">نوع التشابه</label><select id="search-mode">
+            <option value="exact_visual_match">تطابق بصري دقيق</option><option value="same_outfit" selected>نفس الطقم</option><option value="same_category">نفس فئة الملابس</option><option value="similar_style">ستايل مشابه</option><option value="same_color_palette">نفس لوحة الألوان</option><option value="same_cut_different_color">نفس القَصّة مع لون مختلف</option><option value="garment_specific">قطعة ملابس محددة</option>
+          </select></div><div><label for="result-limit">عدد النتائج</label><select id="result-limit"><option>20</option><option selected>60</option><option>100</option><option>200</option><option>500</option></select></div></div>
+          <label>المجموعات التي سيبحث داخلها</label><div id="search-chat-summary" class="fine-print">اختر المجموعات من قسم الفحص.</div>
+          <div class="actions"><button id="run-search" class="primary" disabled>تنفيذ البحث</button></div>
+        </div>
+        <div id="results-meta" class="results-meta"></div>
+        <div id="results-grid" class="results-grid"><p class="empty-state">لا توجد نتائج بعد.</p></div>
+      </section>
+
+      <section id="tab-models" class="tab-panel hidden">
+        <div class="section-head"><div><div class="eyebrow">ON-DEVICE AI</div><h2>إدارة النماذج</h2></div><span class="badge neutral">تحميل عند الحاجة</span></div>
+        <p class="muted">الأوزان الكبيرة ليست مضمنة في حزمة التطبيق. تُحمّل من مصادرها الرسمية إلى تخزين المتصفح/المجلد المخصص، ولا تُنسخ إلى قاعدة البيانات.</p>
+        <div class="model-card"><div><strong>FashionCLIP 2.0 — Image Encoder</strong><small>512-d normalized image embeddings · ~353MB ONNX</small><small id="fashionclip-status" class="model-status">لم يتم التحقق بعد</small><small>التنزيل اختياري، ولا يُضمّن الملف داخل حزمة المصدر.</small></div><div class="actions"><button id="download-model" class="primary">تنزيل النموذج على هذا الجهاز</button><button id="check-model" class="secondary">فحص حالة النموذج</button></div></div>
+        <div class="model-card"><div><strong>Florence-2-base-ft</strong><small>More detailed captions · dense regions · OCR with regions · object detection</small><small class="model-status">تنزيل متدرج عبر Transformers.js Cache</small></div><span class="badge neutral">Hugging Face</span></div>
+        <div class="model-card"><div><strong>SigLIP base patch16 224</strong><small>Zero-shot visual facets and clothing attributes</small><small class="model-status">تنزيل متدرج عبر Transformers.js Cache</small></div><span class="badge neutral">Hugging Face</span></div>
+        <div class="warning-note"><b>مهم على iPhone:</b> يعمل المسار الاحتياطي عبر WebAssembly CPU. WebGPU غير متاح في iOS Safari وفق مصفوفة دعم ONNX Runtime الحالية؛ التحليل التفصيلي قد يستغرق وقتًا أطول ويحتاج ذاكرة كافية. أغلق التبويبات الثقيلة أثناء تنزيل النماذج.</div>
+        <div class="actions"><button id="release-models" class="danger-ghost">تحرير ذاكرة النماذج</button></div>
+      </section>
+
+      <footer class="app-footer"><span>TVS v2.1.0</span><span>الصور تبقى على جهازك · vectors فقط إلى الخادم</span><button id="lock-button" class="link-button">قفل التطبيق</button></footer>
+    </div>
+  </main>
+  <dialog id="input-dialog"><form method="dialog"><h3 id="dialog-title">تأكيد</h3><p id="dialog-message" class="muted"></p><label id="dialog-label" for="dialog-input">كلمة المرور</label><input id="dialog-input" type="password" autocomplete="off"><div class="dialog-actions"><button id="dialog-cancel" class="secondary" value="cancel">إلغاء</button><button id="dialog-confirm" class="primary" value="confirm">تأكيد</button></div></form></dialog>
+  <script src="/static/app.bundle.js" defer></script>
+</body>
+</html>

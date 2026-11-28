@@ -1,0 +1,343 @@
+taxonomy_version: 1.0.0
+status_values:
+- observed
+- inferred
+- unknown
+- not_visible
+- not_applicable
+- cropped_out
+- occluded
+annotation_types:
+- direct_observation
+- visual_inference
+- human_annotation
+- model_prediction
+- unknown
+confidence_scale:
+  0.00-0.24: very_low; do not use as retrieval filter
+  0.25-0.49: low; retain as uncertain hypothesis
+  0.50-0.69: moderate; useful as weak feature
+  0.70-0.84: good visual support
+  0.85-1.00: high visual support; still not calibrated probability
+garments:
+  top:
+  - t_shirt
+  - shirt
+  - blouse
+  - top
+  - tank_top
+  - camisole
+  - bodysuit
+  - tunic
+  - sweater
+  - cardigan
+  - hoodie
+  - sweatshirt
+  - zip_top
+  - crop_top
+  - corset_top
+  - vest
+  - other
+  bottom:
+  - jeans
+  - trousers
+  - wide_leg_trousers
+  - straight_trousers
+  - slim_trousers
+  - leggings
+  - joggers
+  - shorts
+  - skirt
+  - mini_skirt
+  - midi_skirt
+  - maxi_skirt
+  - other
+  one_piece:
+  - dress
+  - mini_dress
+  - midi_dress
+  - maxi_dress
+  - jumpsuit
+  - romper
+  - playsuit
+  - abaya_like_outer_dress_visual_only
+  - other
+  outerwear:
+  - jacket
+  - coat
+  - blazer
+  - trench_coat
+  - cardigan
+  - cape
+  - vest
+  - other
+  sportswear:
+  - sports_bra
+  - leggings
+  - track_pants
+  - tracksuit
+  - training_top
+  - cycling_shorts
+  - other
+  traditional_visual_only:
+  - kaftan
+  - abaya
+  - kimono_style_robe
+  - sari
+  - lehenga
+  - thobe
+  - other
+  - unknown
+fit:
+- skin_tight
+- fitted
+- slim
+- regular
+- relaxed
+- oversized
+- draped
+- unclear
+- unknown
+cut_and_shape:
+- straight
+- wide_leg
+- skinny
+- slim_leg
+- tapered
+- flare
+- bootcut
+- A_line
+- bodycon
+- sheath
+- wrap
+- asymmetric
+- one_shoulder
+- off_shoulder
+- high_waist
+- empire_waist
+- ruched
+- pleated
+- draped
+- layered
+- boxy
+- tailored
+- unknown
+neckline:
+- crew
+- round
+- v_neck
+- scoop
+- square
+- boat
+- high_neck
+- turtleneck
+- mock_neck
+- sweetheart
+- halter
+- one_shoulder
+- off_shoulder
+- zip_front
+- collared
+- unknown
+sleeves:
+- sleeveless
+- cap_sleeve
+- short_sleeve
+- elbow_sleeve
+- three_quarter_sleeve
+- long_sleeve
+- bell_sleeve
+- puff_sleeve
+- raglan
+- unknown
+length:
+- cropped
+- waist_length
+- hip_length
+- upper_thigh
+- mid_thigh
+- knee_length
+- ankle_length
+- midi
+- maxi
+- full_length
+- unknown
+colors_basic:
+- black
+- white
+- off_white
+- cream
+- ivory
+- beige
+- tan
+- brown
+- gray
+- charcoal
+- silver
+- gold
+- red
+- burgundy
+- pink
+- peach
+- orange
+- yellow
+- olive
+- green
+- sage
+- teal
+- light_blue
+- blue
+- navy
+- purple
+- lavender
+- multicolor
+- unknown
+patterns:
+- solid
+- stripes
+- horizontal_stripes
+- vertical_stripes
+- plaid
+- check
+- floral
+- animal_print
+- polka_dot
+- geometric
+- abstract
+- graphic_print
+- logo_print
+- embroidered_pattern
+- lace_pattern
+- unknown
+fabric_visual_families:
+- denim_like
+- jersey_like
+- ribbed_knit
+- fine_knit
+- chunky_knit
+- woven_smooth
+- woven_textured
+- satin_like
+- silky_like
+- leather_like
+- suede_like
+- lace_like
+- mesh_like
+- sheer_chiffon_like
+- velvet_like
+- fleece_like
+- synthetic_smooth
+- unknown
+fabric_fiber_hypotheses:
+- cotton
+- polyester
+- elastane_spandex
+- viscose_rayon
+- nylon
+- wool
+- silk
+- linen
+- leather
+- unknown
+headwear:
+- headscarf
+- head_wrap
+- bandana
+- headband
+- hat
+- cap
+- hood
+- helmet
+- none
+- unclear
+headwear_visual_status:
+- covered
+- partially_covered
+- uncovered
+- unclear
+accessories:
+- handbag
+- shoulder_bag
+- crossbody_bag
+- backpack
+- belt
+- necklace
+- earrings
+- ring
+- bracelet
+- watch
+- sunglasses
+- eyeglasses
+- phone
+- hair_accessory
+- scarf
+- other
+footwear:
+- sneakers
+- sandals
+- heels
+- flats
+- boots
+- loafers
+- slippers
+- other
+- not_visible
+- unclear
+body_shape_visual_neutral:
+- straight_visual_silhouette
+- waist_defined_visual
+- upper_body_visually_wider
+- lower_body_visually_wider
+- balanced_visual_proportions
+- curved_visual_outline
+- clothing_obscures_body_shape
+- pose_limited_assessment
+- camera_angle_limited_assessment
+- unknown
+body_region_status:
+- covered_by_clothing
+- exposed
+- covered_by_headwear
+- occluded_by_accessory
+- cropped_out
+- outside_frame
+- unclear
+style_tags:
+- casual
+- smart_casual
+- sporty_casual
+- athleisure
+- streetwear
+- modest_fashion_visual
+- eveningwear
+- occasionwear
+- formalwear
+- workwear
+- vacationwear
+- traditional_inspired_visual
+- minimalist
+- statement_look
+- unknown
+pose:
+- standing
+- sitting
+- walking
+- leaning
+- turning_side
+- front_facing
+- side_profile
+- three_quarter
+- back_view
+- mirror_selfie
+- phone_selfie
+- candid
+- unknown
+query_modes:
+- exact_visual_match
+- same_outfit
+- same_category
+- similar_style
+- same_palette
+- garment_specific
+- headwear_filter
+- coverage_filter

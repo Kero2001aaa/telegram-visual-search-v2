@@ -1,0 +1,34 @@
+const path = require('path');
+const CopyPlugin = require('copy-webpack-plugin');
+
+module.exports = {
+  entry: './src/app.js',
+  output: {
+    path: path.resolve(__dirname, '../app/static'),
+    filename: 'app.bundle.js',
+    clean: false,
+    globalObject: 'globalThis',
+  },
+  resolve: {
+    extensions: ['.js', '.mjs'],
+    fallback: {
+      buffer: require.resolve('buffer/'),
+      process: false,
+      fs: false,
+      path: false,
+      os: false,
+      crypto: false,
+      stream: false,
+      http: false,
+      https: false,
+      zlib: false,
+    },
+  },
+  plugins: [new CopyPlugin({ patterns: [
+    { from: path.resolve(__dirname, 'public/models'), to: path.resolve(__dirname, '../app/static/models'), noErrorOnMissing: true },
+    { from: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist/*.wasm'), to: path.resolve(__dirname, '../app/static/ort'), noErrorOnMissing: true },
+  ] })],
+  experiments: { asyncWebAssembly: true },
+  performance: { hints: 'warning', maxAssetSize: 2_000_000, maxEntrypointSize: 3_000_000 },
+  devtool: 'source-map',
+};

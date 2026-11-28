@@ -1,0 +1,22 @@
+{
+  "manifest_version": "1.0.0",
+  "dataset_version": "telegram_visual_search_dataset_v1.0.0",
+  "base_model": "patrickjohncyh/fashion-clip",
+  "custom_training_status": "NOT_TRAINED",
+  "reason": "Only four provisional image annotations and eight synthetic relation examples were supplied; no real human-judged, image-backed triplets are available.",
+  "required_triplet_fields": [
+    "query_image", "positive_image", "negative_image", "split", "synthetic", "label_source", "group_id", "duplicate_family_id"
+  ],
+  "accepted_training_row": {
+    "synthetic": false,
+    "label_source": "human",
+    "split": "train"
+  },
+  "recommended_split_names": ["train", "validation", "test"],
+  "leakage_control": "duplicate_family_id must not cross splits; optionally hold out whole Telegram groups as well",
+  "loss": "triplet_margin_cosine",
+  "embedding_dimensions": 512,
+  "metrics": ["Recall@1", "Recall@5", "Recall@10", "Precision@K", "mAP@K", "nDCG@K", "latency_ms"],
+  "weights_output_directory": "artifacts/custom_fashionclip_512_<dataset_version>",
+  "onnx_export_command": "python src/export_onnx.py --model-dir artifacts/custom_fashionclip_512_<dataset_version> --output artifacts/custom_fashionclip_512_<dataset_version>/vision_model.onnx"
+}

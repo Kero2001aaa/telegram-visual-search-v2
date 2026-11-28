@@ -1,0 +1,2929 @@
+{
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "record_id": {
+      "type": "string"
+    },
+    "record_type": {
+      "type": "string",
+      "enum": [
+        "reference_image",
+        "telegram_candidate",
+        "annotated_sample",
+        "synthetic_example"
+      ]
+    },
+    "annotation_status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "model_generated",
+        "human_review_required",
+        "human_reviewed",
+        "approved",
+        "rejected"
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "source_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "user_upload",
+            "telegram_message",
+            "synthetic",
+            "unknown",
+            null
+          ]
+        },
+        "source_image_filename": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_image_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "telegram": {
+          "type": "object",
+          "properties": {
+            "chat_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "chat_title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message_date": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "media_group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "thread_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "access_scope_note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "ingested_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "annotated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "annotator_id_pseudonymous": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_model_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "media": {
+      "type": "object",
+      "properties": {
+        "mime_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "height_px": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "aspect_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "orientation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "portrait",
+            "landscape",
+            "square",
+            "unknown",
+            null
+          ]
+        },
+        "exif_orientation_applied": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "file_size_bytes": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "animated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "original_uri_private": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalized_image_uri_private": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "perceptual_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "image_quality": {
+      "type": "object",
+      "properties": {
+        "sharpness": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "unknown",
+            null
+          ]
+        },
+        "compression_artifacts": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "none",
+            "mild",
+            "moderate",
+            "severe",
+            "unknown",
+            null
+          ]
+        },
+        "motion_blur": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "none",
+            "mild",
+            "moderate",
+            "severe",
+            "unknown",
+            null
+          ]
+        },
+        "lighting_quality": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "poor",
+            "usable",
+            "good",
+            "unknown",
+            null
+          ]
+        },
+        "resolution_quality": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "unknown",
+            null
+          ]
+        },
+        "occlusion_level": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "none",
+            "low",
+            "moderate",
+            "high",
+            "unknown",
+            null
+          ]
+        },
+        "quality_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "scene": {
+      "type": "object",
+      "properties": {
+        "scene_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "indoor",
+            "outdoor",
+            "studio",
+            "vehicle",
+            "screen_capture",
+            "product_only",
+            "unknown",
+            null
+          ]
+        },
+        "setting_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "background_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visible_objects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "visible_text_ocr": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "caption": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dense_region_captions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bbox_xyxy_normalized": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "subject_visibility": {
+      "type": "object",
+      "properties": {
+        "people_visible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "person_count_estimate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "primary_subject_visible_fraction": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "face_present": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "face_analysis_performed": {
+          "type": "boolean"
+        },
+        "identity_recognition_performed": {
+          "type": "boolean"
+        },
+        "subject_cropped": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subject_occluded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "headwear": {
+      "type": "object",
+      "properties": {
+        "head_cover_present": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "headscarf",
+            "head_wrap",
+            "bandana",
+            "headband",
+            "hat",
+            "cap",
+            "helmet",
+            "hood",
+            "other",
+            "none",
+            "unclear",
+            null
+          ]
+        },
+        "style_visual_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "hijab_style_headscarf",
+            "other_headscarf",
+            "bandana_or_headband",
+            "hat_or_cap",
+            "hood",
+            "none",
+            "unclear",
+            null
+          ]
+        },
+        "color": {
+          "type": "object",
+          "properties": {
+            "primary_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secondary_names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "hex": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rgb": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 255
+              }
+            },
+            "palette": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "hex": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "area_share_estimate": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "temperature": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "warm",
+                "cool",
+                "neutral",
+                "mixed",
+                "unknown",
+                null
+              ]
+            },
+            "saturation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "muted",
+                "medium",
+                "vivid",
+                "unknown",
+                null
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "additionalProperties": true
+        },
+        "wrap_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hair_coverage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "fully_covered",
+            "mostly_covered",
+            "partially_covered",
+            "mostly_visible",
+            "fully_visible",
+            "unclear",
+            null
+          ]
+        },
+        "neck_coverage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "covered",
+            "partially_covered",
+            "uncovered",
+            "unclear",
+            null
+          ]
+        },
+        "chest_coverage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "covered",
+            "partially_covered",
+            "uncovered",
+            "unclear",
+            null
+          ]
+        },
+        "visible_hair": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "confidence": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Confidence in this annotation, not a calibrated probability unless explicitly stated."
+            },
+            "annotation_type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "direct_observation",
+                "visual_inference",
+                "human_annotation",
+                "model_prediction",
+                "unknown",
+                null
+              ]
+            },
+            "evidence_note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "human_reviewed": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "approved": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "garment_count": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "garments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "top",
+              "bottom",
+              "one_piece",
+              "outerwear",
+              "underlayer",
+              "activewear",
+              "uniform",
+              "traditional_garment",
+              "other",
+              "unknown",
+              null
+            ]
+          },
+          "subcategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "base_layer",
+              "mid_layer",
+              "outer_layer",
+              "single_piece",
+              "accessory_garment",
+              "unknown",
+              null
+            ]
+          },
+          "layer_index": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "is_matching_set_item": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "set_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": "object",
+            "properties": {
+              "primary_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "secondary_names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hex": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rgb": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              },
+              "palette": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "hex": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "area_share_estimate": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "temperature": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "warm",
+                  "cool",
+                  "neutral",
+                  "mixed",
+                  "unknown",
+                  null
+                ]
+              },
+              "saturation": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "muted",
+                  "medium",
+                  "vivid",
+                  "unknown",
+                  null
+                ]
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": true
+          },
+          "pattern": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "visual_print_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cut": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "skin_tight",
+              "fitted",
+              "slim",
+              "regular",
+              "relaxed",
+              "oversized",
+              "draped",
+              "unclear",
+              "unknown",
+              null
+            ]
+          },
+          "silhouette": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "length": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "cropped",
+              "waist_length",
+              "hip_length",
+              "upper_thigh",
+              "mid_thigh",
+              "knee_length",
+              "ankle_length",
+              "midi",
+              "maxi",
+              "full_length",
+              "unknown",
+              null
+            ]
+          },
+          "neckline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "collar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "front_opening": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sleeves": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "length": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "sleeveless",
+                  "cap",
+                  "short",
+                  "elbow",
+                  "three_quarter",
+                  "long",
+                  "unknown",
+                  null
+                ]
+              },
+              "cuff_detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "symmetry": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "symmetric",
+                  "asymmetric",
+                  "unknown",
+                  null
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "shoulder_design": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waist_position": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "empire",
+              "high_rise",
+              "natural",
+              "mid_rise",
+              "low_rise",
+              "not_applicable",
+              "unknown",
+              null
+            ]
+          },
+          "waistband": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "leg_shape": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "straight",
+              "skinny",
+              "slim",
+              "tapered",
+              "wide_leg",
+              "flare",
+              "bootcut",
+              "jogger",
+              "not_applicable",
+              "unknown",
+              null
+            ]
+          },
+          "rise": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "high_rise",
+              "mid_rise",
+              "low_rise",
+              "unknown",
+              "not_applicable",
+              null
+            ]
+          },
+          "denim_wash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "raw",
+              "dark_wash",
+              "mid_wash",
+              "light_wash",
+              "acid_wash",
+              "distressed",
+              "not_denim",
+              "unknown",
+              null
+            ]
+          },
+          "closure": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pockets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "seams_and_panels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hem_and_edges": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "embellishments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "visible_logos_or_text": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "construction_details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fabric_visual": {
+            "type": "object",
+            "properties": {
+              "visual_texture": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "surface_finish": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "matte",
+                  "semi_matte",
+                  "glossy",
+                  "metallic",
+                  "sheer",
+                  "textured",
+                  "unknown",
+                  null
+                ]
+              },
+              "weight_appearance": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "lightweight",
+                  "medium_weight",
+                  "heavyweight",
+                  "structured",
+                  "unknown",
+                  null
+                ]
+              },
+              "drape_appearance": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "flowy",
+                  "soft_drape",
+                  "crisp",
+                  "stiff",
+                  "clingy",
+                  "unknown",
+                  null
+                ]
+              },
+              "stretch_appearance": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "high",
+                  "medium",
+                  "low",
+                  "not_visible",
+                  "unknown",
+                  null
+                ]
+              },
+              "opacity_appearance": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "opaque",
+                  "semi_sheer",
+                  "sheer",
+                  "unknown",
+                  null
+                ]
+              },
+              "fiber_hypotheses": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "fiber": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "confidence": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence_note": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "fabric_family_hypotheses": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "family": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "confidence": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "evidence_note": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": true
+          },
+          "garment_coverage": {
+            "type": "object",
+            "properties": {
+              "body_regions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "coverage_observation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": true
+          },
+          "occlusion": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "visibility_fraction": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "confidence": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Confidence in this annotation, not a calibrated probability unless explicitly stated."
+              },
+              "annotation_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "direct_observation",
+                  "visual_inference",
+                  "human_annotation",
+                  "model_prediction",
+                  "unknown",
+                  null
+                ]
+              },
+              "evidence_note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "human_reviewed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "approved": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "accessories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "handbag",
+              "crossbody_bag",
+              "shoulder_bag",
+              "backpack",
+              "belt",
+              "jewelry",
+              "watch",
+              "bracelet",
+              "necklace",
+              "earrings",
+              "ring",
+              "glasses",
+              "sunglasses",
+              "phone",
+              "head_accessory",
+              "other",
+              "unknown",
+              null
+            ]
+          },
+          "subcategory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": "object",
+            "properties": {
+              "primary_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "secondary_names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hex": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rgb": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              },
+              "palette": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "hex": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "area_share_estimate": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "temperature": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "warm",
+                  "cool",
+                  "neutral",
+                  "mixed",
+                  "unknown",
+                  null
+                ]
+              },
+              "saturation": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "muted",
+                  "medium",
+                  "vivid",
+                  "unknown",
+                  null
+                ]
+              },
+              "confidence": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": true
+          },
+          "material_appearance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position_and_wear_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visible_details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "occludes_body_regions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "confidence": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Confidence in this annotation, not a calibrated probability unless explicitly stated."
+              },
+              "annotation_type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "direct_observation",
+                  "visual_inference",
+                  "human_annotation",
+                  "model_prediction",
+                  "unknown",
+                  null
+                ]
+              },
+              "evidence_note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "human_reviewed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "approved": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "footwear": {
+      "type": "object",
+      "properties": {
+        "present": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "sneakers",
+            "sandals",
+            "heels",
+            "flats",
+            "boots",
+            "loafers",
+            "slippers",
+            "other",
+            "not_visible",
+            "unclear",
+            null
+          ]
+        },
+        "color": {
+          "type": "object",
+          "properties": {
+            "primary_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secondary_names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "hex": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rgb": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 255
+              }
+            },
+            "palette": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "hex": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "area_share_estimate": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "temperature": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "warm",
+                "cool",
+                "neutral",
+                "mixed",
+                "unknown",
+                null
+              ]
+            },
+            "saturation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "muted",
+                "medium",
+                "vivid",
+                "unknown",
+                null
+              ]
+            },
+            "confidence": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "additionalProperties": true
+        },
+        "material_appearance": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closure": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sole_or_heel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visibility": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "fully_visible",
+            "partially_visible",
+            "cropped",
+            "not_visible",
+            "unclear",
+            null
+          ]
+        },
+        "confidence": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Confidence in this annotation, not a calibrated probability unless explicitly stated."
+            },
+            "annotation_type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "direct_observation",
+                "visual_inference",
+                "human_annotation",
+                "model_prediction",
+                "unknown",
+                null
+              ]
+            },
+            "evidence_note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "human_reviewed": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "approved": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "body_region_coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "head_hair",
+              "face",
+              "neck",
+              "shoulders",
+              "arms_upper",
+              "arms_lower",
+              "hands",
+              "torso_chest",
+              "waist_abdomen",
+              "hips_seat",
+              "thighs",
+              "lower_legs",
+              "feet",
+              null
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "covered_by_clothing",
+              "exposed",
+              "covered_by_headwear",
+              "occluded_by_accessory",
+              "cropped_out",
+              "outside_frame",
+              "unclear",
+              null
+            ]
+          },
+          "covered_fraction": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "exposed_fraction": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "in_frame_fraction": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "evidence_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "coverage_summary": {
+      "type": "object",
+      "properties": {
+        "covered_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "exposed_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "headwear_coverage_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "clothing_coverage_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "accessory_occlusion_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "estimation_range": {
+          "type": "object",
+          "properties": {
+            "low": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "high": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "additionalProperties": true
+        },
+        "denominator_definition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "included_regions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "excluded_regions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "face_hands_feet_policy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "estimation_method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "body_shape_visual": {
+      "type": "object",
+      "properties": {
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visible_proportion_cues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "assessment_limit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "visual_silhouette": {
+      "type": "object",
+      "properties": {
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "garment_vs_body_distinction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "pose": {
+      "type": "object",
+      "properties": {
+        "body_orientation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "front",
+            "back",
+            "side",
+            "three_quarter",
+            "unknown",
+            null
+          ]
+        },
+        "posture": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "standing",
+            "sitting",
+            "walking",
+            "leaning",
+            "kneeling",
+            "lying",
+            "unknown",
+            null
+          ]
+        },
+        "head_direction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shoulder_orientation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hip_orientation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arm_positions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hand_positions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "leg_positions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gaze_direction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expression_visible_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "motion_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "static_pose",
+            "in_motion",
+            "candid",
+            "unclear",
+            null
+          ]
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "camera": {
+      "type": "object",
+      "properties": {
+        "shot_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "full_body",
+            "three_quarter",
+            "half_body",
+            "portrait",
+            "close_up",
+            "detail",
+            "wide_scene",
+            "unknown",
+            null
+          ]
+        },
+        "camera_angle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "eye_level",
+            "high_angle",
+            "low_angle",
+            "top_down",
+            "unknown",
+            null
+          ]
+        },
+        "camera_view": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "front",
+            "side",
+            "rear",
+            "three_quarter",
+            "mirror_reflection",
+            "unknown",
+            null
+          ]
+        },
+        "camera_distance": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "close",
+            "medium",
+            "far",
+            "unknown",
+            null
+          ]
+        },
+        "perspective_distortion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "unknown",
+            null
+          ]
+        },
+        "tilt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "level",
+            "slight_tilt",
+            "strong_tilt",
+            "unknown",
+            null
+          ]
+        },
+        "capture_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "mirror_selfie",
+            "selfie",
+            "posed_photo",
+            "candid_photo",
+            "screenshot",
+            "video_frame",
+            "catalog_photo",
+            "unknown",
+            null
+          ]
+        },
+        "interface_artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "lighting": {
+      "type": "object",
+      "properties": {
+        "source_hypothesis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "direction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hardness": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "soft",
+            "hard",
+            "mixed",
+            "unknown",
+            null
+          ]
+        },
+        "white_balance": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "warm",
+            "neutral",
+            "cool",
+            "mixed",
+            "unknown",
+            null
+          ]
+        },
+        "contrast": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "unknown",
+            null
+          ]
+        },
+        "shadow_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "color_cast": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "visible_elements": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "depth_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background_complexity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "plain",
+            "low",
+            "medium",
+            "busy",
+            "unknown",
+            null
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "style_tags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "evidence_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "annotation_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "direct_observation",
+              "visual_inference",
+              "human_annotation",
+              "model_prediction",
+              "unknown",
+              null
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "occasion_hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "caution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "facets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "facet_name": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "approved": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "embeddings": {
+      "type": "object",
+      "properties": {
+        "global_image_embedding": {
+          "type": "object",
+          "properties": {
+            "model_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dimension": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "vector_uri_private": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "normalization": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "region_embeddings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "region_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bbox_xyxy_normalized": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "embedding_model_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "dimension": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 1
+              },
+              "vector_uri_private": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "matching": {
+      "type": "object",
+      "properties": {
+        "query_mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "exact_visual_match",
+            "same_outfit",
+            "same_category",
+            "similar_style",
+            "same_palette",
+            "garment_specific",
+            "headwear_filter",
+            "coverage_filter",
+            "unknown",
+            null
+          ]
+        },
+        "similarity_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "siglip_text_prompt_score",
+            "image_embedding_cosine",
+            "ann_distance",
+            "attribute_rerank",
+            "hybrid_score",
+            "unknown",
+            null
+          ]
+        },
+        "raw_score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "calibrated_probability": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "matched_reference_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "matched_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ranking_components": {
+          "type": "object",
+          "properties": {
+            "text_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "global_embedding_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "crop_embedding_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "attribute_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "color_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            },
+            "pose_invariance_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "additionalProperties": true
+        },
+        "rank": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "threshold_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "annotation_provenance": {
+      "type": "object",
+      "properties": {
+        "annotator_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "human",
+            "model",
+            "hybrid",
+            "synthetic",
+            "unknown",
+            null
+          ]
+        },
+        "model_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model_versions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prompt_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taxonomy_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "annotated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reviewed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reviewer_id_pseudonymous": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "human_approved": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agreement_score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "field_path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              null
+            ]
+          },
+          "resolution_needed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "annotation_notes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true,
+  "required": [
+    "$schema",
+    "schema_version",
+    "record_id",
+    "record_type",
+    "annotation_status",
+    "provenance",
+    "media",
+    "garments",
+    "annotation_provenance"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/telegram-visual-search/dataset.schema.json",
+  "title": "Telegram Visual Search Fashion Dataset Record",
+  "description": "Extensible nested record schema for privacy-preserving visual fashion retrieval. Unknown values remain null; synthetic samples are never ground truth."
+}

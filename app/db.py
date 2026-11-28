@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+try:
+    import asyncpg
+except ImportError:  # Allows schema/unit tests without the deployment database driver.
+    asyncpg = None  # type: ignore[assignment]
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SCHEMA_FILE = BASE_DIR / "sql" / "001_initial.sql"
+
+
+async def open_pool(database_url: str) -> asyncpg.Pool:
+    if asyncpg is None:
+        raise RuntimeError("asyncpg is required when DATABASE_URL is configured")
+    normalized = database_url.replace("postgres://", "postgresql://", 1)
+    return await asyncpg.create_pool(
+        dsn=normalized,
+        min_size=1,
+        max_size=8,
+        command_timeout=30,
+        server_settings={"application_name": "telegram-visual-search-v2"},
+    )
+
+
+async def initialize(pool: asyncpg.Pool) -> None:
+    schema = SCHEMA_FILE.read_text(encoding="utf-8")
+    async with pool.acquire() as connection:
+        await connection.execute(schema)
+
+
+def vector_literal(values: list[float]) -> str:
+    return "[" + ",".join(format(float(value), ".8g") for value in values) + "]"
+
+
+async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) -> int:
+    asset_key = payload["asset_key"]
+    row = await connection.fetchrow(
+        """INSERT INTO visual_assets (
+            asset_key, source_type, reference_key, chat_id, message_id, chat_title,
+            message_date, message_url, message_caption, mime_type, width, height,
+            byte_size, sha256, perceptual_hash, annotation_json, attributes_json
+        ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb
+        )
+        ON CONFLICT (asset_key) DO UPDATE SET
+            chat_title=COALESCE(EXCLUDED.chat_title, visual_assets.chat_title),
+            message_date=COALESCE(EXCLUDED.message_date, visual_assets.message_date),
+            message_url=COALESCE(EXCLUDED.message_url, visual_assets.message_url),
+            message_caption=EXCLUDED.message_caption,
+            mime_type=COALESCE(EXCLUDED.mime_type, visual_assets.mime_type),
+            width=COALESCE(EXCLUDED.width, visual_assets.width),
+            height=COALESCE(EXCLUDED.height, visual_assets.height),
+            byte_size=COALESCE(EXCLUDED.byte_size, visual_assets.byte_size),
+            sha256=COALESCE(EXCLUDED.sha256, visual_assets.sha256),
+            perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
+            annotation_json=EXCLUDED.annotation_json,
+            attributes_json=EXCLUDED.attributes_json,
+            updated_at=NOW()
+        WHERE visual_assets.source_type=EXCLUDED.source_type
+          AND ((EXCLUDED.source_type='reference' AND visual_assets.reference_key=EXCLUDED.reference_key)
+            OR (EXCLUDED.source_type='telegram_message' AND visual_assets.chat_id=EXCLUDED.chat_id
+                AND visual_assets.message_id=EXCLUDED.message_id))
+        RETURNING id""",
+        asset_key, payload["source_type"], payload.get("reference_key"), payload.get("chat_id"),
+        payload.get("message_id"), payload.get("chat_title"), payload.get("message_date"),
+        payload.get("message_url"), payload.get("message_caption", ""), payload.get("mime_type"),
+        payload.get("width"), payload.get("height"), payload.get("byte_size"),
+        payload.get("sha256"), payload.get("perceptual_hash"),
+        json.dumps(payload.get("annotation", {}), ensure_ascii=False),
+        json.dumps(payload.get("attributes", {}), ensure_ascii=False),
+    )
+    if row is None:
+        raise ValueError("asset_key already belongs to a different source identity")
+    asset_id = int(row["id"])
+    model_identities = {
+        (item["model_key"], item["model_revision"], item["preprocessing_key"])
+        for item in payload["embeddings"]
+    }
+    # Replace the complete vector set for each represented model/preprocessing identity.
+    # This removes stale region crops when a later analysis detects fewer regions.
+    for model_key, model_revision, preprocessing_key in model_identities:
+        await connection.execute(
+            """DELETE FROM visual_asset_embeddings
+               WHERE asset_id=$1 AND model_key=$2 AND model_revision=$3 AND preprocessing_key=$4""",
+            asset_id, model_key, model_revision, preprocessing_key,
+        )
+    for item in payload["embeddings"]:
+        await connection.execute(
+            """INSERT INTO visual_asset_embeddings (
+                asset_id, model_key, model_revision, preprocessing_key,
+                embedding_kind, crop_index, crop_label, embedding, is_l2_normalized
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::vector,$9)
+            ON CONFLICT (asset_id,model_key,model_revision,preprocessing_key,embedding_kind,crop_index)
+            DO UPDATE SET crop_label=EXCLUDED.crop_label,
+                          embedding=EXCLUDED.embedding,
+                          is_l2_normalized=EXCLUDED.is_l2_normalized,
+                          created_at=NOW()""",
+            asset_id, item["model_key"], item["model_revision"], item["preprocessing_key"],
+            item["embedding_kind"], item["crop_index"], item.get("crop_label"),
+            vector_literal(item["vector"]), item.get("is_l2_normalized", True),
+        )
+    return asset_id
+
+
+async def upsert_asset_and_embeddings(pool: asyncpg.Pool, payload: dict[str, Any]) -> int:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            return await _upsert_asset_on_connection(connection, payload)
+
+
+async def upsert_assets_batch(pool: asyncpg.Pool, payloads: list[dict[str, Any]]) -> list[int]:
+    """Atomically upsert one Telegram message page (maximum enforced by API schema)."""
+    if not payloads:
+        return []
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            asset_ids = []
+            for payload in payloads:
+                asset_ids.append(await _upsert_asset_on_connection(connection, payload))
+            return asset_ids
+
+
+async def search_assets(
+    pool: asyncpg.Pool,
+    query_vector: list[float],
+    crop_vectors: list[list[float]],
+    chat_ids: list[int],
+    model_key: str,
+    model_revision: str,
+    preprocessing_key: str,
+    top_k: int,
+) -> list[dict[str, Any]]:
+    if not chat_ids:
+        return []
+    by_asset: dict[int, dict[str, Any]] = {}
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.execute("SET LOCAL hnsw.ef_search = 200")
+            await connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            rows = await connection.fetch(
+                """SELECT a.id AS asset_id, a.asset_key, a.chat_id, a.message_id,
+                          a.chat_title, a.message_date, a.message_url, a.message_caption,
+                          a.mime_type, a.sha256, a.width, a.height, a.byte_size,
+                          a.annotation_json, a.attributes_json,
+                          1 - (e.embedding <=> $1::vector) AS cosine_similarity
+                   FROM visual_asset_embeddings e
+                   JOIN visual_assets a ON a.id=e.asset_id
+                   WHERE e.model_key=$2 AND e.model_revision=$3
+                     AND e.preprocessing_key=$4 AND e.embedding_kind='global'
+                     AND a.source_type='telegram_message'
+                     AND a.chat_id = ANY($5::bigint[])
+                   ORDER BY e.embedding <=> $1::vector
+                   LIMIT $6""",
+                vector_literal(query_vector), model_key, model_revision,
+                preprocessing_key, chat_ids, top_k,
+            )
+            def add_row(row: asyncpg.Record) -> None:
+                item = dict(row)
+                asset_id = int(item["asset_id"])
+                for key in ("annotation_json", "attributes_json"):
+                    value = item.get(key)
+                    if isinstance(value, str):
+                        try:
+                            item[key] = json.loads(value)
+                        except json.JSONDecodeError:
+                            item[key] = {}
+                item["cosine_similarity"] = float(item["cosine_similarity"])
+                item["chat_id"] = str(item["chat_id"])
+                item["message_id"] = str(item["message_id"])
+                item["asset_id"] = asset_id
+                item["crop_similarity"] = None
+                by_asset[asset_id] = item
+
+            for row in rows:
+                add_row(row)
+            # Region queries are issued independently so pgvector's HNSW index can
+            # retrieve nearest crop vectors before collapsing them by asset.
+            for crop_vector in crop_vectors[:6]:
+                crop_rows = await connection.fetch(
+                    """WITH nearest AS (
+                         SELECT e.asset_id, e.embedding <=> $1::vector AS distance
+                         FROM visual_asset_embeddings e
+                         JOIN visual_assets scope_asset ON scope_asset.id=e.asset_id
+                         WHERE e.model_key=$2 AND e.model_revision=$3
+                           AND e.preprocessing_key=$4
+                           AND e.embedding_kind IN ('garment_crop','region_crop')
+                           AND scope_asset.source_type='telegram_message'
+                           AND scope_asset.chat_id=ANY($6::bigint[])
+                         ORDER BY e.embedding <=> $1::vector
+                         LIMIT $5
+                       ), best AS (
+                         SELECT asset_id, MIN(distance) AS distance
+                         FROM nearest GROUP BY asset_id
+                       )
+                       SELECT a.id AS asset_id, a.asset_key, a.chat_id, a.message_id,
+                              a.chat_title, a.message_date, a.message_url, a.message_caption,
+                              a.mime_type, a.sha256, a.width, a.height, a.byte_size,
+                              a.annotation_json, a.attributes_json, 1-best.distance AS crop_similarity,
+                              CASE WHEN ge.embedding IS NULL THEN 0.0
+                                   ELSE 1 - (ge.embedding <=> $8::vector) END AS cosine_similarity
+                       FROM best JOIN visual_assets a ON a.id=best.asset_id
+                       LEFT JOIN visual_asset_embeddings ge ON ge.asset_id=a.id
+                         AND ge.model_key=$2 AND ge.model_revision=$3
+                         AND ge.preprocessing_key=$4 AND ge.embedding_kind='global'
+                       WHERE a.source_type='telegram_message' AND a.chat_id=ANY($6::bigint[])
+                       ORDER BY best.distance LIMIT $7""",
+                    vector_literal(crop_vector), model_key, model_revision,
+                    preprocessing_key, max(top_k * 4, 100), chat_ids, top_k, vector_literal(query_vector),
+                )
+                for row in crop_rows:
+                    item = dict(row)
+                    asset_id = int(item["asset_id"])
+                    existing = by_asset.get(asset_id)
+                    similarity = float(item["crop_similarity"])
+                    if existing is None:
+                        for key in ("annotation_json", "attributes_json"):
+                            value = item.get(key)
+                            if isinstance(value, str):
+                                try:
+                                    item[key] = json.loads(value)
+                                except json.JSONDecodeError:
+                                    item[key] = {}
+                        item["cosine_similarity"] = float(item["cosine_similarity"] or 0.0)
+                        item["chat_id"] = str(item["chat_id"])
+                        item["message_id"] = str(item["message_id"])
+                        item["asset_id"] = asset_id
+                        item["crop_similarity"] = similarity
+                        by_asset[asset_id] = item
+                    elif existing.get("crop_similarity") is None or similarity > existing["crop_similarity"]:
+                        existing["crop_similarity"] = similarity
+    return list(by_asset.values())
+
+
+async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mode: str,
+                     selected_chat_ids: list[int], requested_since: Any, top_k: int) -> None:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.execute(
+                """INSERT INTO search_jobs(id,title,search_mode,selected_chat_ids,status,requested_since,top_k)
+                   VALUES($1,$2,$3,$4,'queued',$5,$6)""",
+                job_id, title, search_mode, selected_chat_ids, requested_since, top_k,
+            )
+            await connection.executemany(
+                """INSERT INTO job_chat_checkpoints(job_id,chat_id,status)
+                   VALUES($1,$2,'pending') ON CONFLICT DO NOTHING""",
+                [(job_id, chat_id) for chat_id in selected_chat_ids],
+            )
+
+
+async def get_job(pool: asyncpg.Pool, job_id: UUID) -> dict[str, Any] | None:
+    async with pool.acquire() as connection:
+        job = await connection.fetchrow("SELECT * FROM search_jobs WHERE id=$1", job_id)
+        if not job:
+            return None
+        checkpoints = await connection.fetch(
+            "SELECT * FROM job_chat_checkpoints WHERE job_id=$1 ORDER BY chat_id", job_id
+        )
+    result = dict(job)
+    result["id"] = str(result["id"])
+    result["selected_chat_ids"] = [str(item) for item in result["selected_chat_ids"]]
+    progress = result.get("progress_json")
+    if isinstance(progress, str):
+        result["progress_json"] = json.loads(progress)
+    result["chats"] = []
+    for cp in checkpoints:
+        item = dict(cp)
+        item["job_id"] = str(item["job_id"])
+        item["chat_id"] = str(item["chat_id"])
+        result["chats"].append(item)
+    return result
+
+
+async def checkpoint_chat(pool: asyncpg.Pool, job_id: UUID, data: dict[str, Any]) -> None:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            exists = await connection.fetchval(
+                "SELECT 1 FROM search_jobs WHERE id=$1 AND $2=ANY(selected_chat_ids)",
+                job_id, int(data["chat_id"]),
+            )
+            if not exists:
+                raise LookupError("Chat is not part of this search job")
+            await connection.execute(
+                """INSERT INTO job_chat_checkpoints(
+                     job_id,chat_id,chat_title,last_message_id,last_message_date,
+                     scanned_count,image_count,indexed_count,skipped_count,status,updated_at
+                   ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+                   ON CONFLICT(job_id,chat_id) DO UPDATE SET
+                     chat_title=EXCLUDED.chat_title,
+                     last_message_id=CASE WHEN job_chat_checkpoints.last_message_id IS NULL THEN EXCLUDED.last_message_id
+                                          WHEN EXCLUDED.last_message_id IS NULL THEN job_chat_checkpoints.last_message_id
+                                          ELSE LEAST(EXCLUDED.last_message_id,job_chat_checkpoints.last_message_id) END,
+                     last_message_date=COALESCE(EXCLUDED.last_message_date,job_chat_checkpoints.last_message_date),
+                     scanned_count=GREATEST(EXCLUDED.scanned_count,job_chat_checkpoints.scanned_count),
+                     image_count=GREATEST(EXCLUDED.image_count,job_chat_checkpoints.image_count),
+                     indexed_count=GREATEST(EXCLUDED.indexed_count,job_chat_checkpoints.indexed_count),
+                     skipped_count=GREATEST(EXCLUDED.skipped_count,job_chat_checkpoints.skipped_count),
+                     status=EXCLUDED.status,updated_at=NOW()""",
+                job_id, int(data["chat_id"]), data.get("chat_title", ""),
+                data.get("last_message_id"), data.get("last_message_date"),
+                data.get("scanned_count", 0), data.get("image_count", 0),
+                data.get("indexed_count", 0), data.get("skipped_count", 0),
+                data.get("status", "running"),
+            )
+            await connection.execute(
+                "UPDATE search_jobs SET status='running',updated_at=NOW() WHERE id=$1 AND status IN ('queued','paused','running')",
+                job_id,
+            )
+
+
+async def set_job_status(pool: asyncpg.Pool, job_id: UUID, status: str) -> bool:
+    async with pool.acquire() as connection:
+        result = await connection.execute(
+            "UPDATE search_jobs SET status=$2,updated_at=NOW() WHERE id=$1",
+            job_id, status,
+        )
+    return result.endswith("1")
+
+
+async def save_feedback(pool: asyncpg.Pool, *, reference_key: str, candidate_asset_id: int,
+                        rating: str, reason: str | None, search_mode: str) -> None:
+    async with pool.acquire() as connection:
+        await connection.execute(
+            """INSERT INTO relevance_feedback(reference_key,candidate_asset_id,rating,reason,search_mode)
+               VALUES($1,$2,$3,$4,$5)
+               ON CONFLICT(reference_key,candidate_asset_id) DO UPDATE SET
+                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,search_mode=EXCLUDED.search_mode,
+                 created_at=NOW()""",
+            reference_key, candidate_asset_id, rating, reason, search_mode,
+        )
+
+
+async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool:
+    """Delete one reference image record, its vectors and its reference feedback."""
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            exists = await connection.fetchval(
+                "SELECT 1 FROM visual_assets WHERE source_type='reference' AND reference_key=$1",
+                reference_key,
+            )
+            if not exists:
+                return False
+            await connection.execute(
+                "DELETE FROM relevance_feedback WHERE reference_key=$1", reference_key
+            )
+            result = await connection.execute(
+                "DELETE FROM visual_assets WHERE source_type='reference' AND reference_key=$1",
+                reference_key,
+            )
+    return result.endswith("1")
+
+
+async def delete_all_reference_assets(pool: asyncpg.Pool) -> int:
+    """Delete references and reference feedback; Telegram candidate rows stay intact."""
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.execute(
+                "DELETE FROM relevance_feedback WHERE reference_key IN "
+                "(SELECT reference_key FROM visual_assets WHERE source_type='reference')"
+            )
+            result = await connection.execute(
+                "DELETE FROM visual_assets WHERE source_type='reference'"
+            )
+    try:
+        return int(result.split()[-1])
+    except (ValueError, IndexError):
+        return 0
+
+
+async def update_asset_annotation(pool: asyncpg.Pool, asset_id: int, annotation: dict[str, Any],
+                                  attributes: dict[str, Any]) -> bool:
+    async with pool.acquire() as connection:
+        result = await connection.execute(
+            "UPDATE visual_assets SET annotation_json=$2::jsonb,attributes_json=$3::jsonb,updated_at=NOW() WHERE id=$1",
+            asset_id, json.dumps(annotation, ensure_ascii=False), json.dumps(attributes, ensure_ascii=False),
+        )
+    return result.endswith("1")

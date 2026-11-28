@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: telegram-visual-search-v2
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: pip install -r requirements.txt && npm --prefix web install --no-audit --no-fund && npm --prefix web run build
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ready
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_PASSWORD
+        sync: false
+      - key: COOKIE_SIGNING_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: COOKIE_NAME
+        value: tvs_access
+      - key: COOKIE_TTL_SECONDS
+        value: "43200"

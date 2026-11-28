@@ -1,0 +1,67 @@
+{
+  "reference_analysis_payload": {
+    "reference_id": 21,
+    "caption": "A fitted olive one-shoulder ruched dress.",
+    "facets": [
+      {
+        "facet_name": "garment",
+        "labels": [
+          {
+            "label": "one_shoulder_dress",
+            "score": 0.88,
+            "approved": true
+          },
+          {
+            "label": "ruched",
+            "score": 0.81,
+            "approved": true
+          }
+        ]
+      }
+    ],
+    "human_approved": true,
+    "taxonomy_version": "1.0.0"
+  },
+  "search_request": {
+    "query_reference_id": "21",
+    "chat_ids": [
+      "-1001234567890"
+    ],
+    "query_mode": "similar_style",
+    "filters": {
+      "garment_category": [
+        "one_piece"
+      ],
+      "colors": [],
+      "head_cover_present": null,
+      "coverage_range": null
+    },
+    "ranking": {
+      "semantic_prompt_weight": 0.25,
+      "global_image_embedding_weight": 0.45,
+      "garment_crop_embedding_weight": 0.2,
+      "attribute_weight": 0.1,
+      "return_top_k": 50
+    }
+  },
+  "search_result": {
+    "record_id": "telegram_candidate_example",
+    "chat_id": "-1001234567890",
+    "message_id": "456",
+    "message_url": "https://t.me/example/456",
+    "scores": {
+      "hybrid_score": 0.83,
+      "image_embedding_cosine": 0.86,
+      "garment_crop_score": 0.88,
+      "attribute_score": 0.72,
+      "siglip_text_prompt_score": 0.79
+    },
+    "matched_attributes": [
+      "one_shoulder",
+      "ruched",
+      "fitted"
+    ],
+    "explanation": "Similar asymmetric neckline and ruched fitted construction; color differs.",
+    "score_is_calibrated_probability": false
+  }
+}

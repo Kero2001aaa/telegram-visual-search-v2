@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+node_modules/
+web/dist/
+weights/fashionclip/vision_model.onnx
+models/custom_checkpoints/
+*.session
+*.session-journal
+*.sqlite3
+.DS_Store

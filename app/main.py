@@ -1,0 +1,519 @@
+from __future__ import annotations
+
+import logging
+import math
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
+from uuid import UUID, uuid4
+
+try:
+    import asyncpg
+except ImportError:  # API and validation tests do not require a live PostgreSQL driver.
+    asyncpg = None  # type: ignore[assignment]
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from . import db
+from .config import get_settings
+from .core.ranking import rerank_candidate
+from .core.security import constant_time_password_check, issue_access_cookie, verify_access_cookie
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("telegram-visual-search-v2")
+BASE_DIR = Path(__file__).resolve().parent
+settings = get_settings()
+_unlock_failures: dict[str, list[float]] = {}
+_unlock_blocked_until: dict[str, float] = {}
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    application.state.db_pool = None
+    if settings.database_url:
+        try:
+            if asyncpg is None:
+                raise RuntimeError("asyncpg package is missing; install requirements.txt")
+            pool = await db.open_pool(settings.database_url)
+            await db.initialize(pool)
+            application.state.db_pool = pool
+            logger.info("Database pool ready; schema checked")
+        except Exception:
+            logger.exception("Database initialization failed")
+            raise
+    yield
+    pool = getattr(application.state, "db_pool", None)
+    if pool is not None:
+        await pool.close()
+
+
+app = FastAPI(title="Telegram Visual Search", version="2.1.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+
+
+class UnlockBody(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+class EmbeddingItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_key: str = Field(min_length=3, max_length=100)
+    model_revision: str = Field(min_length=1, max_length=120)
+    preprocessing_key: str = Field(min_length=3, max_length=100)
+    embedding_kind: Literal["global", "garment_crop", "region_crop"] = "global"
+    crop_index: int = Field(default=-1, ge=-1, le=64)
+    crop_label: str | None = Field(default=None, max_length=200)
+    vector: list[float] = Field(min_length=512, max_length=512)
+    is_l2_normalized: bool = True
+
+    @field_validator("vector")
+    @classmethod
+    def validate_vector(cls, values: list[float]) -> list[float]:
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("Embedding values must be finite numbers")
+        norm = math.sqrt(sum(value * value for value in values))
+        if not 0.98 <= norm <= 1.02:
+            raise ValueError("Embedding must be L2-normalized (norm between 0.98 and 1.02)")
+        return values
+
+    @model_validator(mode="after")
+    def validate_crop_identity(self):
+        if not self.is_l2_normalized:
+            raise ValueError("Only L2-normalized vectors are accepted")
+        if self.embedding_kind == "global" and self.crop_index != -1:
+            raise ValueError("Global embedding must use crop_index=-1")
+        if self.embedding_kind != "global" and self.crop_index < 0:
+            raise ValueError("Crop embedding requires a non-negative crop_index")
+        return self
+
+
+class IngestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_type: Literal["reference", "telegram_message"]
+    asset_key: str = Field(min_length=3, max_length=220)
+    reference_key: str | None = Field(default=None, max_length=180)
+    chat_id: int | None = None
+    message_id: int | None = None
+    chat_title: str | None = Field(default=None, max_length=512)
+    message_date: datetime | None = None
+    message_url: str | None = Field(default=None, max_length=2048)
+    message_caption: str = Field(default="", max_length=4096)
+    mime_type: str | None = Field(default=None, max_length=120)
+    width: int | None = Field(default=None, gt=0, le=30000)
+    height: int | None = Field(default=None, gt=0, le=30000)
+    byte_size: int | None = Field(default=None, ge=0, le=100_000_000)
+    sha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
+    perceptual_hash: str | None = Field(default=None, max_length=100)
+    annotation: dict[str, Any] = Field(default_factory=dict)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    embeddings: list[EmbeddingItem] = Field(min_length=1, max_length=12)
+
+    @field_validator("message_url")
+    @classmethod
+    def validate_message_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme != "https" or parsed.hostname not in {"t.me", "telegram.me"}:
+            raise ValueError("Telegram message URL must be an HTTPS t.me link")
+        return value
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        if self.source_type == "reference":
+            if not self.reference_key or self.chat_id is not None or self.message_id is not None:
+                raise ValueError("Reference assets require reference_key and no Telegram IDs")
+        else:
+            if self.reference_key is not None or self.chat_id is None or self.message_id is None:
+                raise ValueError("Telegram assets require chat_id and message_id")
+            if self.chat_id == 0 or self.message_id <= 0:
+                raise ValueError("Invalid Telegram chat/message identifier")
+            if not self.message_url:
+                raise ValueError("Telegram asset requires a message URL")
+        if not any(item.embedding_kind == "global" for item in self.embeddings):
+            raise ValueError("At least one global image embedding is required")
+        identities = [(item.model_key, item.model_revision, item.preprocessing_key,
+                       item.embedding_kind, item.crop_index) for item in self.embeddings]
+        if len(identities) != len(set(identities)):
+            raise ValueError("Duplicate embedding identity in one asset")
+        return self
+
+
+SEARCH_MODES = {
+    "exact_visual_match", "same_outfit", "same_category", "similar_style",
+    "same_color_palette", "same_cut_different_color", "garment_specific",
+}
+
+
+class SearchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query_embedding: list[float] = Field(min_length=512, max_length=512)
+    query_crop_embeddings: list[list[float]] = Field(default_factory=list, max_length=6)
+    selected_chat_ids: list[int] = Field(min_length=1, max_length=200)
+    model_key: str = Field(default="fashionclip2_vision_512_v1", max_length=100)
+    model_revision: str = Field(default="main", max_length=120)
+    preprocessing_key: str = Field(default="fashionclip224_center_v1", max_length=100)
+    search_mode: str = Field(default="same_outfit", max_length=80)
+    query_attributes: dict[str, Any] = Field(default_factory=dict)
+    top_k: int = Field(default=60, ge=1, le=500)
+
+    @field_validator("query_embedding")
+    @classmethod
+    def check_query_vector(cls, values: list[float]) -> list[float]:
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("Query embedding contains non-finite values")
+        norm = math.sqrt(sum(value * value for value in values))
+        if not 0.98 <= norm <= 1.02:
+            raise ValueError("Query embedding must be L2-normalized")
+        return values
+
+    @field_validator("query_crop_embeddings")
+    @classmethod
+    def check_crop_vectors(cls, vectors: list[list[float]]) -> list[list[float]]:
+        for index, vector in enumerate(vectors):
+            if len(vector) != 512:
+                raise ValueError(f"Crop embedding {index} must have exactly 512 dimensions")
+            if any(not math.isfinite(value) for value in vector):
+                raise ValueError(f"Crop embedding {index} contains non-finite values")
+            norm = math.sqrt(sum(value * value for value in vector))
+            if not 0.98 <= norm <= 1.02:
+                raise ValueError(f"Crop embedding {index} must be L2-normalized")
+        return vectors
+
+    @field_validator("selected_chat_ids")
+    @classmethod
+    def unique_chat_ids(cls, values: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(values))
+        if any(value == 0 for value in deduped):
+            raise ValueError("Invalid chat ID")
+        return deduped
+
+    @field_validator("search_mode")
+    @classmethod
+    def supported_search_mode(cls, value: str) -> str:
+        if value not in SEARCH_MODES:
+            raise ValueError("Unsupported search mode")
+        return value
+
+
+class AnnotationBody(BaseModel):
+    annotation: dict[str, Any] = Field(default_factory=dict)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class CreateJobBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(default="Visual search", min_length=1, max_length=160)
+    search_mode: str = "same_outfit"
+    selected_chat_ids: list[int] = Field(min_length=1, max_length=200)
+    requested_since: datetime | None = None
+    top_k: int = Field(default=60, ge=1, le=500)
+
+    @field_validator("search_mode")
+    @classmethod
+    def check_mode(cls, value: str) -> str:
+        if value not in SEARCH_MODES:
+            raise ValueError("Unsupported search mode")
+        return value
+
+
+class BatchIngestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assets: list[IngestBody] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def unique_asset_keys(self):
+        keys = [item.asset_key for item in self.assets]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Duplicate asset_key in ingest batch")
+        if any(item.source_type != "telegram_message" for item in self.assets):
+            raise ValueError("Batch ingest accepts Telegram message assets only")
+        return self
+
+
+class CheckpointBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chat_id: int
+    chat_title: str = Field(default="", max_length=512)
+    last_message_id: int | None = Field(default=None, ge=1)
+    last_message_date: datetime | None = None
+    scanned_count: int = Field(default=0, ge=0)
+    image_count: int = Field(default=0, ge=0)
+    indexed_count: int = Field(default=0, ge=0)
+    skipped_count: int = Field(default=0, ge=0)
+    status: Literal["running", "paused", "completed", "failed"] = "running"
+
+
+class JobStatusBody(BaseModel):
+    status: Literal["paused", "completed", "failed", "cancelled"]
+
+
+class FeedbackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference_key: str = Field(min_length=1, max_length=180)
+    candidate_asset_id: int = Field(gt=0)
+    rating: Literal["relevant", "somewhat_relevant", "irrelevant"]
+    reason: str | None = Field(default=None, max_length=500)
+    search_mode: str = "same_outfit"
+
+    @field_validator("search_mode")
+    @classmethod
+    def feedback_mode(cls, value: str) -> str:
+        if value not in SEARCH_MODES:
+            raise ValueError("Unsupported search mode")
+        return value
+
+
+def get_pool(request: Request) -> Any:
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="قاعدة البيانات غير متصلة. راجع إعداد DATABASE_URL")
+    return pool
+
+
+async def require_access(request: Request) -> None:
+    if not verify_access_cookie(request.cookies.get(settings.cookie_name), settings.cookie_signing_key):
+        raise HTTPException(status_code=401, detail="افتح التطبيق بكلمة مرور الوصول أولًا")
+
+
+Access = Annotated[None, Depends(require_access)]
+Pool = Annotated[Any, Depends(get_pool)]
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+        "connect-src 'self' https://huggingface.co https://*.huggingface.co https://*.hf.co "
+        "https://cas-bridge.xethub.hf.co https://cdn-lfs.hf.co "
+        "wss://*.web.telegram.org wss://pluto.web.telegram.org; "
+        "worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; "
+        "base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/health")
+async def health(request: Request):
+    pool = getattr(request.app.state, "db_pool", None)
+    db_ok = False
+    if pool is not None:
+        try:
+            db_ok = await pool.fetchval("SELECT 1") == 1
+        except Exception:
+            db_ok = False
+    return {"ok": True, "service": "telegram-visual-search", "version": "2.1.0",
+            "database_connected": db_ok, "telegram_session_storage": "browser-encrypted-only"}
+
+
+@app.get("/ready")
+async def readiness(request: Request):
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="قاعدة البيانات غير متصلة")
+    try:
+        if await pool.fetchval("SELECT 1") != 1:
+            raise RuntimeError("Database readiness query failed")
+    except Exception:
+        logger.exception("Readiness check failed")
+        raise HTTPException(status_code=503, detail="قاعدة البيانات غير جاهزة")
+    return {"ok": True, "database_connected": True, "version": "2.1.0"}
+
+
+@app.get("/")
+async def home():
+    return FileResponse(BASE_DIR / "static" / "index.html")
+
+
+@app.post("/api/auth/unlock")
+async def unlock(body: UnlockBody, request: Request, response: Response):
+    client_key = request.client.host if request.client else "unknown"
+    now = time.time()
+    if _unlock_blocked_until.get(client_key, 0) > now:
+        raise HTTPException(status_code=429, detail="محاولات كثيرة. انتظر ثم أعد المحاولة")
+    failures = [stamp for stamp in _unlock_failures.get(client_key, []) if now - stamp < 600]
+    if not constant_time_password_check(body.password, settings.app_password):
+        failures.append(now)
+        _unlock_failures[client_key] = failures
+        if len(failures) >= 5:
+            _unlock_blocked_until[client_key] = now + 600
+            _unlock_failures[client_key] = []
+            raise HTTPException(status_code=429, detail="تم إيقاف محاولات الدخول لمدة 10 دقائق")
+        raise HTTPException(status_code=401, detail="كلمة مرور التطبيق غير صحيحة")
+    _unlock_failures.pop(client_key, None)
+    _unlock_blocked_until.pop(client_key, None)
+    response.set_cookie(
+        settings.cookie_name,
+        issue_access_cookie(settings.cookie_signing_key, settings.cookie_ttl_seconds),
+        max_age=settings.cookie_ttl_seconds,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="strict",
+        path="/",
+    )
+    return {"ok": True}
+
+
+@app.post("/api/auth/lock", dependencies=[Depends(require_access)])
+async def lock(response: Response):
+    response.delete_cookie(settings.cookie_name, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/state", dependencies=[Depends(require_access)])
+async def state(request: Request):
+    return {"ok": True, "database_connected": getattr(request.app.state, "db_pool", None) is not None,
+            "telegram_session_storage": "browser-encrypted-only"}
+
+
+@app.post("/api/assets/ingest", dependencies=[Depends(require_access)])
+async def ingest_asset(body: IngestBody, pool: Pool):
+    try:
+        asset_id = await db.upsert_asset_and_embeddings(pool, body.model_dump())
+    except Exception:
+        logger.exception("Asset ingest failed")
+        raise HTTPException(status_code=500, detail="تعذر حفظ بيانات الصورة والفهرس المتجهي")
+    return {"ok": True, "asset_id": asset_id, "asset_key": body.asset_key,
+            "stored_image_bytes": False, "embedding_count": len(body.embeddings)}
+
+
+@app.post("/api/assets/ingest-batch", dependencies=[Depends(require_access)])
+async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
+    try:
+        asset_ids = await db.upsert_assets_batch(pool, [item.model_dump() for item in body.assets])
+    except Exception:
+        logger.exception("Batch asset ingest failed")
+        raise HTTPException(status_code=500, detail="تعذر حفظ دفعة الصور والفهارس المتجهية")
+    return {"ok": True, "asset_ids": asset_ids, "count": len(asset_ids),
+            "stored_image_bytes": False}
+
+
+@app.post("/api/search", dependencies=[Depends(require_access)])
+async def search(body: SearchBody, pool: Pool):
+    try:
+        items = await db.search_assets(
+            pool, body.query_embedding, body.query_crop_embeddings, body.selected_chat_ids,
+            body.model_key, body.model_revision, body.preprocessing_key, body.top_k,
+        )
+        ranked = []
+        for item in items:
+            attributes = item.get("attributes_json") or {}
+            score, components = rerank_candidate(
+                item["cosine_similarity"], body.query_attributes, attributes, body.search_mode,
+                crop_similarity=item.get("crop_similarity"),
+            )
+            item["ranking_score"] = score
+            item["score_components"] = components
+            item["score_type"] = "ranking_signal_not_probability"
+            ranked.append(item)
+        ranked.sort(key=lambda item: item["ranking_score"], reverse=True)
+    except Exception:
+        logger.exception("Vector search failed")
+        raise HTTPException(status_code=500, detail="فشل البحث في الفهرس المتجهي")
+    return {"ok": True, "items": ranked, "count": len(ranked), "mode": body.search_mode,
+            "model_key": body.model_key, "model_revision": body.model_revision,
+            "score_semantics": "ranking_signal_not_probability"}
+
+
+@app.delete("/api/references/{reference_key}", dependencies=[Depends(require_access)])
+async def delete_reference(reference_key: str, pool: Pool):
+    deleted = await db.delete_reference_asset(pool, reference_key)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="الصورة المرجعية غير موجودة")
+    return {"ok": True, "deleted": 1}
+
+
+@app.delete("/api/references", dependencies=[Depends(require_access)])
+async def delete_references(pool: Pool):
+    deleted = await db.delete_all_reference_assets(pool)
+    return {"ok": True, "deleted": deleted}
+
+
+@app.put("/api/assets/{asset_id}/annotation", dependencies=[Depends(require_access)])
+async def update_annotation(asset_id: int, body: AnnotationBody, pool: Pool):
+    if not await db.update_asset_annotation(pool, asset_id, body.annotation, body.attributes):
+        raise HTTPException(status_code=404, detail="الصورة غير موجودة في الفهرس")
+    return {"ok": True, "asset_id": asset_id, "human_approved": False}
+
+
+@app.post("/api/jobs", dependencies=[Depends(require_access)])
+async def new_job(body: CreateJobBody, pool: Pool):
+    job_id = uuid4()
+    try:
+        await db.create_job(pool, job_id=job_id, title=body.title, search_mode=body.search_mode,
+                            selected_chat_ids=body.selected_chat_ids,
+                            requested_since=body.requested_since, top_k=body.top_k)
+    except Exception:
+        logger.exception("Could not create search job")
+        raise HTTPException(status_code=500, detail="تعذر إنشاء مهمة البحث")
+    return {"ok": True, "job_id": str(job_id), "status": "queued"}
+
+
+@app.get("/api/jobs/{job_id}", dependencies=[Depends(require_access)])
+async def read_job(job_id: UUID, pool: Pool):
+    job = await db.get_job(pool, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
+    return {"ok": True, "job": job}
+
+
+@app.put("/api/jobs/{job_id}/checkpoint", dependencies=[Depends(require_access)])
+async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool):
+    try:
+        await db.checkpoint_chat(pool, job_id, body.model_dump())
+    except LookupError:
+        raise HTTPException(status_code=403, detail="هذه المجموعة ليست ضمن المهمة")
+    except Exception:
+        logger.exception("Checkpoint update failed")
+        raise HTTPException(status_code=500, detail="تعذر حفظ نقطة الاستئناف")
+    return {"ok": True, "job_id": str(job_id), "chat_id": str(body.chat_id), "status": body.status}
+
+
+@app.patch("/api/jobs/{job_id}/status", dependencies=[Depends(require_access)])
+async def change_job_status(job_id: UUID, body: JobStatusBody, pool: Pool):
+    if not await db.set_job_status(pool, job_id, body.status):
+        raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
+    return {"ok": True, "status": body.status}
+
+
+@app.post("/api/feedback", dependencies=[Depends(require_access)])
+async def feedback(body: FeedbackBody, pool: Pool):
+    try:
+        await db.save_feedback(pool, reference_key=body.reference_key,
+                               candidate_asset_id=body.candidate_asset_id,
+                               rating=body.rating, reason=body.reason,
+                               search_mode=body.search_mode)
+    except Exception:
+        logger.exception("Feedback save failed")
+        raise HTTPException(status_code=500, detail="تعذر حفظ تقييم نتيجة البحث")
+    return {"ok": True}
+
+
+@app.get("/api/models")
+async def models():
+    return {
+        "embedding": {"key": "fashionclip2_vision_512_v1", "revision": "main",
+                      "dimensions": 512, "file": "https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx",
+                      "download_required": True},
+        "analysis": [
+            {"key": "florence-2-base-ft", "provider": "onnx-community/Florence-2-base-ft",
+             "tasks": ["MORE_DETAILED_CAPTION", "DENSE_REGION_CAPTION", "OCR_WITH_REGION", "OD"]},
+            {"key": "siglip-base-patch16-224", "provider": "Xenova/siglip-base-patch16-224",
+             "tasks": ["zero-shot-image-classification"]},
+        ],
+        "custom_finetuning": {"status": "NOT_TRAINED", "reason": "Insufficient human-judged real image pairs"},
+    }
