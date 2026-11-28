@@ -5,7 +5,7 @@ embedding:
     moda:
       model_key: moda_fashion_distilled_512d_v1
       source: HopitAI/moda-fashion-distilled-512d
-      revision: main
+      revision: 5db870476a54eb48b5c24b4e17243c953fd03056
       dimensions: 512
       preprocessing_key: moda_siglip224_squash_bicubic_v1
       input: RGB 224x224, squash resize, bicubic, [0,1] rescale, mean/std 0.5

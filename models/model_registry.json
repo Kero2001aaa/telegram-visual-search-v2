@@ -65,7 +65,7 @@
       "source_model": "HopitAI/moda-fashion-distilled-512d",
       "architecture": "ViT-B-16-SigLIP + Linear(768,512)",
       "license": "MIT",
-      "model_revision": "main",
+      "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
       "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
       "input_shape": [
         null,
@@ -83,7 +83,8 @@
       "weights_size_bytes_approx": 814000000,
       "onnx_export_required": true,
       "onnx_parity_required": true,
-      "activation_status": "not_activated"
+      "activation_status": "not_activated",
+      "source_weights_sha256": "8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7"
     }
   ]
 }
