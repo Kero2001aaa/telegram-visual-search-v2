@@ -9,8 +9,8 @@ let sessionPromise = null;
 async function getSession(modelUrl = null, options = {}) {
   if (!sessionPromise) {
     sessionPromise = (async () => {
-      let lastError;
       const modelUrls = modelUrl ? [modelUrl] : MODEL_URLS;
+      const sourceErrors = [];
       for (const candidateUrl of modelUrls) {
         try {
           return await createOnnxSession('FashionCLIP', candidateUrl, {
@@ -20,11 +20,15 @@ async function getSession(modelUrl = null, options = {}) {
             enableMemPattern: true,
           });
         } catch (error) {
-          lastError = error;
-          if (options.requireWebGPU) break;
+          // Strict WebGPU mode restricts execution providers inside
+          // createOnnxSession; it must not disable trying the next model URL.
+          sourceErrors.push(candidateUrl + ': ' + (error?.message || 'unknown loading error'));
         }
       }
-      throw new Error(`FashionCLIP ONNX session could not be loaded: ${lastError?.message ?? 'unknown error'}`);
+      throw new Error(
+        'FashionCLIP ONNX session could not be loaded from any configured source: '
+        + (sourceErrors.join(' | ') || 'no model URLs configured'),
+      );
     })();
   }
   try {
