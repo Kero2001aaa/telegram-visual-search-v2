@@ -24,6 +24,16 @@ module.exports = {
       zlib: false,
     },
   },
+  module: {
+    rules: [
+      {
+        // Force cifrante (teleproto crypto) onto its pure JS backend.
+        // Its WASM backend stalls the Telegram handshake on iOS Safari.
+        test: /[\\/]node_modules[\\/]cifrante[\\/]dist[\\/]cifrante\.(c|m)?js$/,
+        loader: path.resolve(__dirname, 'strip-cifrante-wasm.js'),
+      },
+    ],
+  },
   plugins: [new CopyPlugin({ patterns: [
     { from: path.resolve(__dirname, 'public/models'), to: path.resolve(__dirname, '../app/static/models'), noErrorOnMissing: true },
     { from: path.resolve(__dirname, 'node_modules/onnxruntime-web/dist/*.wasm'), to: path.resolve(__dirname, '../app/static/ort'), noErrorOnMissing: true },
