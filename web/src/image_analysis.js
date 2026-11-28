@@ -335,7 +335,7 @@ async function classifyFacets(image, onProgress, requireWebGPU = false) {
     // Match the Transformers zero-shot-image-classification pipeline's
     // SigLIP preprocessing exactly, but call SiglipModel directly so the
     // visual encoder runs once for the reference image and text is batched.
-    const texts = labels.map((label) => `This is a photo of ${label}.`);
+    const texts = labels.map((label) => `This is a photo of ${label}`);
     const textInputs = tokenizer(texts, {
       padding: 'max_length',
       max_length: 64,
@@ -427,7 +427,7 @@ async function classifyRegionFacets(image, onProgress, requireWebGPU = false) {
     const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
     const entries = Object.entries(REGION_FACETS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
-    const texts = labels.map((label) => `This is a photo of ${label}.`);
+    const texts = labels.map((label) => `This is a photo of ${label}`);
     const textInputs = tokenizer(texts, {
       padding: 'max_length',
       max_length: 64,
