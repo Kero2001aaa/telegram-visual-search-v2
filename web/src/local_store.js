@@ -40,7 +40,12 @@ async function transaction(storeName, mode, operation) {
 export const localStore = {
   getVault: () => transaction('vault', 'readonly', (store) => store.get('telegram-vault')),
   putVault: (value) => transaction('vault', 'readwrite', (store) => store.put(value, 'telegram-vault')),
-  clearVault: () => transaction('vault', 'readwrite', (store) => store.delete('telegram-vault')),
+  clearVault: async () => {
+    await transaction('vault', 'readwrite', (store) => store.delete('telegram-vault'));
+    await transaction('vault', 'readwrite', (store) => store.delete('telegram-device-key'));
+  },
+  getDeviceKey: () => transaction('vault', 'readonly', (store) => store.get('telegram-device-key')),
+  putDeviceKey: (value) => transaction('vault', 'readwrite', (store) => store.put(value, 'telegram-device-key')),
   getReferences: () => transaction('references', 'readonly', (store) => store.getAll()),
   putReference: (value) => transaction('references', 'readwrite', (store) => store.put(value)),
   deleteReference: (id) => transaction('references', 'readwrite', (store) => store.delete(id)),
@@ -53,7 +58,9 @@ export const localStore = {
   deleteThumbnail: (key) => transaction('thumbnails', 'readwrite', (store) => store.delete(key)),
 };
 
-async function deriveKey(passphrase, salt) {
+// Version 1 used the app password as a PBKDF2 passphrase. Keep this only for
+// one-time migration of existing installations to the non-extractable device key.
+async function deriveLegacyKey(passphrase, salt) {
   const material = await crypto.subtle.importKey(
     'raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey'],
   );
@@ -66,35 +73,62 @@ async function deriveKey(passphrase, salt) {
   );
 }
 
-export async function encryptVault(passphrase, payload) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
+async function getOrCreateDeviceKey() {
+  let key = await localStore.getDeviceKey();
+  if (key) return key;
+  key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  await localStore.putDeviceKey(key);
+  return key;
+}
+
+export async function encryptVault(_passphrase, payload) {
+  const key = await getOrCreateDeviceKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt);
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
   await localStore.putVault({
-    version: 1,
-    kdf: 'PBKDF2-SHA256-310000',
+    version: 2,
     cipher: 'AES-256-GCM',
-    salt: Array.from(salt),
+    keyStorage: 'non-extractable-indexeddb-device-key',
     iv: Array.from(iv),
     ciphertext: Array.from(new Uint8Array(ciphertext)),
     updated_at: new Date().toISOString(),
   });
 }
 
-export async function decryptVault(passphrase) {
+export async function decryptVault(passphrase = '') {
   const envelope = await localStore.getVault();
   if (!envelope) return null;
+
+  if (envelope.version === 2) {
+    const key = await localStore.getDeviceKey();
+    if (!key) throw new Error('مفتاح التشفير المحلي غير موجود. أعد إدخال بيانات Telegram.');
+    try {
+      const plaintext = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: new Uint8Array(envelope.iv) },
+        key,
+        new Uint8Array(envelope.ciphertext),
+      );
+      return JSON.parse(new TextDecoder().decode(plaintext));
+    } catch {
+      throw new Error('تعذّر فك خزنة Telegram المحلية؛ قد تكون بيانات المتصفح تالفة.');
+    }
+  }
+
   if (envelope.version !== 1) throw new Error('Local Telegram vault version is not supported');
-  const salt = new Uint8Array(envelope.salt);
-  const iv = new Uint8Array(envelope.iv);
-  const ciphertext = new Uint8Array(envelope.ciphertext);
-  const key = await deriveKey(passphrase, salt);
+  if (!passphrase) throw new Error('يلزم إدخال كلمة مرور التطبيق مرة واحدة لترقية التخزين المحلي القديم.');
+  const key = await deriveLegacyKey(passphrase, new Uint8Array(envelope.salt));
+  let payload;
   try {
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
-    return JSON.parse(new TextDecoder().decode(plaintext));
+    const plaintext = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(envelope.iv) },
+      key,
+      new Uint8Array(envelope.ciphertext),
+    );
+    payload = JSON.parse(new TextDecoder().decode(plaintext));
   } catch {
     throw new Error('تعذّر فك خزنة Telegram المحلية: كلمة المرور غير صحيحة أو البيانات تالفة');
   }
+  await encryptVault('', payload);
+  return payload;
 }
