@@ -82,7 +82,10 @@ $arguments = @(
     ('--disk-cache-dir="' + $paths.BrowserCache + '"'),
     ('--app="' + $AppUrl + '"'),
     '--no-first-run',
-    '--no-default-browser-check'
+    '--no-default-browser-check',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows'
 )
 
 Write-Host "Browser:   $browser"

@@ -826,7 +826,14 @@ async function addReferenceFiles(files) {
     form.append('file', file, file.name);
     try {
       const response = await api('/api/references', { method: 'POST', body: form });
-      state.references.push({ ...response.reference, analysis: null, embedding: null });
+      state.references.push({
+        ...response.reference,
+        asset_id: response.asset_id,
+        annotation_json: {},
+        attributes_json: {},
+        analysis: null,
+        embedding: null,
+      });
     } catch (error) {
       notify(`تعذر رفع ${file.name}: ${error.message}`, 'error');
     }

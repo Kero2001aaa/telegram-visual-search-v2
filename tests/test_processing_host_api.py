@@ -118,6 +118,17 @@ def test_laptop_heartbeat_extends_worker_lease(monkeypatch):
     assert seen == [active_job_id]
 
 
+
+def test_legacy_raw_embedding_search_requires_laptop_host_token():
+    client = make_client()
+    try:
+        response = client.post("/api/search", json={})
+    finally:
+        client.close()
+        reset_client()
+
+    assert response.status_code == 401
+
 def test_pause_request_does_not_mark_running_job_paused_until_worker_checkpoint(monkeypatch):
     import app.main as main
 

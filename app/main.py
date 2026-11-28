@@ -841,7 +841,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
 
 
 @app.post("/api/search", dependencies=[Depends(require_access)])
-async def search(body: SearchBody, pool: Pool):
+async def search(body: SearchBody, pool: Pool, token_hash: HostToken):
     try:
         items = await db.search_assets(
             pool, body.query_embedding, body.query_crop_embeddings, body.selected_chat_ids,
