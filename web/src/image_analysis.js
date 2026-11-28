@@ -89,27 +89,74 @@ const REGION_FACETS = {
   fabric_appearance: FACET_GROUPS.fabric_appearance,
 };
 
+const ORT_WASM_ASSET_PATH = '/static/ort/';
+
+let activeAnalysisDevice = null;
+let webgpuFallbackUsed = false;
 let florencePromise = null;
+let florenceDevice = null;
 let siglipPromise = null;
-let processorPromise = null;
-let tokenizerPromise = null;
+let siglipDevice = null;
 
-function browserDevice() {
-  // WebGPU is not assumed on iOS Safari; Transformers.js falls back to WASM.
-  return globalThis.navigator?.gpu ? 'webgpu' : 'wasm';
-}
-
-function configureTransformers() {
+async function configureTransformers() {
   env.allowRemoteModels = true;
   env.useBrowserCache = true;
   env.allowLocalModels = false;
+
+  // Transformers.js otherwise resolves its JSEP loader from jsDelivr.
+  // The matching .mjs and .wasm files are copied from onnxruntime-web at build time.
+  env.backends.onnx.wasm.wasmPaths = ORT_WASM_ASSET_PATH;
   env.backends.onnx.wasm.numThreads = 1;
-  return browserDevice();
+
+  if (activeAnalysisDevice) return activeAnalysisDevice;
+  try {
+    const adapter = await globalThis.navigator?.gpu?.requestAdapter?.();
+    activeAnalysisDevice = adapter ? 'webgpu' : 'wasm';
+  } catch {
+    activeAnalysisDevice = 'wasm';
+  }
+  return activeAnalysisDevice;
 }
 
-async function loadFlorence() {
-  if (!florencePromise) {
-    const device = configureTransformers();
+function forceWasmFallback() {
+  activeAnalysisDevice = 'wasm';
+  webgpuFallbackUsed = true;
+  // Discard rejected/partially initialized GPU promises before retrying on CPU.
+  florencePromise = null;
+  florenceDevice = null;
+  siglipPromise = null;
+  siglipDevice = null;
+}
+
+async function withAnalysisBackendFallback(operation) {
+  const preferredDevice = await configureTransformers();
+  try {
+    return await operation(preferredDevice);
+  } catch (error) {
+    if (preferredDevice !== 'webgpu') throw error;
+    forceWasmFallback();
+    try {
+      return await operation('wasm');
+    } catch (fallbackError) {
+      throw new Error(
+        'WebGPU analysis failed (' + (error?.message || 'unknown error')
+        + '); WASM CPU fallback also failed (' + (fallbackError?.message || 'unknown error') + ').',
+      );
+    }
+  }
+}
+
+export function getAnalysisRuntimeStatus() {
+  return {
+    device: activeAnalysisDevice || 'not_started',
+    wasm_paths: ORT_WASM_ASSET_PATH,
+    webgpu_fallback_used: webgpuFallbackUsed,
+  };
+}
+
+async function loadFlorence(device) {
+  if (!florencePromise || florenceDevice !== device) {
+    florenceDevice = device;
     florencePromise = Promise.all([
       Florence2ForConditionalGeneration.from_pretrained(FLORENCE_ID, {
         dtype: 'q4', device,
@@ -119,47 +166,63 @@ async function loadFlorence() {
     ]).then(([model, processor, tokenizer]) => ({ model, processor, tokenizer }));
   }
   try { return await florencePromise; }
-  catch (error) { florencePromise = null; throw error; }
+  catch (error) {
+    if (florenceDevice === device) {
+      florencePromise = null;
+      florenceDevice = null;
+    }
+    throw error;
+  }
 }
 
-async function loadSiglip() {
-  if (!siglipPromise) {
-    const device = configureTransformers();
+async function loadSiglip(device) {
+  if (!siglipPromise || siglipDevice !== device) {
+    siglipDevice = device;
     siglipPromise = pipeline('zero-shot-image-classification', SIGLIP_ID, {
       device, dtype: 'q8',
     });
   }
   try { return await siglipPromise; }
-  catch (error) { siglipPromise = null; throw error; }
+  catch (error) {
+    if (siglipDevice === device) {
+      siglipPromise = null;
+      siglipDevice = null;
+    }
+    throw error;
+  }
 }
 
 async function runFlorenceTask(image, task, maxTokens = 180) {
-  const { model, processor, tokenizer } = await loadFlorence();
-  const visionInputs = await processor(image);
-  const prompts = processor.construct_prompts(task);
-  const textInputs = tokenizer(prompts);
-  const generated = await model.generate({
-    ...textInputs,
-    ...visionInputs,
-    max_new_tokens: maxTokens,
-    num_beams: 2,
+  return withAnalysisBackendFallback(async (device) => {
+    const { model, processor, tokenizer } = await loadFlorence(device);
+    const visionInputs = await processor(image);
+    const prompts = processor.construct_prompts(task);
+    const textInputs = tokenizer(prompts);
+    const generated = await model.generate({
+      ...textInputs,
+      ...visionInputs,
+      max_new_tokens: maxTokens,
+      num_beams: 2,
+    });
+    const decoded = tokenizer.batch_decode(generated, { skip_special_tokens: false })[0];
+    return processor.post_process_generation(decoded, task, image.size);
   });
-  const decoded = tokenizer.batch_decode(generated, { skip_special_tokens: false })[0];
-  return processor.post_process_generation(decoded, task, image.size);
 }
 
 async function classifyFacets(image) {
-  const model = await loadSiglip();
-  const result = {};
-  // Separate candidate-label groups prevent unrelated concepts from competing
-  // in one softmax denominator and make every score interpretable only within its facet.
-  for (const [facet, labels] of Object.entries(FACET_GROUPS)) {
-    const predictions = await model(image, labels);
-    result[facet] = (predictions ?? []).slice(0, 8).map(({ label, score }) => ({
-      label, score: Number(score), score_semantics: 'within_facet_zero_shot_ranking_signal',
-    }));
-  }
-  return result;
+  return withAnalysisBackendFallback(async (device) => {
+    const model = await loadSiglip(device);
+    const result = {};
+    // Separate candidate-label groups prevent unrelated concepts from competing
+    // in one softmax denominator and make every score interpretable only within its facet.
+    for (const [facet, labels] of Object.entries(FACET_GROUPS)) {
+      const predictions = await model(image, labels);
+      result[facet] = (predictions ?? []).slice(0, 8).map(({ label, score }) => ({
+        label, score: Number(score), score_semantics: 'within_facet_zero_shot_ranking_signal',
+      }));
+    }
+    return result;
+  });
 }
 
 function selectFacet(facets, name, minimum = 0) {
@@ -226,15 +289,17 @@ export function normalizedFashionAttributes(facets, regionAttributes = []) {
 }
 
 async function classifyRegionFacets(image) {
-  const model = await loadSiglip();
-  const result = {};
-  for (const [facet, labels] of Object.entries(REGION_FACETS)) {
-    const predictions = await model(image, labels);
-    result[facet] = (predictions ?? []).slice(0, 5).map(({ label, score }) => ({
-      label, score: Number(score), score_semantics: 'within_facet_zero_shot_ranking_signal',
-    }));
-  }
-  return result;
+  return withAnalysisBackendFallback(async (device) => {
+    const model = await loadSiglip(device);
+    const result = {};
+    for (const [facet, labels] of Object.entries(REGION_FACETS)) {
+      const predictions = await model(image, labels);
+      result[facet] = (predictions ?? []).slice(0, 5).map(({ label, score }) => ({
+        label, score: Number(score), score_semantics: 'within_facet_zero_shot_ranking_signal',
+      }));
+    }
+    return result;
+  });
 }
 
 function normalizeRegionAttributes(facets) {
