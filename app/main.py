@@ -402,7 +402,7 @@ async def security_headers(request: Request, call_next):
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; "
         "connect-src 'self' https://huggingface.co https://*.huggingface.co https://*.hf.co "
         "https://cas-bridge.xethub.hf.co https://cdn-lfs.hf.co "
         "wss://*.web.telegram.org wss://pluto.web.telegram.org; "
