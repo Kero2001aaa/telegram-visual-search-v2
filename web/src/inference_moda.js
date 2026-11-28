@@ -1,4 +1,4 @@
-import * as ort from 'onnxruntime-web';
+import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
 import {
   MODA_DIMENSIONS,
   MODA_IMAGE_SIZE,
@@ -49,47 +49,44 @@ async function readCachedBundle() {
   return { modelBytes, manifest };
 }
 
-function executionProviders() {
-  return globalThis.navigator?.gpu ? ['webgpu', 'wasm'] : ['wasm'];
-}
-
-async function getSession() {
+async function getSession(options = {}) {
   if (!sessionPromise) {
     sessionPromise = (async () => {
       const { modelBytes } = await readCachedBundle();
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.wasmPaths = '/static/ort/';
-      let lastError;
-      for (const provider of executionProviders()) {
-        try {
-          const session = await ort.InferenceSession.create(new Uint8Array(modelBytes), {
-            executionProviders: [provider],
-            graphOptimizationLevel: 'all',
-            enableCpuMemArena: true,
-            enableMemPattern: true,
-          });
-          if (session.inputNames.length !== 1 || session.inputNames[0] !== 'pixel_values') {
-            session.release();
-            throw new Error('Unexpected MODA input names: ' + session.inputNames.join(', '));
-          }
-          if (session.outputNames.length !== 1 || session.outputNames[0] !== 'image_embeds') {
-            session.release();
-            throw new Error('Unexpected MODA output names: ' + session.outputNames.join(', '));
-          }
-          return session;
-        } catch (error) {
-          lastError = error;
-        }
+      const runtime = await createOnnxSession('MODA', new Uint8Array(modelBytes), {
+        requireWebGPU: options.requireWebGPU === true,
+        graphOptimizationLevel: 'all',
+        enableCpuMemArena: true,
+        enableMemPattern: true,
+      });
+      const { session } = runtime;
+      if (session.inputNames.length !== 1 || session.inputNames[0] !== 'pixel_values') {
+        session.release();
+        throw new Error('Unexpected MODA input names: ' + session.inputNames.join(', '));
       }
-      throw new Error('Could not initialize the local MODA ONNX model: ' + (lastError?.message || 'unknown error'));
+      if (session.outputNames.length !== 1 || session.outputNames[0] !== 'image_embeds') {
+        session.release();
+        throw new Error('Unexpected MODA output names: ' + session.outputNames.join(', '));
+      }
+      return runtime;
     })();
   }
   try {
-    return await sessionPromise;
+    let runtime = await sessionPromise;
+    if (options.requireWebGPU && runtime.provider !== 'webgpu') {
+      runtime.session.release();
+      sessionPromise = null;
+      return getSession(options);
+    }
+    return runtime;
   } catch (error) {
     sessionPromise = null;
     throw error;
   }
+}
+
+export function getModaRuntimeStatus() {
+  return getOnnxRuntimeStatus('MODA');
 }
 
 export async function hasModaBundle() {
@@ -164,7 +161,7 @@ export async function importModaBundle(fileList) {
   };
 }
 
-async function imageToTensor(blob) {
+async function imageToTensor(blob, ort) {
   const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
     if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40_000_000) {
@@ -185,9 +182,10 @@ async function imageToTensor(blob) {
   }
 }
 
-export async function embedModaImage(blob) {
-  const session = await getSession();
-  const tensor = await imageToTensor(blob);
+export async function embedModaImage(blob, options = {}) {
+  const runtime = await getSession(options);
+  const { session, ort } = runtime;
+  const tensor = await imageToTensor(blob, ort);
   const outputs = await session.run({ pixel_values: tensor });
   const output = outputs.image_embeds;
   if (!output?.data || output.data.length !== MODA_DIMENSIONS) {
@@ -201,6 +199,7 @@ export async function embedModaImage(blob) {
     crop_index: -1,
     crop_label: null,
     is_l2_normalized: true,
+    execution_provider: runtime.provider,
     vector: normalizeModaVector(output.data),
   };
 }
@@ -216,7 +215,7 @@ export async function checkModaModel() {
 
 export async function releaseModaModel() {
   if (sessionPromise) {
-    try { (await sessionPromise).release(); } catch { /* ignore release failures */ }
+    try { (await sessionPromise).session.release(); } catch { /* ignore release failures */ }
   }
   sessionPromise = null;
 }

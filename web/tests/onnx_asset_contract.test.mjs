@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const runtime = await readFile(new URL('../src/inference_fashionclip.js', import.meta.url), 'utf8');
+const sharedRuntime = await readFile(new URL('../src/webgpu_runtime.mjs', import.meta.url), 'utf8');
+const moda = await readFile(new URL('../src/inference_moda.js', import.meta.url), 'utf8');
+const safety = await readFile(new URL('../src/inference_image_safety.js', import.meta.url), 'utf8');
 const webpack = await readFile(new URL('../webpack.config.js', import.meta.url), 'utf8');
 const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.url), 'utf8');
+const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
 const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
 
 test('FashionCLIP points ONNX Runtime to the deployed local asset directory', () => {
-  assert.match(runtime, /ort\.env\.wasm\.wasmPaths\s*=\s*['"]\/static\/ort\/['"]/);
+  assert.ok(runtime.includes("createOnnxSession('FashionCLIP'"));
+  assert.ok(sharedRuntime.includes("ort.env.wasm.wasmPaths = '/static/ort/'"));
 });
 
 test('Webpack copies matching ONNX Runtime binaries and ESM loaders into the served directory', () => {
@@ -24,7 +29,8 @@ test('Webpack copies matching ONNX Runtime binaries and ESM loaders into the ser
 test('Transformers.js deep analysis uses locally served ONNX Runtime JSEP assets', () => {
   assert.ok(analysis.includes('env.backends.onnx.wasm.wasmPaths = ORT_WASM_ASSET_PATH;'));
   assert.ok(analysis.includes("const ORT_WASM_ASSET_PATH = '/static/ort/'"));
-  assert.ok(analysis.includes('requestAdapter'));
+  assert.ok(analysis.includes('probeWebGPU'));
+  assert.ok(sharedRuntime.includes("requestAdapter({ powerPreference: 'high-performance' })"));
   assert.ok(analysis.includes('withAnalysisBackendFallback'));
   assert.ok(analysis.includes('forceWasmFallback'));
   assert.ok(analysis.includes('loadFlorence(device, onProgress)'));
@@ -58,10 +64,12 @@ test('analysis progress callbacks expose actual Transformer model-file loading p
 test('analysis progress reports each Florence task and each SigLIP facet', () => {
   assert.ok(analysis.includes('stage: \'florence_task_start\''));
   assert.ok(analysis.includes('stage: \'florence_task_done\''));
-  assert.ok(analysis.includes('stage: \'facet_start\''));
+  assert.ok(analysis.includes('stage: \'facet_batch_start\''));
   assert.ok(analysis.includes('stage: \'facet_done\''));
-  assert.ok(analysis.includes('onProgress, index, tasks.length'));
-  assert.ok(analysis.includes('classifyFacets(image, onProgress)'));
+  assert.ok(analysis.includes('taskIndex: index, taskCount: tasks.length'));
+  assert.ok(analysis.includes('classifyFacets(image, onProgress, requireWebGPU)'));
+  assert.ok(app.includes('requireWebGPU: true'));
+  assert.ok(app.includes('getFashionClipRuntimeStatus'));
 });
 
 test('model test UI shows phase progress, individual file progress, activity log and elapsed time', () => {
@@ -82,4 +90,56 @@ test('model test UI shows phase progress, individual file progress, activity log
   assert.ok(app.includes('function updateAnalysisTestProgress'));
   assert.ok(app.includes('formatElapsed(context.startedAt)'));
   assert.ok(app.includes('pushAnalysisTestActivity'));
+});
+
+test('all local ONNX models use the shared explicit WebGPU-first runtime', () => {
+  for (const [name, source] of [['FashionCLIP', runtime], ['MODA', moda], ['Image Safety', safety]]) {
+    assert.ok(source.includes('createOnnxSession'), `${name} does not use the shared runtime`);
+    assert.ok(source.includes('requireWebGPU'), `${name} cannot enforce strict WebGPU inference`);
+    assert.ok(source.includes('getOnnxRuntimeStatus'), `${name} does not expose its execution provider`);
+    assert.ok(!source.includes("from 'onnxruntime-web'"), `${name} still imports the generic ONNX runtime`);
+  }
+  assert.ok(sharedRuntime.includes("import('onnxruntime-web/webgpu')"));
+  assert.ok(sharedRuntime.includes("import('onnxruntime-web/wasm')"));
+  assert.ok(sharedRuntime.includes("executionProviders: [provider]"));
+});
+
+test('Florence uses the documented mixed precision WebGPU profile', () => {
+  assert.ok(analysis.includes("embed_tokens: 'fp16'"));
+  assert.ok(analysis.includes("vision_encoder: 'fp16'"));
+  assert.ok(analysis.includes("encoder_model: 'q4'"));
+  assert.ok(analysis.includes("decoder_model_merged: 'q4'"));
+  assert.ok(analysis.includes("device === 'webgpu' ? 'fp16' : 'q8'"));
+});
+
+test('Florence reuses one processed image tensor set across all requested tasks', () => {
+  assert.ok(analysis.includes('const visionInputs = await processor(image)'));
+  assert.ok(analysis.includes('const outputs = await runFlorenceTasks(image, tasks'));
+  assert.ok(!analysis.includes('async function runFlorenceTask('));
+});
+
+test('SigLIP batches the full facet vocabulary into one image classification pass', () => {
+  assert.ok(analysis.includes('const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))]'));
+  assert.ok(analysis.includes('SiglipModel.from_pretrained(SIGLIP_ID'));
+  assert.ok(analysis.includes('`This is a photo of ${label}`'));
+  assert.ok(analysis.includes("padding: 'max_length'"));
+  assert.ok(analysis.includes('max_length: 64'));
+  assert.ok(analysis.includes('const modelOutput = await model({ ...textInputs, ...imageInputs })'));
+  assert.ok(analysis.includes('const logits = modelOutput.logits_per_image'));
+  assert.ok(analysis.includes('scoresFromSiglipLogits(labels, logits)'));
+  assert.ok(analysis.includes('rankSiglipFacetEntries(entries, scoreByLabel, 8)'));
+  assert.ok(siglipScoring.includes('1 / (1 + Math.exp(-value))'));
+  assert.ok(siglipScoring.includes('independent_sigmoid_similarity_score'));
+  assert.ok(!analysis.includes("pipeline('zero-shot-image-classification'"));
+});
+
+
+test('analysis records per-stage durations and exposes per-reference runtime in the UI', () => {
+  for (const key of ['total_ms', 'image_preparation_ms', 'florence_ms', 'siglip_ms', 'region_analysis_and_crop_embeddings_ms']) {
+    assert.ok(analysis.includes(key), `Missing analysis timing: ${key}`);
+  }
+  assert.ok(app.includes('item.annotation_json?.performance || item.analysis?.performance'));
+  assert.ok(app.includes('زمن معالجة الصورة:'));
+  assert.ok(app.includes('reference_model_pipeline_ms'));
+  assert.ok(app.includes('analysis.performance'));
 });

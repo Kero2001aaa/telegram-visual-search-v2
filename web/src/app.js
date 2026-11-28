@@ -53,6 +53,9 @@ const qrCodeModule = () => loadLazyModule('qr-code', () => import('qrcode'));
 async function embedFashionImage(...args) {
   return (await fashionClipModule()).embedFashionImage(...args);
 }
+async function getFashionClipRuntimeStatus(...args) {
+  return (await fashionClipModule()).getFashionClipRuntimeStatus(...args);
+}
 async function releaseFashionClip(...args) {
   return (await fashionClipModule()).releaseFashionClip(...args);
 }
@@ -61,6 +64,9 @@ async function checkModaModel(...args) {
 }
 async function embedModaImage(...args) {
   return (await modaModule()).embedModaImage(...args);
+}
+async function getModaRuntimeStatus(...args) {
+  return (await modaModule()).getModaRuntimeStatus(...args);
 }
 async function hasModaBundle(...args) {
   return (await modaModule()).hasModaBundle(...args);
@@ -73,6 +79,9 @@ async function releaseModaModel(...args) {
 }
 async function analyzeImageSafety(...args) {
   return (await safetyModule()).analyzeImageSafety(...args);
+}
+async function getImageSafetyRuntimeStatus(...args) {
+  return (await safetyModule()).getImageSafetyRuntimeStatus(...args);
 }
 async function checkImageSafetyModel(...args) {
   return (await safetyModule()).checkImageSafetyModel(...args);
@@ -853,6 +862,11 @@ function renderReferences() {
     if (audience && audience !== 'unknown') metadata.push('فئة الملابس: ' + audience);
     const safety = item.safety_analysis?.classification;
     if (safety) metadata.push('سلامة الصورة: ' + safety);
+    const timing = item.annotation_json?.performance || item.analysis?.performance;
+    const measuredMs = timing?.reference_model_pipeline_ms ?? timing?.total_ms;
+    if (measuredMs !== undefined) {
+      metadata.push('زمن معالجة الصورة: ' + (Number(measuredMs) / 1000).toFixed(1) + ' ثانية');
+    }
     if (metadata.length) {
       const annotation = document.createElement('small');
       annotation.textContent = metadata.join(' · ');
@@ -991,6 +1005,8 @@ async function analyzeReferences() {
   let failed = 0;
   try {
     for (const item of pending) {
+      const referenceStartedAt = window.performance?.now ? window.performance.now() : Date.now();
+      const elapsedReferenceMs = () => Math.round((window.performance?.now ? window.performance.now() : Date.now()) - referenceStartedAt);
       $('reference-progress-label').textContent = `تحليل: ${item.name || item.id}`;
       $('reference-progress-count').textContent = `${done + failed}/${pending.length}`;
       try {
@@ -1006,12 +1022,23 @@ async function analyzeReferences() {
         );
         if (!imageResponse.ok) throw new Error(`تعذر تنزيل الصورة المرجعية: HTTP ${imageResponse.status}`);
         const blob = await imageResponse.blob();
+        const fashionClipStartedAt = window.performance?.now ? window.performance.now() : Date.now();
         const embedding = await embedFashionImage(blob);
-        const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
+        const fashionClipEmbeddingMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - fashionClipStartedAt);
+        let modaEmbedding = null;
+        let modaEmbeddingMs = 0;
+        if (state.modaReady) {
+          const startedAt = window.performance?.now ? window.performance.now() : Date.now();
+          modaEmbedding = await embedModaImage(blob);
+          modaEmbeddingMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt);
+        }
         let safetyAnalysis = null;
+        let safetyAnalysisMs = 0;
         if (state.safetyReady) {
+          const startedAt = window.performance?.now ? window.performance.now() : Date.now();
           try { safetyAnalysis = await analyzeImageSafety(blob); }
           catch (error) { notify('تعذر تحليل سلامة الصورة؛ سيستمر فهرستها: ' + error.message, 'error'); }
+          finally { safetyAnalysisMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt); }
         }
         let analysis;
         try {
@@ -1032,6 +1059,13 @@ async function analyzeReferences() {
           };
           notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
         }
+        analysis.performance = {
+          ...(analysis.performance || {}),
+          global_fashionclip_embedding_ms: fashionClipEmbeddingMs,
+          moda_embedding_ms: modaEmbeddingMs,
+          image_safety_ms: safetyAnalysisMs,
+          reference_model_pipeline_ms: elapsedReferenceMs(),
+        };
         if (safetyAnalysis) {
           analysis.safety_analysis = safetyAnalysis;
           item.safety_analysis = safetyAnalysis;
@@ -1039,6 +1073,7 @@ async function analyzeReferences() {
         item.embedding = embedding;
         item.modaEmbedding = modaEmbedding;
         item.analysis = analysis;
+        item.annotation_json = analysis;
         const dims = analysis.dimensions || await createImageBitmap(blob).then((img) => {
           const value = { width: img.width, height: img.height };
           img.close?.();
@@ -1236,6 +1271,12 @@ function updateAnalysisTestProgress(update, context) {
       detail.textContent = 'الانتقال إلى المرحلة التالية';
       break;
     }
+    case 'facet_batch_start':
+      stageLabel = 'SigLIP · تصنيف موحّد لكل الخصائص';
+      targetPercent = 82;
+      activityMessage = update.message || 'بدء تمريرة SigLIP واحدة على جميع أوصاف الملابس';
+      detail.textContent = `تم تجميع ${update.facetCount || 0} مجموعات و${update.labelCount || 0} وصفًا في استدلال واحد؛ يُحسب تمثيل الصورة مرة واحدة.`;
+      break;
     case 'facet_start': {
       const facetLabel = ANALYSIS_FACET_LABELS[update.facet] || update.facet;
       stageLabel = `SigLIP · ${facetLabel}`;
@@ -1314,13 +1355,53 @@ async function testAnalysisModels() {
       stage: 'image_ready',
       message: `تم تحميل الصورة: ${reference.name || reference.id} · ${formatProgressBytes(blob.size)}`,
     }, context);
+
+    $('analysis-test-stage').textContent = 'FashionCLIP · WebGPU';
+    $('analysis-test-detail').textContent = 'اختبار فعلي للـGlobal Embedding باستخدام WebGPU دون السماح بالتحويل إلى CPU';
+    pushAnalysisTestActivity(activity, 'بدء اختبار FashionCLIP على WebGPU');
+    await embedFashionImage(blob, { requireWebGPU: true });
+    const fashionClipRuntime = await getFashionClipRuntimeStatus();
+    if (fashionClipRuntime.provider !== 'webgpu') {
+      throw new Error('FashionCLIP لم يعمل على WebGPU. المحرك الفعلي: ' + fashionClipRuntime.provider);
+    }
+
+    let modaRuntime = null;
+    if (state.modaAvailable) {
+      $('analysis-test-stage').textContent = 'MODA · WebGPU';
+      $('analysis-test-detail').textContent = 'اختبار MODA المحلي على WebGPU';
+      pushAnalysisTestActivity(activity, 'بدء اختبار MODA على WebGPU');
+      await embedModaImage(blob, { requireWebGPU: true });
+      modaRuntime = await getModaRuntimeStatus();
+      if (modaRuntime.provider !== 'webgpu') {
+        throw new Error('MODA لم يعمل على WebGPU. المحرك الفعلي: ' + modaRuntime.provider);
+      }
+    }
+
+    let safetyRuntime = null;
+    if (state.safetyAvailable) {
+      $('analysis-test-stage').textContent = 'Image Safety · WebGPU';
+      $('analysis-test-detail').textContent = 'اختبار نموذج سلامة الصور المحلي على WebGPU';
+      pushAnalysisTestActivity(activity, 'بدء اختبار Image Safety على WebGPU');
+      await analyzeImageSafety(blob, { requireWebGPU: true });
+      safetyRuntime = await getImageSafetyRuntimeStatus();
+      if (safetyRuntime.provider !== 'webgpu') {
+        throw new Error('Image Safety لم يعمل على WebGPU. المحرك الفعلي: ' + safetyRuntime.provider);
+      }
+    }
+
+    $('analysis-test-stage').textContent = 'Florence-2 وSigLIP · WebGPU';
+    $('analysis-test-detail').textContent = 'تشغيل التحليل الكامل مع منع التحويل إلى WASM CPU';
+    pushAnalysisTestActivity(activity, 'بدء Florence-2 وSigLIP على WebGPU');
     const analysis = await analyzeFashionImage(blob, {
       deep: true,
       facets: true,
       makeCropEmbeddings: false,
       regionFacets: false,
+      requireWebGPU: true,
       onProgress: (event) => updateAnalysisTestProgress(event, context),
     });
+    const timing = analysis.performance || {};
+    $('analysis-test-detail').textContent = `زمن الاستدلال بعد تحميل النماذج: Florence ${(Number(timing.florence_ms || 0) / 1000).toFixed(1)} ث · SigLIP ${(Number(timing.siglip_ms || 0) / 1000).toFixed(1)} ث · تجهيز الصورة ${(Number(timing.image_preparation_ms || 0) / 1000).toFixed(1)} ث`;
     const florenceReady = Object.keys(analysis.florence || {}).length > 0;
     const siglipReady = Object.values(analysis.facets || {}).some(
       (values) => Array.isArray(values) && values.length > 0,
@@ -1329,9 +1410,24 @@ async function testAnalysisModels() {
       throw new Error('لم يُرجع أحد النموذجين نتائج استدلال صالحة.');
     }
     const runtime = await getAnalysisRuntimeStatus();
-    const deviceLabel = runtime.device === 'webgpu' ? 'WebGPU' : 'WASM CPU';
-    status.textContent = `نجح الاختبار الفعلي · Florence-2 + SigLIP · ${deviceLabel}${runtime.webgpu_fallback_used ? ' · تم التحويل التلقائي إلى WASM' : ''} · ملفات Runtime محلية`;
-    notify('نجح اختبار التحميل والاستدلال الفعلي لـFlorence-2 وSigLIP.', 'success');
+    const florenceProvider = runtime.model_providers?.florence?.provider;
+    const siglipProvider = runtime.model_providers?.siglip?.provider;
+    if (runtime.device !== 'webgpu' || florenceProvider !== 'webgpu' || siglipProvider !== 'webgpu') {
+      throw new Error('اختبار WebGPU غير مكتمل: Florence-2=' + (florenceProvider || 'not initialized')
+        + '، SigLIP=' + (siglipProvider || 'not initialized'));
+    }
+    const testedModels = [
+      'FashionCLIP: WebGPU',
+      'Florence-2: WebGPU',
+      'SigLIP: WebGPU',
+      ...(modaRuntime ? ['MODA: WebGPU'] : []),
+      ...(safetyRuntime ? ['Image Safety: WebGPU'] : []),
+    ];
+    const adapter = runtime.webgpu_adapter_info;
+    const adapterLabel = adapter?.description || adapter?.device || adapter?.architecture || 'High-performance adapter';
+    status.textContent = 'نجح اختبار WebGPU الفعلي · ' + testedModels.join(' · ') + ' · ' + adapterLabel;
+    pushAnalysisTestActivity(activity, 'نجحت جميع اختبارات WebGPU المطلوبة دون تحويل إلى CPU');
+    notify('نجح اختبار الاستدلال الفعلي على WebGPU لكل النماذج المفعّلة.', 'success');
   } catch (error) {
     status.textContent = 'فشل الاختبار الفعلي: ' + (error.message || 'خطأ غير معروف');
     $('analysis-test-stage').textContent = 'فشل الاختبار';
