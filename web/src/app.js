@@ -862,6 +862,10 @@ function renderReferences() {
     if (audience && audience !== 'unknown') metadata.push('فئة الملابس: ' + audience);
     const safety = item.safety_analysis?.classification;
     if (safety) metadata.push('سلامة الصورة: ' + safety);
+    const timing = item.annotation_json?.performance || item.analysis?.performance;
+    if (timing?.total_ms !== undefined) {
+      metadata.push('زمن التحليل: ' + (Number(timing.total_ms) / 1000).toFixed(1) + ' ثانية');
+    }
     if (metadata.length) {
       const annotation = document.createElement('small');
       annotation.textContent = metadata.join(' · ');
@@ -1048,6 +1052,7 @@ async function analyzeReferences() {
         item.embedding = embedding;
         item.modaEmbedding = modaEmbedding;
         item.analysis = analysis;
+        item.annotation_json = analysis;
         const dims = analysis.dimensions || await createImageBitmap(blob).then((img) => {
           const value = { width: img.width, height: img.height };
           img.close?.();
@@ -1374,6 +1379,8 @@ async function testAnalysisModels() {
       requireWebGPU: true,
       onProgress: (event) => updateAnalysisTestProgress(event, context),
     });
+    const timing = analysis.performance || {};
+    $('analysis-test-detail').textContent = `زمن التنفيذ بعد تحميل النماذج: إجمالي ${(Number(timing.total_ms || 0) / 1000).toFixed(1)} ث · Florence ${(Number(timing.florence_ms || 0) / 1000).toFixed(1)} ث · SigLIP ${(Number(timing.siglip_ms || 0) / 1000).toFixed(1)} ث`;
     const florenceReady = Object.keys(analysis.florence || {}).length > 0;
     const siglipReady = Object.values(analysis.facets || {}).some(
       (values) => Array.isArray(values) && values.length > 0,
