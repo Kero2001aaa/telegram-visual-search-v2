@@ -61,3 +61,10 @@ def test_moda_export_dependencies_are_not_added_to_render_runtime():
     assert "open_clip_torch" in model_requirements
     assert "torch" not in runtime_requirements
     assert "onnxruntime" not in runtime_requirements
+
+def test_moda_verifier_uses_exported_backbone_preprocessing_profile():
+    source = (ROOT / "models" / "verify_moda_onnx.py").read_text()
+    assert "open_clip.get_model_preprocess_cfg(model.backbone)" in source
+    assert "image_transform_v2(preprocess_cfg, is_train=False)" in source
+    assert "ViT-B-16-SigLIP" not in source
+    assert "load_test_batch(args.images, preprocess)" in source

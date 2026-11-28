@@ -12,7 +12,7 @@
 
 ## Export and verify on the laptop
 
-Install the isolated model-tool dependencies:
+Use Python 3.12 and install the isolated, version-pinned model-tool dependencies (OpenCLIP 4.2.2 requires PyTorch 2.6 or newer):
 
 \`\`\`bash
 python -m pip install -r requirements-models.txt
