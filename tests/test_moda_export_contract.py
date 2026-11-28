@@ -12,11 +12,11 @@ def test_moda_export_is_laptop_only_and_has_pinned_512d_contract():
     assert "HopitAI/moda-fashion-distilled-512d" in source
     assert "5db870476a54eb48b5c24b4e17243c953fd03056" in source
     assert "8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7" in source
-    assert '"vit_base_patch16_siglip_224"' in source
-    assert "local-dir:" in source
-    assert 'load_weights=False' in source
-    assert 'pretrained_image=False' in source
-    assert 'pretrained_text=False' in source
+    assert 'open_clip.create_model_and_transforms(' in source
+    assert '"ViT-B-16-SigLIP"' in source
+    assert 'pretrained=None' in source
+    assert "local-dir:" not in source
+    assert "tempfile" not in source
     assert "(512, 768)" in source
     assert '"pixel_values"' in source
     assert '"image_embeds"' in source
@@ -64,10 +64,9 @@ def test_moda_export_dependencies_are_not_added_to_render_runtime():
 
 def test_moda_verifier_uses_exported_backbone_preprocessing_profile():
     source = (ROOT / "models" / "verify_moda_onnx.py").read_text()
-    assert "open_clip.get_model_preprocess_cfg(model.backbone)" in source
-    assert "image_transform_v2(preprocess_cfg, is_train=False)" in source
-    assert "ViT-B-16-SigLIP" not in source
+    assert "model, preprocess = load_moda(args.weights)" in source
     assert "load_test_batch(args.images, preprocess)" in source
+    assert "image_transform_v2" not in source
 
 def test_moda_and_safety_models_are_not_runtime_dependencies():
     runtime = (ROOT / "requirements.txt").read_text()
@@ -78,3 +77,14 @@ def test_moda_and_safety_models_are_not_runtime_dependencies():
     assert "onnxruntime" not in runtime
 
 
+
+
+def test_windows_moda_runner_uses_isolated_python_and_pinned_checkpoint():
+    script = (ROOT / "models" / "prepare_moda_windows.ps1").read_text(encoding="utf-8")
+    assert "py -3.12 -m venv" in script
+    assert ".venv-moda" in script
+    assert "ComfyUI Python environment" in script
+    assert "5db870476a54eb48b5c24b4e17243c953fd03056" in script
+    assert "models\\export_moda_onnx.py" in script
+    assert "models\\verify_moda_onnx.py" in script
+    assert "if ($LASTEXITCODE -ne 0)" in script

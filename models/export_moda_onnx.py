@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import tempfile
 from pathlib import Path
 
 import onnx
@@ -48,66 +47,16 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_backbone_without_download() -> nn.Module:
-    """Build the exact upstream Marqo FashionSigLIP architecture from its small config."""
-    config = {
-        "model_cfg": {
-            "embed_dim": 768,
-            "init_logit_bias": -10,
-            "custom_text": True,
-            "vision_cfg": {
-                "image_size": 224,
-                "timm_model_name": "vit_base_patch16_siglip_224",
-                "timm_model_pretrained": False,
-                "timm_pool": "map",
-                "timm_proj": "none",
-            },
-            "text_cfg": {
-                "context_length": 64,
-                "vocab_size": 32000,
-                "hf_tokenizer_name": "timm/ViT-B-16-SigLIP",
-                "tokenizer_kwargs": {"clean": "canonicalize"},
-                "width": 768,
-                "heads": 12,
-                "layers": 12,
-                "no_causal_mask": True,
-                "proj_bias": True,
-                "pool_type": "last",
-                "norm_kwargs": {"eps": 1e-6},
-            },
-        },
-        "preprocess_cfg": {
-            "mean": [0.5, 0.5, 0.5],
-            "std": [0.5, 0.5, 0.5],
-            "interpolation": "bicubic",
-            "resize_mode": "squash",
-        },
-    }
-    # OpenCLIP local-dir loads the same config as hf-hub:Marqo/marqo-fashionSigLIP
-    # but avoids downloading the second, ~800 MB base checkpoint. MODA already
-    # contains the full visual tower weights.
-    with tempfile.TemporaryDirectory(prefix="moda-openclip-config-") as temporary:
-        config_path = Path(temporary) / "open_clip_config.json"
-        config_path.write_text(
-            json.dumps(config, ensure_ascii=False), encoding="utf-8"
-        )
-        try:
-            backbone = open_clip.create_model(
-                f"local-dir:{temporary}",
-                load_weights=False,
-                pretrained_image=False,
-                pretrained_text=False,
-                device="cpu",
-            )
-        except TypeError as error:
-            raise RuntimeError(
-                "The MODA exporter requires an OpenCLIP release that supports "
-                "create_model(load_weights=False); update open_clip_torch."
-            ) from error
-    return backbone
+def build_backbone_without_download() -> tuple[nn.Module, object]:
+    """Use the exact official MODA/OpenCLIP architecture without pretrained weights."""
+    backbone, _, preprocess = open_clip.create_model_and_transforms(
+        "ViT-B-16-SigLIP",
+        pretrained=None,
+    )
+    return backbone, preprocess
 
 
-def load_moda(weights_path: Path) -> ModaEncoder:
+def load_moda(weights_path: Path) -> tuple[ModaEncoder, object]:
     """Load the exact 512D checkpoint without downloading a second backbone."""
     if not weights_path.is_file():
         raise FileNotFoundError(f"MODA weights not found: {weights_path}")
@@ -118,7 +67,7 @@ def load_moda(weights_path: Path) -> ModaEncoder:
             f"MODA revision {MODEL_REVISION}; received {actual_sha}."
         )
 
-    backbone = build_backbone_without_download()
+    backbone, preprocess = build_backbone_without_download()
     state = load_file(str(weights_path), device="cpu")
 
     # The official checkpoint stores one-element scalar tensors as metadata.
@@ -167,7 +116,7 @@ def load_moda(weights_path: Path) -> ModaEncoder:
         projection.weight.copy_(projection_weight)
     backbone.eval().requires_grad_(False)
     projection.eval().requires_grad_(False)
-    return ModaEncoder(backbone, projection).eval()
+    return ModaEncoder(backbone, projection).eval(), preprocess
 
 
 def add_onnx_metadata(onnx_path: Path, weights_sha256: str) -> None:
@@ -217,7 +166,8 @@ def main() -> None:
             f"{MODEL_REVISION}; received {weights_sha256}."
         )
 
-    model = load_moda(args.weights).cpu().eval()
+    model, _ = load_moda(args.weights)
+    model = model.cpu().eval()
     dummy = torch.zeros(2, 3, IMAGE_SIZE, IMAGE_SIZE, dtype=torch.float32)
     args.output.parent.mkdir(parents=True, exist_ok=True)
 

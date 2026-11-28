@@ -18,8 +18,6 @@ from export_moda_onnx import (
     SOURCE_WEIGHTS_SHA256,
     load_moda,
 )
-from open_clip.transform import image_transform_v2
-import open_clip
 
 
 def load_test_batch(image_paths: list[Path], preprocess) -> torch.Tensor:
@@ -48,11 +46,8 @@ def main() -> None:
     if not args.weights.is_file() or not args.onnx.is_file():
         raise SystemExit("Both MODA safetensors and ONNX files must exist.")
 
-    model = load_moda(args.weights).cpu().eval()
-    # Use the exact pinned Marqo FashionSigLIP preprocessing stored in the model
-    # config. The generic built-in SigLIP profile may use a different resize mode.
-    preprocess_cfg = open_clip.get_model_preprocess_cfg(model.backbone)
-    preprocess = image_transform_v2(preprocess_cfg, is_train=False)
+    model, preprocess = load_moda(args.weights)
+    model = model.cpu().eval()
     sample = load_test_batch(args.images, preprocess)
     if sample.ndim != 4 or tuple(sample.shape[1:]) != (3, 224, 224):
         raise SystemExit(f"Invalid preprocessed image batch: {tuple(sample.shape)}")

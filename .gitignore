@@ -11,3 +11,6 @@ models/custom_checkpoints/
 *.session-journal
 *.sqlite3
 .DS_Store
+
+weights/
+/.venv-moda/
