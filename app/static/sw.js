@@ -1,9 +1,16 @@
-const CACHE = 'tvs-shell-v2.1.6';
+const CACHE = 'tvs-shell-v2.1.7';
 const MODEL_CACHE = 'tvs-models-v2.0.1';
 const MODEL_PATH = '/static/models/fashionclip/vision_model.onnx';
 const CORE = ['/', '/static/style.css', '/static/icon.svg', '/static/manifest.webmanifest', '/static/app.bundle.js'];
 self.addEventListener('install', (event) => { self.skipWaiting(); event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE))); });
-self.addEventListener('activate', (event) => event.waitUntil((async () => { const keys = await caches.keys(); await Promise.all(keys.filter((key) => ![CACHE, MODEL_CACHE].includes(key)).map((key) => caches.delete(key))); await self.clients.claim(); })()));
+self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  const keys = await caches.keys();
+  // CacheStorage is shared with Transformers.js. Only rotate the PWA shell;
+  // never delete model caches when an app shell version changes.
+  const oldShellCaches = keys.filter((key) => key.startsWith('tvs-shell-') && key !== CACHE);
+  await Promise.all(oldShellCaches.map((key) => caches.delete(key)));
+  await self.clients.claim();
+})()));
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.pathname.includes('/api/')) return;
