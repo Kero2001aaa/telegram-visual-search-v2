@@ -555,6 +555,7 @@ function renderReferences() {
   const hasPendingReferenceAnalysis = state.references.some((item) => (
     !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
+    || !item.target_audience_analysis
     || (state.safetyAvailable && !item.safety_analysis)
   ));
   $('analyze-references').disabled = isMobileAnalysisDevice()
@@ -617,6 +618,7 @@ async function analyzeReferences() {
   const pending = state.references.filter((item) => (
     !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
+    || !item.target_audience_analysis
     || (state.safetyReady && !item.safety_analysis)
   ));
   if (!pending.length) return;
