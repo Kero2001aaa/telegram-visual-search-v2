@@ -294,6 +294,10 @@ async function monitorQueuedJob(jobId) {
         notify(`اكتمل الفحص على اللابتوب. تمت فهرسة ${counts.indexed} صورة.`, 'success');
       } else if (job.status === 'paused') {
         $('resume-scan').classList.remove('hidden');
+      } else {
+        await localStore.deleteState('active-job');
+        state.activeJobId = null;
+        notify(job.status === 'failed' ? 'فشلت المهمة على اللابتوب. راجع سجل التنفيذ ثم أنشئ مهمة جديدة.' : 'تم إلغاء المهمة.', 'error');
       }
       return;
     }
@@ -1349,11 +1353,28 @@ async function resumeSavedJob() {
   state.activeJobId = jobId;
   state.selectedChats = new Set(data.job.selected_chat_ids.map(String));
   renderChats();
+  if (data.job.status === 'completed') {
+    await localStore.deleteState('active-job');
+    state.activeJobId = null;
+    return notify('المهمة محفوظة بالفعل بحالة مكتملة.', 'success');
+  }
   if (isMobileAnalysisDevice()) {
-    await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
-    $('scan-label').textContent = 'تمت إعادة المهمة إلى قائمة انتظار اللابتوب';
+    if (data.job.status === 'paused') {
+      await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
+      $('scan-label').textContent = 'تمت إعادة المهمة إلى قائمة انتظار اللابتوب';
+      notify('تم إرسال طلب الاستئناف إلى اللابتوب.', 'success');
+    } else if (data.job.status === 'running') {
+      $('scan-label').textContent = data.job.pause_requested
+        ? 'الإيقاف قيد التنفيذ على اللابتوب'
+        : 'المهمة تعمل بالفعل على اللابتوب';
+    } else if (data.job.status !== 'queued') {
+      return notify('هذه المهمة لا يمكن استئنافها. أنشئ مهمة جديدة.', 'error');
+    }
     monitorQueuedJob(jobId).catch((error) => console.warn('Job monitor stopped', error));
-    return notify('تم إرسال طلب الاستئناف إلى اللابتوب.', 'success');
+    return;
+  }
+  if (data.job.status === 'paused') {
+    await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
   }
   state.modaReady = state.modaAvailable ? await checkModaModel() : false;
   state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
@@ -1669,6 +1690,10 @@ async function restoreWorkspace(legacyPassphrase = '') {
   if (isMobileAnalysisDevice()) {
     await refreshHostStatus();
     if (!state.hostStatusTimer) state.hostStatusTimer = window.setInterval(refreshHostStatus, 10000);
+    if (activeJob) {
+      state.activeJobId = activeJob;
+      monitorQueuedJob(activeJob).catch((error) => console.warn('Restored job monitor stopped', error));
+    }
   } else {
     await startLaptopHost();
   }
