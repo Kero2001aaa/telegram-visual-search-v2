@@ -1,3 +1,4 @@
+# Proposed target configuration. Existing SigLIP + Florence-2 remain active fallbacks.
 embedding:
   active_model_key: fashionclip2_vision_512_v1
   available_models:
@@ -11,14 +12,46 @@ embedding:
       output: L2-normalized float32
       license: MIT
       activation: blocked_until_onnx_parity_and_in_domain_evaluation
-  normalization: l2
+  hf_model_id: patrickjohncyh/fashion-clip
+  onnx_model_id: Frapic/fashion-clip-onnx
+  onnx_file: weights/fashionclip/vision_model.onnx
+  output_name: image_embeds
+  output_dimensions: 512
+  input_name: pixel_values
+  image_size: 224
+  preprocessing_key: fashionclip224_center_v1
+  normalize: l2
   distance: cosine
 vector_store:
   provider: pgvector
+  extension: vector
   table_assets: visual_assets
   table_embeddings: visual_asset_embeddings
   column_type: vector(512)
+  index: hnsw
+  operator_class: vector_cosine_ops
+  hnsw_m: 16
+  hnsw_ef_construction: 64
+  default_ef_search: 150
 search:
   default_top_k: 60
   hard_max_top_k: 500
-  compare_only_matching_model_identity: true
+  candidate_images_stay_in_browser: true
+  upload_candidate_image_bytes_to_api: false
+  include_reference_assets_in_results: false
+  query_modes:
+    - exact_visual_match
+    - same_outfit
+    - similar_style
+    - same_color_palette
+    - same_cut_different_color
+    - garment_specific
+    - headwear_optional_filter
+training:
+  base_model: patrickjohncyh/fashion-clip
+  method: triplet_margin_cosine
+  margin: 0.15
+  synthetic_examples_allowed_for_training: false
+  synthetic_examples_allowed_for_test: false
+  required_human_label_source: human
+  custom_checkpoint_key_template: custom_fashionclip_512_<dataset_version>
