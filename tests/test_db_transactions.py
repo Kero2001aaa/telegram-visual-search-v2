@@ -39,12 +39,18 @@ class _Connection:
         self.fetch_rows = []
         self.execute_calls = []
         self.reference_storage_key = None
+        self.preview_asset_exists = True
+        self.preview_storage_key = None
 
     def transaction(self):
         return _Transaction(self)
 
     async def fetchrow(self, query, *args):
         self.fetchrow_calls.append((query, args))
+        if "preview_storage_key" in query:
+            if not self.preview_asset_exists:
+                return None
+            return {"preview_storage_key": self.preview_storage_key}
         return {"id": 42}
 
     async def fetchval(self, query, *args):
@@ -204,3 +210,29 @@ def test_empty_chat_filter_searches_all_indexed_telegram_assets():
     assert "cardinality($5::bigint[]) = 0" in query
     assert args[4] == []
     assert pool.acquisitions == 1
+
+
+def test_replace_telegram_preview_key_locks_asset_and_returns_old_key():
+    connection = _Connection()
+    connection.preview_storage_key = "telegram-previews/42/old.jpg"
+    pool = _Pool(connection)
+    result = asyncio.run(db.replace_telegram_asset_preview_key(pool, 42, "telegram-previews/42/new.jpg"))
+    assert result == (True, "telegram-previews/42/old.jpg")
+    select_sql, select_args = connection.fetchrow_calls[0]
+    assert "source_type='telegram_message'" in select_sql
+    assert "FOR UPDATE" in select_sql
+    assert select_args == (42,)
+    update_sql, update_args = connection.execute_calls[0]
+    assert "SET preview_storage_key=$2" in update_sql
+    assert update_args == (42, "telegram-previews/42/new.jpg")
+    assert connection.transactions_entered == 1
+    assert connection.transactions_exited == 1
+
+
+def test_replace_telegram_preview_key_rejects_missing_asset():
+    connection = _Connection()
+    connection.preview_asset_exists = False
+    pool = _Pool(connection)
+    result = asyncio.run(db.replace_telegram_asset_preview_key(pool, 999, "telegram-previews/999/new.jpg"))
+    assert result == (False, None)
+    assert connection.execute_calls == []

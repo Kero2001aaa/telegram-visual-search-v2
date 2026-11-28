@@ -123,3 +123,8 @@ Render filesystem or browser IndexedDB after migration.
 
 See docs/IMPLEMENTATION_PLAN.md for the staged MODA, department classification,
 NSFW analysis, mobile search and validation plan.
+
+
+## Cross-device Telegram result previews
+
+For indexed Telegram candidates, the laptop uploads only a recompressed JPEG preview (maximum 320×420 pixels and 256 KiB) to the existing private Neon Object Storage bucket. The original candidate media remains in Telegram. Preview object keys are stored on the canonical visual_assets row and served through authenticated same-origin routes with private no-store response headers. No original Telegram candidate media is copied to the backend.

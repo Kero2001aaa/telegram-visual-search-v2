@@ -573,3 +573,37 @@ async def update_reference_analysis_status(
             reference_key, status, error[:1000] if error else None,
         )
     return result.endswith("1")
+
+
+
+async def replace_telegram_asset_preview_key(
+    pool: asyncpg.Pool, asset_id: int, storage_key: str
+) -> tuple[bool, str | None]:
+    """Atomically replace a Telegram asset preview key and return its previous key."""
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            row = await connection.fetchrow(
+                """SELECT preview_storage_key FROM visual_assets
+                   WHERE id=$1 AND source_type='telegram_message'
+                   FOR UPDATE""",
+                asset_id,
+            )
+            if row is None:
+                return False, None
+            previous_key = row["preview_storage_key"]
+            await connection.execute(
+                """UPDATE visual_assets
+                   SET preview_storage_key=$2, updated_at=NOW()
+                   WHERE id=$1 AND source_type='telegram_message'""",
+                asset_id, storage_key,
+            )
+    return True, previous_key
+
+
+async def get_telegram_asset_preview_key(pool: asyncpg.Pool, asset_id: int) -> str | None:
+    async with pool.acquire() as connection:
+        return await connection.fetchval(
+            """SELECT preview_storage_key FROM visual_assets
+               WHERE id=$1 AND source_type='telegram_message'""",
+            asset_id,
+        )
