@@ -1208,6 +1208,7 @@ function updateAnalysisTestProgress(update, context) {
       const fileLabel = $('analysis-test-file-label');
       const fileBar = $('analysis-test-file-bar');
       fileLabel.textContent = `${update.model}${file}${progressText}${byteText}`;
+      if (update.status === 'initiate' || update.status === 'download') fileBar.style.width = '0%';
       if (update.progress !== null) fileBar.style.width = `${Math.max(0, Math.min(100, update.progress))}%`;
       if (update.status === 'done') fileBar.style.width = '100%';
       detail.textContent = `${update.model}: ${statusText}${file}${progressText}${byteText}`;
