@@ -136,7 +136,7 @@ The Windows laptop is the sole Telegram and inference host. Mobile browsers are 
 
 ### Windows host setup
 
-1. Download [Install-VisualSearchHost.cmd](https://raw.githubusercontent.com/Kero2001aaa/telegram-visual-search-v2/feature/moda-onnx-encoder/windows/Install-VisualSearchHost.cmd) and save it to `G:\Visual Search`.
+1. Download [Install-VisualSearchHost.cmd](https://raw.githubusercontent.com/Kero2001aaa/telegram-visual-search-v2/main/windows/Install-VisualSearchHost.cmd) and save it to `G:\Visual Search`.
 2. Double-click `Install-VisualSearchHost.cmd`. It downloads `Start-VisualSearchHost.ps1` into the same folder and opens the app in an isolated Chrome or Edge profile.
 3. Sign in to the app on this laptop and connect Telegram once. The dedicated browser profile, encrypted Telegram vault, IndexedDB, Service Worker Cache Storage and model caches are held under `G:\Visual Search\BrowserProfile`; the Chromium disk cache is under `G:\Visual Search\BrowserCache`.
 4. Keep this host window open and the laptop awake while jobs are running. If Windows sleeps or the browser closes, work pauses; the server queue lease expires and the saved Telegram checkpoints let the host resume.

@@ -3,7 +3,7 @@ setlocal EnableExtensions
 
 set "ROOT=G:\Visual Search"
 set "SCRIPT=%ROOT%\Start-VisualSearchHost.ps1"
-set "SCRIPT_URL=https://raw.githubusercontent.com/Kero2001aaa/telegram-visual-search-v2/feature/moda-onnx-encoder/windows/Start-VisualSearchHost.ps1"
+set "SCRIPT_URL=https://raw.githubusercontent.com/Kero2001aaa/telegram-visual-search-v2/main/windows/Start-VisualSearchHost.ps1"
 
 if not exist "G:\" (
     echo ERROR: Drive G: is not available.
