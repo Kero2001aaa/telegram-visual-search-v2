@@ -8,3 +8,5 @@
 
 .analysis-test-progress{display:grid;gap:8px;margin-top:14px;padding:13px;background:#0c1425;border:1px solid var(--line);border-radius:12px}.analysis-progress-caption{display:block;color:var(--muted);font-size:10px}.analysis-progress-meta{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.analysis-progress-meta small{font-size:10px;color:var(--muted);line-height:1.6}.analysis-progress-meta small:first-child{overflow-wrap:anywhere;flex:1}.analysis-progress-activity{display:grid;gap:5px;margin:3px 0 0;padding:9px 24px 0 0;border-top:1px solid var(--line);color:var(--muted);font-size:10px;line-height:1.6}.analysis-progress-activity li::marker{color:var(--good)}.file-progress{height:5px}.file-progress span{background:var(--warn)}
 @media(max-width:620px){.analysis-progress-meta{flex-direction:column;gap:3px}}
+
+.analysis-model-card{flex-wrap:wrap}.analysis-model-card>.analysis-test-progress{flex:1 0 100%;width:100%;min-width:0}.analysis-model-card>.actions{margin-top:0}
