@@ -4,6 +4,13 @@ import QRCode from 'qrcode';
 import { embedFashionImage, releaseFashionClip } from './inference_fashionclip.js';
 import { checkModaModel, embedModaImage, hasModaBundle, importModaBundle, releaseModaModel } from './inference_moda.js';
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
+import {
+  analyzeImageSafety,
+  checkImageSafetyModel,
+  hasImageSafetyBundle,
+  loadImageSafetyModel,
+  releaseImageSafetyModel,
+} from './inference_image_safety.js';
 import { analyzeFashionImage, releaseAnalysisModels } from './image_analysis.js';
 import { decryptVault, encryptVault, localStore } from './local_store.js';
 import { DiagnosticWebSocketTransport } from './telegram_transport.js';
@@ -27,6 +34,8 @@ const state = {
   currentMode: 'same_outfit',
   modaAvailable: false,
   modaReady: false,
+  safetyAvailable: false,
+  safetyReady: false,
 };
 
 function notify(message, type = '') {
@@ -500,6 +509,16 @@ function renderReferences() {
     else if (item.analysis_status === 'processing') detail.textContent = 'بدأ التحليل سابقًا؛ يمكن استئنافه على اللابتوب';
     else if (item.analysis_status === 'failed') detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
     else detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
+    const metadata = [];
+    const audience = item.target_audience_analysis?.category;
+    if (audience && audience !== 'unknown') metadata.push('فئة الملابس: ' + audience);
+    const safety = item.safety_analysis?.classification;
+    if (safety) metadata.push('سلامة الصورة: ' + safety);
+    if (metadata.length) {
+      const annotation = document.createElement('small');
+      annotation.textContent = metadata.join(' · ');
+      copy.append(annotation);
+    }
     copy.append(name, detail);
     const actions = document.createElement('div');
     actions.className = 'actions';
@@ -535,6 +554,7 @@ function renderReferences() {
   const hasPendingReferenceAnalysis = state.references.some((item) => (
     !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
+    || (state.safetyAvailable && !item.safety_analysis)
   ));
   $('analyze-references').disabled = isMobileAnalysisDevice()
     || state.referenceAnalysisRunning
@@ -592,9 +612,11 @@ async function analyzeReferences() {
   }
   const button = $('analyze-references');
   state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   const pending = state.references.filter((item) => (
     !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
+    || (state.safetyReady && !item.safety_analysis)
   ));
   if (!pending.length) return;
   state.referenceAnalysisRunning = true;
@@ -621,6 +643,11 @@ async function analyzeReferences() {
         const blob = await imageResponse.blob();
         const embedding = await embedFashionImage(blob);
         const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
+        let safetyAnalysis = null;
+        if (state.safetyReady) {
+          try { safetyAnalysis = await analyzeImageSafety(blob); }
+          catch (error) { notify('تعذر تحليل سلامة الصورة؛ سيستمر فهرستها: ' + error.message, 'error'); }
+        }
         let analysis;
         try {
           analysis = await analyzeFashionImage(blob, {
@@ -639,6 +666,10 @@ async function analyzeReferences() {
             provenance: { annotator_type: 'partial_model', human_approved: false },
           };
           notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
+        }
+        if (safetyAnalysis) {
+          analysis.safety_analysis = safetyAnalysis;
+          item.safety_analysis = safetyAnalysis;
         }
         item.embedding = embedding;
         item.modaEmbedding = modaEmbedding;
@@ -661,7 +692,10 @@ async function analyzeReferences() {
             byte_size: blob.size,
             sha256: digest,
             annotation: analysis,
-            attributes: analysis.attributes || {},
+            attributes: {
+              ...(analysis.attributes || {}),
+              ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+            },
             embeddings: createModelEmbeddings(item),
           },
         });
@@ -771,6 +805,11 @@ async function processTelegramImage(message, chat) {
   // Telegram media is decoded and embedded locally; raw image bytes never leave this page.
   const embedding = await embedFashionImage(blob);
   const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
+  let safetyAnalysis = null;
+  if (state.safetyReady) {
+    try { safetyAnalysis = await analyzeImageSafety(blob); }
+    catch (error) { console.warn('Image-safety analysis failed; retaining the indexed image', error); }
+  }
   let analysis = null;
   if ($('scan-analysis-depth').value === 'deep') {
     try {
@@ -802,8 +841,14 @@ async function processTelegramImage(message, chat) {
       chat_title: chat.title, message_date: messageDate, message_url: messageUrl,
       message_caption: String(message.message || '').slice(0, 4000), mime_type: mime,
       width: dimensions.width, height: dimensions.height, byte_size: blob.size, sha256: digest,
-      annotation: analysis || { state: 'embedding_only', deep_analysis: 'not_requested', human_approved: false },
-      attributes: analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' },
+      annotation: {
+        ...(analysis || { state: 'embedding_only', deep_analysis: 'not_requested', human_approved: false }),
+        ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+      },
+      attributes: {
+        ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
+        ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+      },
       embeddings: [
         { ...embedding, crop_index: -1 },
         ...(modaEmbedding ? [modaEmbedding] : []),
@@ -978,6 +1023,7 @@ async function scanJob(jobId) {
 
 async function startNewScan() {
   state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   if (state.modaAvailable && !state.modaReady) {
     notify('تعذر تحميل MODA من التخزين المحلي؛ سيستمر الفحص باستخدام FashionCLIP فقط.', 'error');
   }
@@ -1001,6 +1047,7 @@ async function startNewScan() {
 
 async function resumeSavedJob() {
   state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   const jobId = await localStore.getState('active-job');
   if (!jobId) return notify('لا توجد مهمة محفوظة للاستئناف.', 'error');
   const data = await api(`/api/jobs/${jobId}`);
@@ -1050,14 +1097,35 @@ function appendText(parent, tag, text, className = '') {
 }
 
 function renderAnalysisDetails(parent, analysis) {
-  if (!analysis || (!analysis.detailed_description && !analysis.caption)) return;
+  if (!analysis) return;
+  const safety = analysis.safety_analysis || analysis.attributes?.safety_analysis;
+  const audience = analysis.attributes?.target_audience_analysis;
+  if (!analysis.detailed_description && !analysis.caption && !safety && !audience) return;
   const details = document.createElement('details');
   details.className = 'analysis-details';
   const summary = document.createElement('summary');
   summary.textContent = 'الوصف والتحليل البصري التفصيلي';
-  const body = document.createElement('pre');
-  body.textContent = analysis.detailed_description || analysis.caption || 'لا يوجد وصف نصي';
-  details.append(summary, body);
+  details.append(summary);
+  if (analysis.detailed_description || analysis.caption) {
+    const body = document.createElement('pre');
+    body.textContent = analysis.detailed_description || analysis.caption;
+    details.append(body);
+  }
+  if (audience) {
+    const line = document.createElement('p');
+    line.textContent = 'الفئة المستهدفة للملابس: ' + (audience.category || 'unknown')
+      + ' · هذه فئة المنتج وليست تحديدًا لهوية الشخص في الصورة.';
+    details.append(line);
+  }
+  if (safety) {
+    const line = document.createElement('p');
+    line.textContent = 'تصنيف سلامة الصورة: ' + safety.classification
+      + ' · NSFL ' + Number(safety.scores?.NSFL ?? 0).toFixed(3)
+      + ' · NSFW ' + Number(safety.scores?.NSFW ?? 0).toFixed(3)
+      + ' · SFW ' + Number(safety.scores?.SFW ?? 0).toFixed(3)
+      + (safety.manual_review_suggested ? ' · يحتاج مراجعة بشرية' : '');
+    details.append(line);
+  }
   const scores = analysis.attributes?.attribute_scores || {};
   for (const [key, title] of Object.entries({ categories: 'الفئات', colors: 'الألوان', fit_and_cut: 'القَصّة والـFit', lengths_and_sleeves: 'الطول والأكمام', neckline_and_construction: 'الرقبة والتفاصيل', fabric_appearance: 'مظهر الخامة', patterns: 'النقشات' })) {
     const entries = (scores[key] || []).slice(0, 4);
@@ -1127,13 +1195,22 @@ async function deepInspect(item, reference) {
     if (!mime) throw new Error('الرسالة لم تعد تحتوي على صورة مدعومة');
     const blob = await downloadMessageBlob(message, mime);
     if (!blob) throw new Error('تعذر تنزيل الصورة من Telegram');
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
     const analysis = await analyzeFashionImage(blob, { deep: true, facets: true, makeCropEmbeddings: true });
     let cached = await localStore.getThumbnail(item.asset_key);
     const globalEmbedding = cached?.globalEmbedding || await embedFashionImage(blob);
-    if (!cached?.blob) {
-      cached = { ...(cached || {}), blob: await makeThumbnail(blob), globalEmbedding, mime_type: mime, byte_size: blob.size, width: analysis.dimensions.width, height: analysis.dimensions.height, sha256: await sha256(blob) };
+    const modaEmbedding = state.modaReady ? await embedModaImage(blob) : (cached?.modaEmbedding || null);
+    let safetyAnalysis = null;
+    if (state.safetyReady) {
+      try { safetyAnalysis = await analyzeImageSafety(blob); }
+      catch (error) { console.warn('Image-safety deep inspection failed; keeping analysis results', error); }
     }
-    const embeddings = [globalEmbedding, ...(analysis.crop_embeddings || [])].map((embedding) => ({
+    if (safetyAnalysis) analysis.safety_analysis = safetyAnalysis;
+    if (!cached?.blob) {
+      cached = { ...(cached || {}), blob: await makeThumbnail(blob), globalEmbedding, modaEmbedding, mime_type: mime, byte_size: blob.size, width: analysis.dimensions.width, height: analysis.dimensions.height, sha256: await sha256(blob) };
+    }
+    const embeddings = [globalEmbedding, ...(modaEmbedding ? [modaEmbedding] : []), ...(analysis.crop_embeddings || [])].map((embedding) => ({
       model_key: embedding.model_key,
       model_revision: embedding.model_revision,
       preprocessing_key: embedding.preprocessing_key,
@@ -1160,13 +1237,17 @@ async function deepInspect(item, reference) {
         byte_size: cached.byte_size || blob.size,
         sha256: cached.sha256 || await sha256(blob),
         annotation: analysis,
-        attributes: analysis.attributes || {},
+        attributes: {
+          ...(analysis.attributes || {}),
+          ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
+        },
         embeddings,
       },
     });
     item.annotation_json = analysis;
-    item.attributes_json = analysis.attributes;
-    await localStore.putThumbnail(item.asset_key, { ...cached, analysis });
+    item.attributes_json = { ...(analysis.attributes || {}), ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}) };
+    if (safetyAnalysis) item.safety_analysis = safetyAnalysis;
+    await localStore.putThumbnail(item.asset_key, { ...cached, analysis, modaEmbedding, safetyAnalysis });
     const card = Array.from($('results-grid').children).find((node) => node.dataset.assetKey === item.asset_key);
     if (card) {
       const copy = card.querySelector('.result-copy');
@@ -1335,8 +1416,11 @@ async function downloadFashionClipModel() {
 }
 
 async function releaseModels() {
-  await Promise.allSettled([releaseFashionClip(), releaseModaModel(), releaseAnalysisModels()]);
+  await Promise.allSettled([
+    releaseFashionClip(), releaseModaModel(), releaseImageSafetyModel(), releaseAnalysisModels(),
+  ]);
   state.modaReady = false;
+  state.safetyReady = false;
   notify('تم إسقاط مراجع جلسات النماذج. قد يحتفظ المتصفح ببعض الذاكرة حتى يجمعها أو تعيد تحميل الصفحة؛ ملفات النماذج المحفوظة لم تُحذف.', 'success');
 }
 
@@ -1371,6 +1455,26 @@ function bindEvents() {
   });
   $('query-reference').addEventListener('change', updateSearchButton);
   $('search-model').addEventListener('change', renderReferences);
+  $('download-safety-model').addEventListener('click', async () => {
+    const button = $('download-safety-model');
+    busy(button, true, 'تنزيل وفحص 23.7MB…');
+    $('safety-status').textContent = 'جارٍ تنزيل النموذج والتحقق من SHA-256…';
+    try {
+      const result = await loadImageSafetyModel();
+      state.safetyAvailable = true;
+      state.safetyReady = true;
+      $('safety-status').textContent = 'جاهز على هذا الجهاز · ' + (result.bytes / 1024 / 1024).toFixed(1) + 'MB · NSFL / NSFW / SFW';
+      renderReferences();
+      notify('تم تنزيل محرك تحليل السلامة والتحقق من بصمته.', 'success');
+    } catch (error) {
+      state.safetyAvailable = false;
+      state.safetyReady = false;
+      $('safety-status').textContent = 'فشل تحميل المحرك: ' + error.message;
+      notify(error.message, 'error');
+    } finally {
+      busy(button, false);
+    }
+  });
   $('import-moda').addEventListener('click', () => $('moda-model-files').click());
   $('moda-model-files').addEventListener('change', async (event) => {
     const files = Array.from(event.target.files || []);
@@ -1433,6 +1537,13 @@ async function initialize() {
     $('moda-status').textContent = available
       ? 'موديل محفوظ على هذا الجهاز · لم يتم تحميل الجلسة بعد'
       : 'لم يتم استيراد MODA إلى هذا الجهاز';
+  }).catch(() => {});
+  hasImageSafetyBundle().then((available) => {
+    state.safetyAvailable = available;
+    $('safety-status').textContent = available
+      ? 'النموذج محفوظ محليًا · يتم فحصه عند بدء التحليل'
+      : 'لم يتم تنزيل محرك تحليل السلامة على هذا الجهاز';
+    if (state.references.length) renderReferences();
   }).catch(() => {});
   try {
     const health = await fetch('/health', { cache: 'no-store' }).then((response) => response.json());

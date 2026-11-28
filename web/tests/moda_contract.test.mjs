@@ -110,3 +110,24 @@ test('MODA bicubic resize returns a stable normalized tensor for a square 224px 
   assert.ok(Math.abs(tensor[224 * 224] - (64 / 255 * 2 - 1)) < 1e-6);
   assert.ok(Math.abs(tensor[2 * 224 * 224] - 1) < 1e-6);
 });
+
+test('target-audience classification maps garments only and returns unknown when ambiguous', async () => {
+  const { normalizeTargetAudience } = await import('../src/clothing_audience.mjs');
+  const women = normalizeTargetAudience({
+    target_audience: [
+      { label: "women's fashion apparel", score: 0.62 },
+      { label: "unisex fashion apparel for all genders", score: 0.18 },
+      { label: "men's fashion apparel", score: 0.12 },
+    ],
+  });
+  assert.equal(women.category, 'women');
+  assert.match(women.subject, /not the identity or gender of a person/);
+  const uncertain = normalizeTargetAudience({
+    target_audience: [
+      { label: "men's fashion apparel", score: 0.36 },
+      { label: "unisex fashion apparel for all genders", score: 0.34 },
+    ],
+  });
+  assert.equal(uncertain.category, 'unknown');
+});
+

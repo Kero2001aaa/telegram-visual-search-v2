@@ -1,0 +1,9 @@
+# Local image safety and clothing target-audience analysis
+
+Image safety uses the pinned `OwenElliott/image-safety-classifier-s` ONNX model (revision `eb8b0b203952b70db191e990217174af4af39767`, SHA-256 `fef443ed68ae25ed693b6fef9e456071692ed3963cff4168acb39c3de6f017e7`, 23,701,765 bytes). Its classes are NSFL, NSFW and SFW. It accepts RGB 224×224 pixels as NCHW float32 0–255; normalization and softmax are inside the ONNX graph. It is MIT licensed. The upstream model card warns that the model can make mistakes and NSFL is underrepresented: https://huggingface.co/OwenElliott/image-safety-classifier-s
+
+The model downloads to browser Cache Storage on the laptop after SHA-256 verification. Source Telegram images and model bytes are not uploaded to the service. All three scores and the top class are saved with each asset; the app never hides or deletes content based on this classifier. The model card reports 97.99% accuracy on its proprietary dataset, which is not an independent performance estimate for Telegram images.
+
+Clothing target audience reuses the existing SigLIP zero-shot model to produce women, men, unisex, boys, girls, or unknown. This describes the intended market of visible clothing only; it does not infer the sex or gender identity of a pictured person. Scores are uncalibrated ranking signals; uncertain cases return unknown. The dedicated Fashion-Product-Gender checkpoint was not adopted because its published macro-F1 is 0.348 despite 0.741 weighted accuracy, with weak minority-class performance.
+
+To use image safety, select **Download image safety model** under Models on the laptop. The first download needs internet. Later inference is local. If the optional model fails, embedding and indexing continue. Existing reference images can be reprocessed without re-uploading. No automatic moderation policy is enabled.

@@ -7,6 +7,7 @@ import {
   pipeline,
 } from '@huggingface/transformers';
 import { embedFashionImage } from './inference_fashionclip.js';
+import { normalizeTargetAudience } from './clothing_audience.mjs';
 
 const FLORENCE_ID = 'onnx-community/Florence-2-base-ft';
 const SIGLIP_ID = 'Xenova/siglip-base-patch16-224';
@@ -70,6 +71,11 @@ const FACET_GROUPS = {
     'sportswear style', 'athleisure style', 'minimalist style', 'classic style', 'romantic style',
     'bohemian style', 'vintage-inspired style', 'preppy style', 'workwear style',
     'eveningwear style', 'traditional clothing style', 'layered styling', 'monochrome styling',
+  ],
+  target_audience: [
+    "women's fashion apparel", "men's fashion apparel", "unisex fashion apparel for all genders",
+    "boys' fashion apparel", "girls' fashion apparel",
+    "clothing product with no visually determinable target audience",
   ],
 };
 
@@ -173,7 +179,8 @@ function splitFacetLabels(items) {
   };
 }
 
-function normalizedFashionAttributes(facets, regionAttributes = []) {
+
+export function normalizedFashionAttributes(facets, regionAttributes = []) {
   const categories = selectFacet(facets, 'garment_categories', 0.08);
   const colors = selectFacet(facets, 'colors', 0.08);
   const fitCut = selectFacet(facets, 'fit_and_cut', 0.08);
@@ -183,6 +190,7 @@ function normalizedFashionAttributes(facets, regionAttributes = []) {
   const fabrics = selectFacet(facets, 'fabric_appearance', 0.08);
   const accessories = selectFacet(facets, 'accessories_and_footwear', 0.08);
   const styles = selectFacet(facets, 'style', 0.08);
+  const targetAudience = normalizeTargetAudience(facets);
   const lengthParts = splitFacetLabels(lengthsSleeves);
   const accessoryParts = splitFacetLabels(accessories);
   return {
@@ -199,15 +207,19 @@ function normalizedFashionAttributes(facets, regionAttributes = []) {
     accessories: accessoryParts.accessories,
     footwear: accessoryParts.footwear,
     accessories_and_footwear: accessoryParts.labels,
+    target_audience: targetAudience.category,
+    target_audience_analysis: targetAudience,
     region_attributes: regionAttributes,
     attribute_scores: { categories, colors, fit_and_cut: fitCut, lengths_and_sleeves: lengthsSleeves,
       neckline_and_construction: necklines, patterns, fabric_appearance: fabrics,
-      accessories_and_footwear: accessories, style: styles },
+      accessories_and_footwear: accessories, style: styles,
+      target_audience: selectFacet(facets, 'target_audience', 0) },
     attribute_provenance: {
       source: 'model_inference', model_ids: [SIGLIP_ID], calibrated_probabilities: false,
       confidence_semantics: 'zero_shot_ranking_signal_not_probability',
       direct_observations_separated_from_hypotheses: true,
       material_labels_are_visual_appearance_only: true,
+      target_audience_means_clothing_market_not_person_gender: true,
       region_attributes_are_crop_level_hypotheses: true,
     },
   };
@@ -434,7 +446,7 @@ export async function analyzeFashionImage(blob, options = {}) {
       model_versions: ['onnx-community/Florence-2-base-ft@main', 'Xenova/siglip-base-patch16-224@main'],
       human_approved: false,
       confidence_note: 'Model scores are ranking signals; ambiguous values require human review.',
-      non_inferences: ['identity', 'religion', 'age', 'body_measurements', 'actual_fiber_composition'],
+      non_inferences: ['identity', 'person_gender_identity', 'religion', 'age', 'body_measurements', 'actual_fiber_composition'],
       crop_analysis: 'Up to three non-overlapping detected regions are separately embedded and classified.',
     },
   };
