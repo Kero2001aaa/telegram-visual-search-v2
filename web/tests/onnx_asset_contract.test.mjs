@@ -20,28 +20,29 @@ test('Webpack copies matching ONNX Runtime binaries and ESM loaders into the ser
 });
 
 
-test('Transformers.js deep analysis uses the locally served ONNX Runtime JSEP assets', () => {
-  assert.match(analysis, /env\\.backends\\.onnx\\.wasm\\.wasmPaths\\s*=\\s*ORT_WASM_ASSET_PATH/);
-  assert.match(analysis, /const ORT_WASM_ASSET_PATH = ['"]\\/static\\/ort\\//);
-  assert.match(analysis, /requestAdapter/);
-  assert.match(analysis, /withAnalysisBackendFallback/);
-  assert.match(analysis, /forceWasmFallback/);
-  assert.match(analysis, /loadFlorence\\(device\\)/);
-  assert.match(analysis, /loadSiglip\\(device\\)/);
-  assert.doesNotMatch(analysis, /cdn\\.jsdelivr\\.net/);
+
+test('Transformers.js deep analysis uses locally served ONNX Runtime JSEP assets', () => {
+  assert.ok(analysis.includes('env.backends.onnx.wasm.wasmPaths = ORT_WASM_ASSET_PATH;'));
+  assert.ok(analysis.includes("const ORT_WASM_ASSET_PATH = '/static/ort/'"));
+  assert.ok(analysis.includes('requestAdapter'));
+  assert.ok(analysis.includes('withAnalysisBackendFallback'));
+  assert.ok(analysis.includes('forceWasmFallback'));
+  assert.ok(analysis.includes('loadFlorence(device)'));
+  assert.ok(analysis.includes('loadSiglip(device)'));
+  assert.ok(!analysis.includes('cdn.jsdelivr.net'));
 });
 
 test('laptop diagnostics run real Florence and SigLIP inference on a stored reference image', () => {
-  assert.match(html, /id="test-analysis-models"/);
-  assert.match(html, /id="analysis-runtime-status"/);
-  assert.match(app, /async function testAnalysisModels\\(\\)/);
-  assert.match(app, /makeCropEmbeddings: false/);
-  assert.match(app, /Object\\.keys\\(analysis\\.florence/);
-  assert.match(app, /Object\\.values\\(analysis\\.facets/);
+  assert.ok(html.includes('id="test-analysis-models"'));
+  assert.ok(html.includes('id="analysis-runtime-status"'));
+  assert.ok(app.includes('async function testAnalysisModels()'));
+  assert.ok(app.includes('makeCropEmbeddings: false'));
+  assert.ok(app.includes('Object.keys(analysis.florence'));
+  assert.ok(app.includes('Object.values(analysis.facets'));
 });
 
 test('reference UI distinguishes a searchable embedding from failed detailed analysis', () => {
-  assert.match(app, /item\\.analysis_status === 'failed' && item\\.embedding_ready/);
-  assert.match(app, /متجه البحث جاهز/);
-  assert.match(app, /item\\.analysis_status === 'failed'/);
+  assert.ok(app.includes("item.analysis_status === 'failed' && item.embedding_ready"));
+  assert.ok(app.includes('متجه البحث جاهز'));
+  assert.ok(app.includes("item.analysis_status === 'failed'"));
 });
