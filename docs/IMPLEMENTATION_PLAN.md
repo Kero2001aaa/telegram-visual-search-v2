@@ -18,7 +18,7 @@
 - Confirmed the prior browser-only reference Blob storage could not share originals across devices.
 - Created a private Neon Object Storage bucket and scoped storage credential; added its environment variables to Render without placing secrets in source control.
 
-## Phase 1 — shared original reference storage (in progress)
+## Phase 1 — shared original reference storage (completed)
 
 - Add an S3-compatible storage adapter using server-only environment credentials.
 - Upload original JPEG/PNG/WEBP reference bytes to a private object bucket.
@@ -28,13 +28,16 @@
 - Delete both metadata and the corresponding object.
 - Gate: upload from one browser, list and download through authenticated API, restart/deploy persistence, filename/MIME/hash validation, cross-device user verification.
 
-## Phase 2 — mobile search against saved vectors (implementation in progress)
+## Phase 2 — mobile search against saved vectors and shared previews (implementation in progress)
 
-- Add a server-side reference-search endpoint: phone sends only a reference identifier and search options; server loads its saved global vector, up to six crop/region vectors and attributes.
+- The phone sends only a reference identifier and search options; the server loads its saved global vector, up to six crop/region vectors and attributes for the active model identity.
 - An empty chat filter means all indexed Telegram conversations; a populated filter preserves selected-chat scoping.
 - Keep the existing /api/search endpoint as a compatibility path.
 - The mobile UI selects references by server-side embedding readiness, not by a local embedding object.
-- Gate: no model download or Telegram login on the phone for an already-indexed reference; existing desktop scan/search regressions remain green.
+- Telegram candidates upload only a bounded recompressed JPEG preview (maximum 320×420 and 256 KiB) into the existing private object bucket; original candidate images remain in Telegram.
+- Preview storage keys are stored on the existing visual_assets row; authenticated same-origin routes serve previews to mobile and desktop.
+- A failed preview upload prevents the scan cursor from advancing, so the page is retried idempotently.
+- Gate: no model download or Telegram login on the phone for an already-indexed reference; authenticated result previews work across devices; existing desktop scan/search regressions remain green.
 
 ## Phase 3 — MODA primary visual encoder
 
@@ -65,11 +68,12 @@
 - NSFW annotations never act as an exclusion criterion and do not override visual similarity.
 - Gate: held-out retrieval metrics by mode and department, NSFW-reference queries, and regression against baseline.
 
-## Phase 7 — shared result previews
+## Phase 7 — shared result previews (implemented as part of Phase 2)
 
-- Persist only bounded, recompressed, private preview thumbnails for indexed Telegram results if needed for mobile result display; original candidate media remains in Telegram.
-- Do not upload full candidate media unless the user changes that privacy requirement.
-- Gate: preview size, privacy, authorization, retention/delete behavior, and cross-device result rendering.
+- Uses the same private Neon Object Storage bucket and the existing visual_assets row; there is no second image store or parallel asset table.
+- Uploads only bounded recompressed JPEG thumbnails; full Telegram candidate media is not copied from Telegram.
+- Uses authenticated upload/download endpoints with private no-store responses.
+- Phase 2 CI and deployment gates cover authorization, size/type/dimension limits, metadata locking, and cross-device rendering.
 
 ## Phase 8 — end-to-end acceptance
 
