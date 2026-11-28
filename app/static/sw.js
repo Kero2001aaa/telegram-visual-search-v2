@@ -1,8 +1,8 @@
-const CACHE = 'tvs-shell-v2.1.0';
+const CACHE = 'tvs-shell-v2.1.1';
 const MODEL_CACHE = 'tvs-models-v2.1.0';
 const MODEL_PATH = '/static/models/fashionclip/vision_model.onnx';
 const CORE = ['/', '/static/style.css', '/static/icon.svg', '/static/manifest.webmanifest', '/static/app.bundle.js'];
-self.addEventListener('install', (event) => event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE))));
+self.addEventListener('install', (event) => { self.skipWaiting(); event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE))); });
 self.addEventListener('activate', (event) => event.waitUntil((async () => { const keys = await caches.keys(); await Promise.all(keys.filter((key) => ![CACHE, MODEL_CACHE].includes(key)).map((key) => caches.delete(key))); await self.clients.claim(); })()));
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
