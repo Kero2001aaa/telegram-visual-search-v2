@@ -1205,12 +1205,12 @@ function updateAnalysisTestProgress(update, context) {
       const byteText = update.loaded !== null && update.total !== null
         ? ` · ${formatProgressBytes(update.loaded)} / ${formatProgressBytes(update.total)}`
         : '';
+      const fileLabel = $('analysis-test-file-label');
+      const fileBar = $('analysis-test-file-bar');
+      fileLabel.textContent = `${update.model}${file}${progressText}${byteText}`;
+      if (update.progress !== null) fileBar.style.width = `${Math.max(0, Math.min(100, update.progress))}%`;
+      if (update.status === 'done') fileBar.style.width = '100%';
       detail.textContent = `${update.model}: ${statusText}${file}${progressText}${byteText}`;
-      if (update.progress !== null && update.file) {
-        targetPercent = update.model === 'Florence-2'
-          ? Math.max(context.percent, 9 + update.progress * 0.18)
-          : Math.max(context.percent, 69 + update.progress * 0.12);
-      }
       break;
     }
     case 'model_ready':
@@ -1292,6 +1292,8 @@ async function testAnalysisModels() {
   $('analysis-test-detail').textContent = 'جارٍ الاتصال بالصورة المرجعية المحفوظة…';
   $('analysis-test-percent').textContent = '0%';
   $('analysis-test-bar').style.width = '0%';
+  $('analysis-test-file-label').textContent = 'تقدم تنزيل الملف الحالي';
+  $('analysis-test-file-bar').style.width = '0%';
   $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
   pushAnalysisTestActivity(activity, 'بدأ اختبار Florence-2 وSigLIP على صورة مرجعية محفوظة');
   const elapsedTimer = window.setInterval(() => {
