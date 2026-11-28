@@ -127,7 +127,14 @@ async function configureTransformers(onProgress) {
   env.backends.onnx.wasm.wasmPaths = ORT_WASM_ASSET_PATH;
   env.backends.onnx.wasm.numThreads = 1;
 
-  if (activeAnalysisDevice) return activeAnalysisDevice;
+  if (activeAnalysisDevice) {
+    reportAnalysisProgress(onProgress, {
+      stage: 'backend_ready',
+      device: activeAnalysisDevice,
+      message: activeAnalysisDevice === 'webgpu' ? 'WebGPU مستخدم بالفعل في هذه الجلسة' : 'WASM CPU مستخدم بالفعل في هذه الجلسة',
+    });
+    return activeAnalysisDevice;
+  }
   reportAnalysisProgress(onProgress, {
     stage: 'backend_check', message: 'فحص WebGPU واختيار محرك التنفيذ',
   });
