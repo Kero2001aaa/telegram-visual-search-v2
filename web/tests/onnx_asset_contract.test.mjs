@@ -121,6 +121,7 @@ test('Florence reuses one processed image tensor set across all requested tasks'
 test('SigLIP batches the full facet vocabulary into one image classification pass', () => {
   assert.ok(analysis.includes('const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))]'));
   assert.ok(analysis.includes('SiglipModel.from_pretrained(SIGLIP_ID'));
+  assert.ok(analysis.includes('`This is a photo of ${label}`'));
   assert.ok(analysis.includes("padding: 'max_length'"));
   assert.ok(analysis.includes('max_length: 64'));
   assert.ok(analysis.includes('const modelOutput = await model({ ...textInputs, ...imageInputs })'));
