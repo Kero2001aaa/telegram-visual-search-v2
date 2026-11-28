@@ -12,7 +12,11 @@ def test_moda_export_is_laptop_only_and_has_pinned_512d_contract():
     assert "HopitAI/moda-fashion-distilled-512d" in source
     assert "5db870476a54eb48b5c24b4e17243c953fd03056" in source
     assert "8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7" in source
-    assert '"ViT-B-16-SigLIP"' in source
+    assert '"vit_base_patch16_siglip_224"' in source
+    assert '"local-dir:"' in source
+    assert 'load_weights=False' in source
+    assert 'pretrained_image=False' in source
+    assert 'pretrained_text=False' in source
     assert "(512, 768)" in source
     assert '"pixel_values"' in source
     assert '"image_embeds"' in source
