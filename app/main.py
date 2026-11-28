@@ -568,7 +568,6 @@ async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
             "stored_image_bytes": all_references}
 
 
-@app.post("/api/search", dependencies=[Depends(require_access)])
 ACTIVE_REFERENCE_SEARCH_MODEL = {
     "model_key": "fashionclip2_vision_512_v1",
     "model_revision": "main",
@@ -620,6 +619,7 @@ async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, po
     }
 
 
+@app.post("/api/search", dependencies=[Depends(require_access)])
 async def search(body: SearchBody, pool: Pool):
     try:
         items = await db.search_assets(

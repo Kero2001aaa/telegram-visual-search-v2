@@ -374,3 +374,14 @@ def test_mobile_reference_search_rejects_reference_without_saved_global_vector(m
         client.close()
         reset_dependencies()
     assert response.status_code == 409
+
+
+
+def test_legacy_vector_search_route_remains_registered():
+    from app.main import app
+
+    assert any(
+        getattr(route, "path", None) == "/api/search"
+        and "POST" in getattr(route, "methods", set())
+        for route in app.routes
+    )
