@@ -32,7 +32,7 @@ jobs:
             throw 'Windows bootstrapper is missing.'
           }
           $cmd = Get-Content -LiteralPath $cmdPath -Raw
-          foreach ($required in @('G:\Visual Search', 'Start-VisualSearchHost.ps1', 'Invoke-WebRequest', 'ExecutionPolicy Bypass')) {
+          foreach ($required in @('G:\Visual Search', 'Start-VisualSearchHost.ps1', 'Invoke-WebRequest', 'ExecutionPolicy Bypass', 'main/windows/Start-VisualSearchHost.ps1')) {
             if (-not $cmd.Contains($required)) {
               throw "Bootstrapper is missing required content: $required"
             }
