@@ -75,8 +75,9 @@ def test_postgres_schema_and_laptop_queue_round_trip():
             assert saved["status"] == "running"
             assert saved["chats"][0]["indexed_count"] == 7
 
-            assert await db.set_job_status(pool, job_id, "paused")
-            # A late checkpoint from a page being completed must not undo a phone pause.
+            requested = await db.request_job_pause(pool, job_id)
+            assert requested == {"status": "running", "pause_requested": True}
+            # A late page checkpoint must not clear the phone's pause request.
             await db.checkpoint_chat(pool, job_id, {
                 "chat_id": chat_id,
                 "chat_title": "CI Telegram Group",
@@ -87,10 +88,13 @@ def test_postgres_schema_and_laptop_queue_round_trip():
                 "skipped_count": 1,
                 "status": "running",
             })
-            paused = await db.get_job(pool, job_id)
-            assert paused["status"] == "paused"
+            pending_pause = await db.get_job(pool, job_id)
+            assert pending_pause["status"] == "running"
+            assert pending_pause["pause_requested"] is True
 
-            assert await db.set_job_status(pool, job_id, "queued")
+            assert await db.set_job_status(pool, job_id, "paused")
+            assert not (await db.get_job(pool, job_id))["pause_requested"]
+            assert await db.requeue_job(pool, job_id)
             assert await db.claim_next_job(pool) == job_id
             running = await db.get_job(pool, job_id)
             assert running["status"] == "running"

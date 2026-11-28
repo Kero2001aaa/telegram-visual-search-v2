@@ -936,10 +936,29 @@ async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool, toke
     return {"ok": True, "job_id": str(job_id), "chat_id": str(body.chat_id), "status": body.status}
 
 
+@app.post("/api/jobs/{job_id}/pause-request", dependencies=[Depends(require_access)])
+async def request_job_pause(job_id: UUID, pool: Pool):
+    result = await db.request_job_pause(pool, job_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة أو انتهت")
+    return {"ok": True, **result}
+
+
 @app.patch("/api/jobs/{job_id}/status", dependencies=[Depends(require_access)])
-async def change_job_status(job_id: UUID, body: JobStatusBody, pool: Pool):
-    if not await db.set_job_status(pool, job_id, body.status):
-        raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
+async def change_job_status(
+    job_id: UUID, body: JobStatusBody, pool: Pool, request: Request
+):
+    if body.status == "queued":
+        if not await db.requeue_job(pool, job_id):
+            raise HTTPException(status_code=409, detail="لا يمكن الاستئناف قبل تأكيد الإيقاف وحفظ نقطة الاستئناف")
+    else:
+        token = request.headers.get("X-Host-Token", "")
+        if len(token) < 40 or not await db.verify_processing_host(
+            pool, hashlib.sha256(token.encode("utf-8")).hexdigest()
+        ):
+            raise HTTPException(status_code=403, detail="تحديث حالة تنفيذ المهمة مسموح لجهاز اللابتوب فقط")
+        if not await db.set_job_status(pool, job_id, body.status):
+            raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
     return {"ok": True, "status": body.status}
 
 

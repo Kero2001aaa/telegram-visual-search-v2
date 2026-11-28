@@ -118,6 +118,44 @@ def test_laptop_heartbeat_extends_worker_lease(monkeypatch):
     assert seen == [active_job_id]
 
 
+def test_pause_request_does_not_mark_running_job_paused_until_worker_checkpoint(monkeypatch):
+    import app.main as main
+
+    job_id = uuid4()
+    calls = []
+
+    async def request_pause(pool, requested_id):
+        calls.append(requested_id)
+        return {"status": "running", "pause_requested": True}
+
+    monkeypatch.setattr(main.db, "request_job_pause", request_pause)
+    client = make_client()
+    try:
+        response = client.post(f"/api/jobs/{job_id}/pause-request", json={})
+    finally:
+        client.close()
+        reset_client()
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+    assert response.json()["pause_requested"] is True
+    assert calls == [job_id]
+
+
+def test_mobile_cannot_mark_job_completed_without_host_token(monkeypatch):
+    import app.main as main
+
+    job_id = uuid4()
+    client = make_client()
+    try:
+        response = client.patch(f"/api/jobs/{job_id}/status", json={"status": "completed"})
+    finally:
+        client.close()
+        reset_client()
+
+    assert response.status_code == 403
+
+
 def test_mobile_can_sync_and_read_shared_telegram_dialogs(monkeypatch):
     import app.main as main
 

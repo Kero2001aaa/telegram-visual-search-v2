@@ -405,15 +405,43 @@ async def checkpoint_chat(pool: asyncpg.Pool, job_id: UUID, data: dict[str, Any]
                 data.get("status", "running"),
             )
             await connection.execute(
-                "UPDATE search_jobs SET status='running',updated_at=NOW() WHERE id=$1 AND status IN ('queued','running')",
+                """UPDATE search_jobs SET status='running',updated_at=NOW()
+                   WHERE id=$1 AND status IN ('queued','running') AND pause_requested=FALSE""",
                 job_id,
             )
+
+
+async def request_job_pause(pool: asyncpg.Pool, job_id: UUID) -> dict[str, Any] | None:
+    async with pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """UPDATE search_jobs
+               SET status=CASE WHEN status='queued' THEN 'paused' ELSE status END,
+                   pause_requested=(status='running'),
+                   worker_lease_until=CASE WHEN status='queued' THEN NULL ELSE worker_lease_until END,
+                   updated_at=NOW()
+               WHERE id=$1 AND status IN ('queued','running','paused')
+               RETURNING status,pause_requested""",
+            job_id,
+        )
+    return dict(row) if row else None
+
+
+async def requeue_job(pool: asyncpg.Pool, job_id: UUID) -> bool:
+    async with pool.acquire() as connection:
+        result = await connection.execute(
+            """UPDATE search_jobs
+               SET status='queued',pause_requested=FALSE,worker_lease_until=NULL,updated_at=NOW()
+               WHERE id=$1 AND status='paused'""",
+            job_id,
+        )
+    return result.endswith("1")
 
 
 async def set_job_status(pool: asyncpg.Pool, job_id: UUID, status: str) -> bool:
     async with pool.acquire() as connection:
         result = await connection.execute(
             """UPDATE search_jobs SET status=$2,updated_at=NOW(),
+                      pause_requested=FALSE,
                       worker_lease_until=CASE WHEN $2 IN ('paused','queued','completed','failed','cancelled')
                                                THEN NULL ELSE worker_lease_until END
                WHERE id=$1""",

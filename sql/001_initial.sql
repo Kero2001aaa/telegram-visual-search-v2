@@ -154,6 +154,7 @@ ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS max_messages INTEGER NOT NULL D
 ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS analysis_depth TEXT NOT NULL DEFAULT 'deep'
     CHECK (analysis_depth IN ('fast','deep'));
 ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS worker_lease_until TIMESTAMPTZ;
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS pause_requested BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS processing_host (
     id SMALLINT PRIMARY KEY CHECK (id = 1),

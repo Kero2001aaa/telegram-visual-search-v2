@@ -244,13 +244,19 @@ async function startLaptopHost() {
         method: 'POST',
         body: { active_job_id: state.activeJobId || null },
       });
+      if (state.activeJobId && state.workerBusy) {
+        const active = await api(`/api/jobs/${state.activeJobId}`);
+        if (active.job.pause_requested || active.job.status === 'cancelled') {
+          state.pauseRequested = true;
+        }
+      }
     } catch (error) {
       console.warn('Laptop host heartbeat failed', error);
     }
     await refreshHostStatus();
   };
   await heartbeat();
-  state.hostHeartbeatTimer = window.setInterval(heartbeat, 10000);
+  state.hostHeartbeatTimer = window.setInterval(heartbeat, 3000);
   state.hostPollTimer = window.setInterval(pollLaptopQueue, 4000);
   notify('تم تسجيل هذا اللابتوب كجهاز المعالجة الوحيد. يمكن للهاتف إرسال المهام إليه.', 'success');
 }
@@ -276,7 +282,9 @@ async function monitorQueuedJob(jobId) {
       failed: 'فشلت المهمة',
       cancelled: 'ألغيت المهمة',
     };
-    $('scan-label').textContent = labels[job.status] || job.status;
+    $('scan-label').textContent = job.pause_requested && job.status === 'running'
+      ? 'تم طلب الإيقاف — ينتظر اللابتوب إنهاء الدفعة وحفظ نقطة الاستئناف'
+      : (labels[job.status] || job.status);
     if (['paused', 'completed', 'failed', 'cancelled'].includes(job.status)) {
       if (job.status === 'completed') {
         $('scan-percent').textContent = '100%';
@@ -1137,7 +1145,7 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
   let lastDate = checkpointData?.last_message_date || null;
   while (!state.pauseRequested && (maxMessages === 0 || processedInThisRun < maxMessages)) {
     const control = await api(`/api/jobs/${jobId}`);
-    if (control.job.status === 'paused' || control.job.status === 'cancelled') {
+    if (control.job.pause_requested || control.job.status === 'paused' || control.job.status === 'cancelled') {
       state.pauseRequested = true;
       break;
     }
@@ -1284,6 +1292,8 @@ async function scanJob(jobId) {
     notify(error.message || 'توقف الفحص بسبب خطأ', 'error');
   } finally {
     state.workerBusy = false;
+    state.activeJobId = null;
+    state.pauseRequested = false;
     $('start-scan').disabled = state.selectedChats.size === 0;
     $('pause-scan').disabled = true;
   }
@@ -1876,8 +1886,8 @@ function bindEvents() {
     $('scan-label').textContent = 'سيتم الإيقاف بعد إنهاء الدفعة الحالية وحفظ نقطة الاستئناف…';
     if (isMobileAnalysisDevice() && state.activeJobId) {
       try {
-        await api(`/api/jobs/${state.activeJobId}/status`, { method: 'PATCH', body: { status: 'paused' } });
-        notify('تم إرسال أمر الإيقاف إلى اللابتوب.', 'success');
+        await api(`/api/jobs/${state.activeJobId}/pause-request`, { method: 'POST', body: {} });
+        notify('تم إرسال طلب الإيقاف. سيظهر زر الاستئناف بعد أن يحفظ اللابتوب نقطة الاستئناف.', 'success');
       } catch (error) {
         notify('تعذر إرسال أمر الإيقاف: ' + error.message, 'error');
       }
