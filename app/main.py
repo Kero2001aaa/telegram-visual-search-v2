@@ -312,7 +312,7 @@ async def security_headers(request: Request, call_next):
         "worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; "
         "base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     )
-    response.headers["Cache-Control"] = "no-store"
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 

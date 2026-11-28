@@ -1279,7 +1279,7 @@ function bindEvents() {
   $('clear-references').addEventListener('click', async () => {
     const confirmation = await askUser(
       'حذف كل الصور المرجعية',
-      'سيتم حذف الصور المرجعية المخزنة محليًا وسجلاتها وembeddings من قاعدة البيانات. صور Telegram المفهرسة لن تتأثر.',
+      'سيتم حذف الصور المرجعية الأصلية من التخزين المشترك وسجلاتها وembeddings من قاعدة البيانات. صور Telegram المفهرسة لن تتأثر.',
       'اكتب DELETE للتأكيد',
       'text',
     );
@@ -1289,7 +1289,7 @@ function bindEvents() {
       await localStore.clearReferences();
       state.references = [];
       renderReferences();
-      notify('تم حذف جميع الصور المرجعية وبياناتها المتجهية. صور Telegram المفهرسة لم تتغير.', 'success');
+      notify('تم حذف جميع الصور المرجعية من التخزين المشترك وبياناتها المتجهية. صور Telegram المفهرسة لم تتغير.', 'success');
     } catch (error) { notify(error.message || 'تعذر حذف الصور المرجعية', 'error'); }
   });
   $('query-reference').addEventListener('change', updateSearchButton);
