@@ -3,8 +3,8 @@ import {
   AutoTokenizer,
   Florence2ForConditionalGeneration,
   RawImage,
+  SiglipModel,
   env,
-  pipeline,
 } from '@huggingface/transformers';
 import { embedFashionImage } from './inference_fashionclip.js';
 import { normalizeTargetAudience } from './clothing_audience.mjs';
@@ -259,14 +259,16 @@ async function loadSiglip(device, onProgress) {
       message: 'تحميل أوزان SigLIP؛ قد تُقرأ الملفات من Cache المحلي',
     });
     const dtype = device === 'webgpu' ? 'fp16' : 'q8';
-    siglipPromise = pipeline('zero-shot-image-classification', SIGLIP_ID, {
-      device, dtype, progress_callback,
-    }).then((model) => {
+    siglipPromise = Promise.all([
+      SiglipModel.from_pretrained(SIGLIP_ID, { device, dtype, progress_callback }),
+      AutoProcessor.from_pretrained(SIGLIP_ID, { progress_callback }),
+      AutoTokenizer.from_pretrained(SIGLIP_ID, { progress_callback }),
+    ]).then(([model, processor, tokenizer]) => {
       activeModelProviders.siglip = { provider: device, dtype };
       reportAnalysisProgress(onProgress, {
         stage: 'model_ready', model: 'SigLIP', message: 'أصبح SigLIP جاهزًا للاستدلال',
       });
-      return model;
+      return { model, processor, tokenizer };
     });
   }
   try { return await siglipPromise; }
@@ -319,25 +321,40 @@ async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false)
 
 async function classifyFacets(image, onProgress, requireWebGPU = false) {
   return withAnalysisBackendFallback(async (device) => {
-    const model = await loadSiglip(device, onProgress);
+    const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
     const entries = Object.entries(FACET_GROUPS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
     reportAnalysisProgress(onProgress, {
       stage: 'facet_batch_start',
       facetCount: entries.length,
       labelCount: labels.length,
-      message: `SigLIP: تمريرة واحدة لـ${entries.length} مجموعات و${labels.length} وصفًا`,
+      message: `SigLIP: ترميز الصورة مرة واحدة ومقارنة ${labels.length} وصفًا نصيًا`,
     });
 
-    // SigLIP uses independent sigmoid scores, not a softmax over all labels.
-    // Scoring every candidate in one forward pass therefore preserves each
-    // label's score while encoding the reference image only once.
-    const predictions = await model(image, labels);
+    // Match the Transformers zero-shot-image-classification pipeline's
+    // SigLIP preprocessing exactly, but call SiglipModel directly so the
+    // visual encoder runs once for the reference image and text is batched.
+    const texts = labels.map((label) => `This is a photo of ${label}.`);
+    const textInputs = tokenizer(texts, {
+      padding: 'max_length',
+      max_length: 64,
+      truncation: true,
+    });
+    const imageInputs = await processor(image);
+    const modelOutput = await model({ ...textInputs, ...imageInputs });
+    const logits = modelOutput.logits_per_image;
+    if (!logits?.data || logits.dims?.[0] !== 1 || logits.dims?.[1] !== labels.length) {
+      throw new Error('SigLIP returned an invalid image-text logits tensor.');
+    }
     const scoreByLabel = new Map();
-    for (const prediction of predictions ?? []) {
-      if (prediction && typeof prediction.label === 'string' && Number.isFinite(Number(prediction.score))) {
-        scoreByLabel.set(prediction.label, Number(prediction.score));
-      }
+    for (let index = 0; index < labels.length; index += 1) {
+      const value = Number(logits.data[index]);
+      if (!Number.isFinite(value)) throw new Error('SigLIP returned a non-finite image-text logit.');
+      // SigLIP uses an independent sigmoid per image-text pair (not softmax).
+      const score = value >= 0
+        ? 1 / (1 + Math.exp(-value))
+        : Math.exp(value) / (1 + Math.exp(value));
+      scoreByLabel.set(labels[index], score);
     }
 
     const result = {};
@@ -428,13 +445,29 @@ export function normalizedFashionAttributes(facets, regionAttributes = []) {
 
 async function classifyRegionFacets(image, onProgress, requireWebGPU = false) {
   return withAnalysisBackendFallback(async (device) => {
-    const model = await loadSiglip(device, onProgress);
+    const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
     const entries = Object.entries(REGION_FACETS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
-    const predictions = await model(image, labels);
-    const scoreByLabel = new Map(
-      (predictions ?? []).map(({ label, score }) => [label, Number(score)]),
-    );
+    const texts = labels.map((label) => `This is a photo of ${label}.`);
+    const textInputs = tokenizer(texts, {
+      padding: 'max_length',
+      max_length: 64,
+      truncation: true,
+    });
+    const imageInputs = await processor(image);
+    const modelOutput = await model({ ...textInputs, ...imageInputs });
+    const logits = modelOutput.logits_per_image;
+    if (!logits?.data || logits.dims?.[0] !== 1 || logits.dims?.[1] !== labels.length) {
+      throw new Error('SigLIP returned an invalid region logits tensor.');
+    }
+    const scoreByLabel = new Map(labels.map((label, index) => {
+      const value = Number(logits.data[index]);
+      if (!Number.isFinite(value)) throw new Error('SigLIP returned a non-finite region logit.');
+      const score = value >= 0
+        ? 1 / (1 + Math.exp(-value))
+        : Math.exp(value) / (1 + Math.exp(value));
+      return [label, score];
+    }));
     const result = {};
     for (const [facet, candidates] of entries) {
       const missing = candidates.filter((label) => !Number.isFinite(scoreByLabel.get(label)));
