@@ -1,4 +1,4 @@
-import * as ort from 'onnxruntime-web';
+import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
 
 const MODEL_URLS = ['/static/models/fashionclip/vision_model.onnx', 'https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx'];
 const SIZE = 224;
@@ -6,45 +6,46 @@ const MEAN = [0.48145466, 0.4578275, 0.40821073];
 const STD = [0.26862954, 0.26130258, 0.27577711];
 let sessionPromise = null;
 
-function chooseProviders() {
-  // ONNX Runtime's current support matrix does not list WebGPU for iOS Safari.
-  // Prefer WebGPU only when the browser explicitly exposes it; WASM remains universal fallback.
-  return globalThis.navigator?.gpu ? ['webgpu', 'wasm'] : ['wasm'];
-}
-
-async function getSession(modelUrl = null) {
+async function getSession(modelUrl = null, options = {}) {
   if (!sessionPromise) {
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.wasmPaths = '/static/ort/';
     sessionPromise = (async () => {
       let lastError;
       const modelUrls = modelUrl ? [modelUrl] : MODEL_URLS;
       for (const candidateUrl of modelUrls) {
-        for (const provider of chooseProviders()) {
-          try {
-            return await ort.InferenceSession.create(candidateUrl, {
-              executionProviders: [provider],
-              graphOptimizationLevel: 'all',
-              enableCpuMemArena: true,
-              enableMemPattern: true,
-            });
-          } catch (error) {
-            lastError = error;
-          }
+        try {
+          return await createOnnxSession('FashionCLIP', candidateUrl, {
+            requireWebGPU: options.requireWebGPU === true,
+            graphOptimizationLevel: 'all',
+            enableCpuMemArena: true,
+            enableMemPattern: true,
+          });
+        } catch (error) {
+          lastError = error;
+          if (options.requireWebGPU) break;
         }
       }
       throw new Error(`FashionCLIP ONNX session could not be loaded: ${lastError?.message ?? 'unknown error'}`);
     })();
   }
   try {
-    return await sessionPromise;
+    let runtime = await sessionPromise;
+    if (options.requireWebGPU && runtime.provider !== 'webgpu') {
+      runtime.session.release();
+      sessionPromise = null;
+      return getSession(modelUrl, options);
+    }
+    return runtime;
   } catch (error) {
     sessionPromise = null;
     throw error;
   }
 }
 
-async function imageToTensor(blob, cropBox = null) {
+export function getFashionClipRuntimeStatus() {
+  return getOnnxRuntimeStatus('FashionCLIP');
+}
+
+async function imageToTensor(blob, cropBox = null, ort) {
   const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
     let sx = 0, sy = 0, sw = bitmap.width, sh = bitmap.height;
@@ -101,8 +102,9 @@ export function normalizeVector(values) {
 }
 
 export async function embedFashionImage(blob, options = {}) {
-  const session = await getSession(options.modelUrl ?? null);
-  const tensor = await imageToTensor(blob, options.cropBox ?? null);
+  const runtime = await getSession(options.modelUrl ?? null, options);
+  const { session, ort } = runtime;
+  const tensor = await imageToTensor(blob, options.cropBox ?? null, ort);
   const output = await session.run({ [session.inputNames[0]]: tensor });
   const outputTensor = output.image_embeds ?? output[session.outputNames[0]];
   if (!outputTensor?.data || outputTensor.data.length !== 512) {
@@ -116,6 +118,7 @@ export async function embedFashionImage(blob, options = {}) {
     crop_index: options.cropIndex ?? -1,
     crop_label: options.cropLabel ?? null,
     is_l2_normalized: true,
+    execution_provider: runtime.provider,
     vector: normalizeVector(outputTensor.data),
   };
 }
