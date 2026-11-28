@@ -1,5 +1,5 @@
 const CACHE = 'tvs-shell-v2.1.1';
-const MODEL_CACHE = 'tvs-models-v2.1.0';
+const MODEL_CACHE = 'tvs-models-v2.0.1';
 const MODEL_PATH = '/static/models/fashionclip/vision_model.onnx';
 const CORE = ['/', '/static/style.css', '/static/icon.svg', '/static/manifest.webmanifest', '/static/app.bundle.js'];
 self.addEventListener('install', (event) => { self.skipWaiting(); event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE))); });
