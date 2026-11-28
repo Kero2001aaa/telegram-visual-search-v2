@@ -155,7 +155,6 @@ SEARCH_MODES = {
 }
 
 
-class SearchBody(BaseModel):
 class ReferenceSearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
@@ -178,6 +177,7 @@ class ReferenceSearchBody(BaseModel):
         return value
 
 
+class SearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query_embedding: list[float] = Field(min_length=512, max_length=512)
     query_crop_embeddings: list[list[float]] = Field(default_factory=list, max_length=6)
