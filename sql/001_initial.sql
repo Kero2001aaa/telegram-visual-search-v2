@@ -133,3 +133,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_visual_assets_storage_key
     ON visual_assets(storage_key) WHERE storage_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_visual_assets_reference_status
     ON visual_assets(analysis_status, updated_at DESC) WHERE source_type='reference';
+
+
+-- Small, recompressed previews for cross-device result rendering. Original
+-- Telegram media remains in Telegram and is never copied to object storage.
+ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS preview_storage_key TEXT;

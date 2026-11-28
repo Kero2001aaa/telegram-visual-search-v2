@@ -85,3 +85,42 @@ def download_reference_object(object_key: str) -> tuple[bytes, str]:
 
 def delete_reference_object(object_key: str) -> None:
     _client().delete_object(Bucket=_bucket(), Key=object_key)
+
+
+
+def build_preview_object_key(asset_id: int, digest: str) -> str:
+    """Build an opaque key for a recompressed Telegram result preview."""
+    if not isinstance(asset_id, int) or asset_id <= 0:
+        raise ValueError("Invalid asset ID")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("Invalid SHA-256 digest")
+    return f"telegram-previews/{asset_id}/{digest.lower()}.jpg"
+
+
+def upload_preview_object(object_key: str, content: bytes) -> None:
+    if not content or len(content) > 256 * 1024:
+        raise ValueError("Preview must be between 1 byte and 256 KiB")
+    _client().put_object(
+        Bucket=_bucket(),
+        Key=object_key,
+        Body=content,
+        ContentType="image/jpeg",
+        CacheControl="private, no-store",
+        Metadata={"kind": "telegram-result-preview"},
+    )
+
+
+def download_preview_object(object_key: str) -> tuple[bytes, str]:
+    response = _client().get_object(Bucket=_bucket(), Key=object_key)
+    body = response["Body"]
+    try:
+        content = body.read(256 * 1024 + 1)
+    finally:
+        body.close()
+    if len(content) > 256 * 1024:
+        raise ValueError("Stored preview exceeds the allowed size")
+    return content, response.get("ContentType") or "application/octet-stream"
+
+
+def delete_preview_object(object_key: str) -> None:
+    _client().delete_object(Bucket=_bucket(), Key=object_key)

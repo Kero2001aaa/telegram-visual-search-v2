@@ -820,14 +820,26 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
       if (maxMessages !== 0 && processedInThisRun >= maxMessages) break;
     }
 
-    // Persist all index rows in one DB transaction before moving the Telegram cursor.
+    // Persist index rows first, then store only bounded recompressed previews.
+    // The cursor advances only after every preview succeeds, so a failed upload
+    // causes the page to be retried safely (asset upserts and preview keys are idempotent).
     if (pendingAssets.length) {
-      await api('/api/assets/ingest-batch', {
+      const ingestResult = await api('/api/assets/ingest-batch', {
         method: 'POST',
         body: { assets: pendingAssets.map((item) => item.assetPayload) },
       });
-      for (const item of pendingAssets) {
-        await localStore.putThumbnail(item.assetKey, item.thumbnailRecord);
+      if (!Array.isArray(ingestResult.asset_ids) || ingestResult.asset_ids.length !== pendingAssets.length) {
+        throw new Error('لم تُرجع قاعدة البيانات معرفات كل الصور المفهرسة');
+      }
+      for (let offset = 0; offset < pendingAssets.length; offset += 4) {
+        const chunk = pendingAssets.slice(offset, offset + 4);
+        await Promise.all(chunk.map(async (item, index) => {
+          const assetId = ingestResult.asset_ids[offset + index];
+          const form = new FormData();
+          form.append('file', item.thumbnailRecord.blob, 'preview.jpg');
+          await api(`/api/assets/${assetId}/preview`, { method: 'PUT', body: form });
+          await localStore.putThumbnail(item.assetKey, item.thumbnailRecord);
+        }));
       }
       counts.indexed += pendingAssets.length;
     }
@@ -1010,8 +1022,15 @@ async function renderResults(reference) {
     const image = document.createElement('img'); image.alt = `Telegram result ${item.chat_title || ''}`; image.loading = 'lazy';
     const thumbnailData = await localStore.getThumbnail(item.asset_key);
     const thumbnail = thumbnailData?.blob || thumbnailData;
-    if (thumbnail instanceof Blob) image.src = URL.createObjectURL(thumbnail);
-    else image.src = '/static/icon.svg';
+    if (thumbnail instanceof Blob) {
+      image.src = URL.createObjectURL(thumbnail);
+    } else {
+      image.onerror = () => {
+        image.onerror = null;
+        image.src = '/static/icon.svg';
+      };
+      image.src = `/api/assets/${encodeURIComponent(item.asset_id)}/preview`;
+    }
     const copy = document.createElement('div'); copy.className = 'result-copy';
     appendText(copy, 'h3', item.chat_title || 'Telegram message');
     appendText(copy, 'p', item.message_caption || 'لا يوجد نص مصاحب.');
