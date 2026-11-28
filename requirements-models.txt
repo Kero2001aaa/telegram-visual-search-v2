@@ -1,0 +1,8 @@
+# Laptop-only export/verification dependencies. Never install these in Render runtime.
+torch>=2.2
+open_clip_torch>=2.20.0
+safetensors>=0.4.3
+onnx>=1.16
+onnxruntime>=1.18
+numpy>=1.26
+huggingface_hub[cli]>=0.26
