@@ -19,3 +19,16 @@ def test_password_check_requires_nonempty_expected_secret():
     assert constant_time_password_check("correct", "correct")
     assert not constant_time_password_check("wrong", "correct")
     assert not constant_time_password_check("anything", "")
+
+
+def test_content_security_policy_allows_wasm_without_general_eval():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    csp = response.headers["content-security-policy"]
+    script_src = next(part for part in csp.split(";") if part.strip().startswith("script-src"))
+    assert "'wasm-unsafe-eval'" in script_src
+    assert "'unsafe-eval'" not in script_src
