@@ -78,6 +78,7 @@ test('model test UI shows phase progress, individual file progress, activity log
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing progress UI element: ${id}`);
   }
+  assert.ok(html.includes('class="model-card analysis-model-card"'));
   assert.ok(app.includes('function updateAnalysisTestProgress'));
   assert.ok(app.includes('formatElapsed(context.startedAt)'));
   assert.ok(app.includes('pushAnalysisTestActivity'));
