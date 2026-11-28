@@ -43,6 +43,8 @@ jobs:
           required = {
               "ort-wasm-simd-threaded.mjs": "text/javascript",
               "ort-wasm-simd-threaded.wasm": "application/wasm",
+              "ort-wasm-simd-threaded.jsep.mjs": "text/javascript",
+              "ort-wasm-simd-threaded.jsep.wasm": "application/wasm",
           }
           for filename, content_type in required.items():
               path = asset_dir / filename
