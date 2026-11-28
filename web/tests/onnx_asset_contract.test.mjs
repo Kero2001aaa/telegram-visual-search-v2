@@ -138,6 +138,7 @@ test('analysis records per-stage durations and exposes per-reference runtime in 
     assert.ok(analysis.includes(key), `Missing analysis timing: ${key}`);
   }
   assert.ok(app.includes('item.annotation_json?.performance || item.analysis?.performance'));
-  assert.ok(app.includes('زمن التحليل:'));
+  assert.ok(app.includes('زمن معالجة الصورة:'));
+  assert.ok(app.includes('reference_model_pipeline_ms'));
   assert.ok(app.includes('analysis.performance'));
 });
