@@ -83,7 +83,7 @@ async def get_reference_search_data(
                FROM visual_assets a
                JOIN visual_asset_embeddings e ON e.asset_id=a.id
                WHERE a.source_type='reference' AND a.reference_key=$1
-                 AND a.storage_key IS NOT NULL AND a.analysis_status='ready'
+                 AND a.storage_key IS NOT NULL AND a.analysis_status IN ('ready','failed')
                  AND e.model_key=$2 AND e.model_revision=$3
                  AND e.preprocessing_key=$4
                ORDER BY CASE WHEN e.embedding_kind='global' THEN 0 ELSE 1 END,
