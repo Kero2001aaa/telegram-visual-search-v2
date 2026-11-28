@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     app_password: str = ""
     cookie_signing_key: str = ""
     database_url: str = ""
+    reference_storage_endpoint: str = ""
+    reference_storage_region: str = "eu-central-1"
+    reference_storage_access_key_id: str = ""
+    reference_storage_secret_access_key: str = ""
+    reference_storage_bucket: str = "tvs-reference-images"
     cookie_name: str = "tvs_access"
     cookie_ttl_seconds: int = Field(default=12 * 60 * 60, ge=300, le=30 * 24 * 60 * 60)
 

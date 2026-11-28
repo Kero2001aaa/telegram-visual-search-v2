@@ -6,3 +6,4 @@ pydantic-settings==2.14.1
 cryptography==46.0.4
 Pillow>=11.0,<13
 python-multipart>=0.0.20,<1
+boto3>=1.36,<2

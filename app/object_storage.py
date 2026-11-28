@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from functools import lru_cache
+import re
+from uuid import UUID
+
+import boto3
+from botocore.config import Config
+
+from .config import get_settings
+
+
+def is_configured() -> bool:
+    settings = get_settings()
+    return all((
+        settings.reference_storage_endpoint,
+        settings.reference_storage_region,
+        settings.reference_storage_access_key_id,
+        settings.reference_storage_secret_access_key,
+        settings.reference_storage_bucket,
+    ))
+
+
+@lru_cache(maxsize=1)
+def _client():
+    settings = get_settings()
+    if not is_configured():
+        raise RuntimeError("Private reference storage is not configured")
+    return boto3.client(
+        "s3",
+        endpoint_url=settings.reference_storage_endpoint,
+        region_name=settings.reference_storage_region,
+        aws_access_key_id=settings.reference_storage_access_key_id,
+        aws_secret_access_key=settings.reference_storage_secret_access_key,
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+            retries={"max_attempts": 4, "mode": "standard"},
+            connect_timeout=8,
+            read_timeout=30,
+        ),
+    )
+
+
+def _bucket() -> str:
+    settings = get_settings()
+    if not settings.reference_storage_bucket:
+        raise RuntimeError("Private reference storage bucket is not configured")
+    return settings.reference_storage_bucket
+
+
+def build_reference_object_key(reference_key: str, digest: str, extension: str) -> str:
+    """Build a traversal-safe object key from a UUID and verified digest."""
+    normalized_id = str(UUID(reference_key))
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        raise ValueError("Invalid SHA-256 digest")
+    suffix = extension.lower()
+    if suffix not in {".jpg", ".png", ".webp"}:
+        raise ValueError("Unsupported reference image extension")
+    return f"references/{normalized_id}/{digest.lower()}{suffix}"
+
+
+def upload_reference_object(object_key: str, content: bytes, content_type: str) -> None:
+    if content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise ValueError("Unsupported reference image content type")
+    _client().put_object(
+        Bucket=_bucket(),
+        Key=object_key,
+        Body=content,
+        ContentType=content_type,
+        CacheControl="private, no-store",
+        Metadata={"kind": "reference-image"},
+    )
+
+
+def download_reference_object(object_key: str) -> tuple[bytes, str]:
+    response = _client().get_object(Bucket=_bucket(), Key=object_key)
+    body = response["Body"]
+    try:
+        content = body.read()
+    finally:
+        body.close()
+    return content, response.get("ContentType") or "application/octet-stream"
+
+
+def delete_reference_object(object_key: str) -> None:
+    _client().delete_object(Bucket=_bucket(), Key=object_key)
