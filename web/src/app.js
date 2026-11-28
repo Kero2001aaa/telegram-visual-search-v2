@@ -188,6 +188,11 @@ async function pollLaptopQueue() {
     const jobId = response.job.id;
     state.activeJobId = jobId;
     await localStore.putState('active-job', jobId);
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+    if (state.modaAvailable && !state.modaReady) {
+      notify('تعذر تحميل MODA من التخزين المحلي؛ سيتم تنفيذ المهمة باستخدام FashionCLIP فقط.', 'error');
+    }
     notify('استلم اللابتوب مهمة جديدة من الهاتف وبدأ تنفيذها.', 'success');
     await scanJob(jobId);
   } catch (error) {
