@@ -1,4 +1,4 @@
-const CACHE = 'tvs-shell-v2.1.2';
+const CACHE = 'tvs-shell-v2.1.3';
 const MODEL_CACHE = 'tvs-models-v2.0.1';
 const MODEL_PATH = '/static/models/fashionclip/vision_model.onnx';
 const CORE = ['/', '/static/style.css', '/static/icon.svg', '/static/manifest.webmanifest', '/static/app.bundle.js'];
@@ -15,10 +15,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.pathname.endsWith('.onnx')) return;
-  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
+  event.respondWith(fetch(event.request).then((response) => {
     if (response.ok && url.origin === self.location.origin) {
       const copy = response.clone(); caches.open(CACHE).then((cache) => cache.put(event.request, copy));
     }
     return response;
-  })));
+  }).catch(() => caches.match(event.request)));
 });
