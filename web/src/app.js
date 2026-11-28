@@ -43,6 +43,8 @@ const state = {
   hostHeartbeatTimer: null,
   hostPollTimer: null,
   hostStatusTimer: null,
+  referencePollBusy: false,
+  editingReferenceId: null,
 };
 
 function notify(message, type = '') {
@@ -70,6 +72,7 @@ async function api(path, options = {}) {
     body = JSON.stringify(body);
     headers['Content-Type'] = 'application/json';
   }
+  if (state.hostToken) headers['X-Host-Token'] = state.hostToken;
   const response = await fetch(path, {
     credentials: 'same-origin',
     cache: 'no-store',
@@ -161,17 +164,22 @@ async function refreshHostStatus() {
 }
 
 async function processPendingReferenceAnalyses() {
-  if (state.referenceAnalysisRunning || isMobileAnalysisDevice()) return;
-  const result = await api('/api/references');
-  const items = result.items || [];
-  if (!items.some((item) => item.analysis_status === 'pending')) return;
-  state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
-  renderReferences();
-  await analyzeReferences();
+  if (state.referenceAnalysisRunning || state.referencePollBusy || isMobileAnalysisDevice()) return;
+  state.referencePollBusy = true;
+  try {
+    const result = await api('/api/references');
+    const items = result.items || [];
+    if (!items.some((item) => item.analysis_status === 'pending')) return;
+    state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
+    renderReferences();
+    await analyzeReferences();
+  } finally {
+    state.referencePollBusy = false;
+  }
 }
 
 async function pollLaptopQueue() {
-  if (!state.hostToken || state.workerBusy) return;
+  if (!state.hostToken || state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) return;
   try {
     await processPendingReferenceAnalyses();
     if (!state.client || !(await state.client.checkAuthorization().catch(() => false))) return;
@@ -624,6 +632,61 @@ async function restoreReferences() {
   renderReferences();
 }
 
+
+function openReferenceEditor(item) {
+  if (!item?.asset_id) return notify('معرّف الصورة المرجعية غير متاح. حدّث القائمة ثم أعد المحاولة.', 'error');
+  state.editingReferenceId = item.id;
+  $('reference-edit-json').value = JSON.stringify(item.annotation_json || {
+    caption: '',
+    attributes: item.attributes_json || {},
+    provenance: { annotator_type: 'human', human_approved: false },
+  }, null, 2);
+  $('reference-edit-dialog').showModal();
+}
+
+async function saveReferenceEditor(event) {
+  event.preventDefault();
+  const item = state.references.find((reference) => reference.id === state.editingReferenceId);
+  if (!item?.asset_id) {
+    $('reference-edit-dialog').close();
+    return notify('الصورة المرجعية لم تعد متاحة.', 'error');
+  }
+  let annotation;
+  try {
+    annotation = JSON.parse($('reference-edit-json').value);
+    if (!annotation || typeof annotation !== 'object' || Array.isArray(annotation)) {
+      throw new Error('يجب أن يكون التحليل JSON object.');
+    }
+  } catch (error) {
+    return notify('صيغة JSON غير صحيحة: ' + error.message, 'error');
+  }
+  const attributes = {
+    ...(item.attributes_json || {}),
+    ...(annotation.attributes && typeof annotation.attributes === 'object' ? annotation.attributes : {}),
+  };
+  annotation.provenance = {
+    ...(annotation.provenance || {}),
+    annotator_type: 'human',
+    human_approved: true,
+    edited_at: new Date().toISOString(),
+  };
+  try {
+    await api(`/api/assets/${item.asset_id}/annotation`, {
+      method: 'PUT',
+      body: { annotation, attributes },
+    });
+    item.annotation_json = annotation;
+    item.attributes_json = attributes;
+    item.target_audience_analysis = attributes.target_audience_analysis || item.target_audience_analysis;
+    $('reference-edit-dialog').close();
+    state.editingReferenceId = null;
+    renderReferences();
+    notify('تم حفظ تعديل التحليل يدويًا دون تشغيل نموذج على الهاتف.', 'success');
+  } catch (error) {
+    notify('تعذر حفظ التعديل: ' + error.message, 'error');
+  }
+}
+
 function renderReferences() {
   const target = $('reference-list');
   target.replaceChildren();
@@ -662,6 +725,10 @@ function renderReferences() {
     copy.append(name, detail);
     const actions = document.createElement('div');
     actions.className = 'actions';
+    const edit = document.createElement('button');
+    edit.className = 'secondary';
+    edit.textContent = 'تعديل التحليل';
+    edit.addEventListener('click', () => openReferenceEditor(item));
     const remove = document.createElement('button');
     remove.className = 'danger-ghost';
     remove.textContent = 'حذف';
@@ -676,7 +743,7 @@ function renderReferences() {
         notify(error.message || 'تعذر حذف الصورة المرجعية', 'error');
       }
     });
-    actions.append(remove);
+    actions.append(edit, remove);
     card.append(image, copy, actions);
     target.append(card);
   }
@@ -697,9 +764,11 @@ function renderReferences() {
     || !item.target_audience_analysis
     || (state.safetyAvailable && !item.safety_analysis)
   ));
-  $('analyze-references').disabled = isMobileAnalysisDevice()
-    || state.referenceAnalysisRunning
-    || !hasPendingReferenceAnalysis;
+  $('analyze-references').textContent = isMobileAnalysisDevice()
+    ? 'طلب إعادة التحليل من اللابتوب'
+    : 'تحليل الصور وإنشاء embeddings';
+  $('analyze-references').disabled = state.referenceAnalysisRunning
+    || (isMobileAnalysisDevice() ? state.references.length === 0 : !hasPendingReferenceAnalysis);
   updateSearchButton();
 }
 
@@ -748,7 +817,7 @@ function createModelEmbeddings(reference) {
 
 async function analyzeReferences() {
   if (isMobileAnalysisDevice()) {
-    const pending = state.references.filter((item) => item.analysis_status !== 'ready');
+    const pending = state.references;
     for (const item of pending) {
       await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
         method: 'PATCH', body: { status: 'pending', error: null },
@@ -1112,10 +1181,18 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
 }
 
 async function scanJob(jobId) {
-  if (state.workerBusy) throw new Error('اللابتوب ينفّذ مهمة أخرى بالفعل.');
+  if (state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) {
+    throw new Error('اللابتوب ينفّذ عملية تحليل أخرى بالفعل.');
+  }
   if (!state.client || !(await state.client.checkAuthorization())) throw new Error('جلسة Telegram غير متصلة. أعد الاتصال أولًا.');
   state.workerBusy = true;
-  const jobResult = await api(`/api/jobs/${jobId}`);
+  let jobResult;
+  try {
+    jobResult = await api(`/api/jobs/${jobId}`);
+  } catch (error) {
+    state.workerBusy = false;
+    throw error;
+  }
   const job = jobResult.job;
   const checkpointByChat = new Map(job.chats.map((item) => [String(item.chat_id), item]));
   const chats = job.selected_chat_ids.map((id) => state.dialogs.find((item) => item.id === String(id)) || { id: String(id), title: `Chat ${id}` });
@@ -1409,6 +1486,9 @@ async function sendFeedback(referenceKey, item, rating) {
 }
 
 async function deepInspect(item, reference) {
+  if (isMobileAnalysisDevice()) {
+    return notify('التحليل التفصيلي لصورة النتيجة يتم من اللابتوب فقط.', 'error');
+  }
   if (!state.client) return notify('سجّل اتصال Telegram أولًا لتحليل الصورة الأصلية.', 'error');
   try {
     notify(`جارٍ تنزيل الصورة من ${item.chat_title} للتحليل محليًا…`);
@@ -1667,6 +1747,12 @@ async function releaseModels() {
 
 function bindEvents() {
   $('unlock-form').addEventListener('submit', unlockApp);
+  $('reference-edit-form').addEventListener('submit', saveReferenceEditor);
+  $('reference-edit-cancel').addEventListener('click', (event) => {
+    event.preventDefault();
+    state.editingReferenceId = null;
+    $('reference-edit-dialog').close();
+  });
   $('qr-button').addEventListener('click', startQrLogin);
   $('refresh-chats').addEventListener('click', refreshChatButton);
   $('forget-session').addEventListener('click', forgetTelegramSession);
@@ -1809,7 +1895,8 @@ async function initialize() {
     $('workspace').classList.add('hidden');
     $('unlock-panel').classList.remove('hidden');
   }
-  $('start-scan').disabled = !state.client;
+  $('start-scan').disabled = state.selectedChats.size === 0
+    || (!state.client && !isMobileAnalysisDevice());
   $('run-search').disabled = true;
 }
 

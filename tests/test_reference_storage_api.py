@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.main import app, get_pool, require_access
+from app.main import app, get_pool, require_access, require_processing_host
 
 
 def png_bytes() -> bytes:
@@ -17,6 +17,7 @@ def png_bytes() -> bytes:
 
 def client_with_test_dependencies():
     app.dependency_overrides[require_access] = lambda: None
+    app.dependency_overrides[require_processing_host] = lambda: "test-host"
     app.dependency_overrides[get_pool] = lambda: object()
     return TestClient(app)
 

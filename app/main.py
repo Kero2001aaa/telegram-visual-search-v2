@@ -624,7 +624,9 @@ MAX_TELEGRAM_PREVIEW_HEIGHT = 420
 
 
 @app.put("/api/assets/{asset_id}/preview", dependencies=[Depends(require_access)])
-async def upload_telegram_asset_preview(asset_id: int, pool: Pool, file: UploadFile = File(...)):
+async def upload_telegram_asset_preview(
+    asset_id: int, pool: Pool, token_hash: HostToken, file: UploadFile = File(...)
+):
     if asset_id <= 0:
         raise HTTPException(status_code=400, detail="معرّف الصورة غير صالح")
     if not object_storage.is_configured():
@@ -704,7 +706,7 @@ async def read_telegram_asset_preview(asset_id: int, pool: Pool):
 
 
 @app.post("/api/assets/ingest", dependencies=[Depends(require_access)])
-async def ingest_asset(body: IngestBody, pool: Pool):
+async def ingest_asset(body: IngestBody, pool: Pool, token_hash: HostToken):
     try:
         asset_id = await db.upsert_asset_and_embeddings(pool, body.model_dump())
     except ValueError as error:
@@ -718,7 +720,7 @@ async def ingest_asset(body: IngestBody, pool: Pool):
 
 
 @app.post("/api/assets/ingest-batch", dependencies=[Depends(require_access)])
-async def ingest_assets_batch(body: BatchIngestBody, pool: Pool):
+async def ingest_assets_batch(body: BatchIngestBody, pool: Pool, token_hash: HostToken):
     try:
         asset_ids = await db.upsert_assets_batch(pool, [item.model_dump() for item in body.assets])
     except Exception:
@@ -923,7 +925,7 @@ async def read_job(job_id: UUID, pool: Pool):
 
 
 @app.put("/api/jobs/{job_id}/checkpoint", dependencies=[Depends(require_access)])
-async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool):
+async def update_checkpoint(job_id: UUID, body: CheckpointBody, pool: Pool, token_hash: HostToken):
     try:
         await db.checkpoint_chat(pool, job_id, body.model_dump())
     except LookupError:

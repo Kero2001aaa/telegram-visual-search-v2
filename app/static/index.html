@@ -144,6 +144,18 @@
       <footer class="app-footer"><span>TVS v2.1.0</span><span>الصور المرجعية محفوظة سحابيًا · التحليل على اللابتوب</span><button id="lock-button" class="link-button">قفل التطبيق</button></footer>
     </div>
   </main>
+  <dialog id="reference-edit-dialog">
+    <form id="reference-edit-form" method="dialog" class="stack">
+      <h3>تعديل تحليل الصورة المرجعية</h3>
+      <p class="muted">عدّل JSON التحليل والسمات يدويًا. هذا التعديل لا يشغّل أي نموذج.</p>
+      <label for="reference-edit-json">تحليل الصورة (JSON)</label>
+      <textarea id="reference-edit-json" rows="16" spellcheck="false" required></textarea>
+      <div class="dialog-actions">
+        <button id="reference-edit-cancel" class="secondary" value="cancel">إلغاء</button>
+        <button class="primary" type="submit" value="save">حفظ التعديلات</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="input-dialog"><form method="dialog"><h3 id="dialog-title">تأكيد</h3><p id="dialog-message" class="muted"></p><label id="dialog-label" for="dialog-input">كلمة المرور</label><input id="dialog-input" type="password" autocomplete="off"><div class="dialog-actions"><button id="dialog-cancel" class="secondary" value="cancel">إلغاء</button><button id="dialog-confirm" class="primary" value="confirm">تأكيد</button></div></form></dialog>
   <script src="/static/app.bundle.js" defer></script>
 </body>

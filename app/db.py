@@ -529,9 +529,10 @@ async def create_reference_asset(
 async def list_reference_assets(pool: asyncpg.Pool) -> list[dict[str, Any]]:
     async with pool.acquire() as connection:
         rows = await connection.fetch(
-            """SELECT a.reference_key AS id,
+            """SELECT a.reference_key AS id, a.id AS asset_id,
                       COALESCE(a.original_filename, a.asset_key) AS name,
                       a.mime_type, a.width, a.height, a.byte_size, a.sha256,
+                      a.annotation_json, a.attributes_json,
                       a.analysis_status, a.analysis_error, a.created_at AS added_at,
                       a.attributes_json->'safety_analysis' AS safety_analysis,
                       a.attributes_json->'target_audience_analysis' AS target_audience_analysis,
@@ -552,13 +553,13 @@ async def list_reference_assets(pool: asyncpg.Pool) -> list[dict[str, Any]]:
     result = []
     for row in rows:
         item = dict(row)
-        for key in ("safety_analysis", "target_audience_analysis"):
+        for key in ("annotation_json", "attributes_json", "safety_analysis", "target_audience_analysis"):
             value = item.get(key)
             if isinstance(value, str):
                 try:
                     item[key] = json.loads(value)
                 except json.JSONDecodeError:
-                    item[key] = None
+                    item[key] = {} if key.endswith("_json") else None
         result.append(item)
     return result
 
