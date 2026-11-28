@@ -4,6 +4,8 @@ import QRCode from 'qrcode';
 import { embedFashionImage, releaseFashionClip } from './inference_fashionclip.js';
 import { analyzeFashionImage, releaseAnalysisModels } from './image_analysis.js';
 import { decryptVault, encryptVault, localStore } from './local_store.js';
+import { DiagnosticWebSocketTransport } from './telegram_transport.js';
+import { bytesToBase64Url, describeTelegramError, formatQrExpiry } from './telegram_diagnostics.mjs';
 
 
 const $ = (id) => document.getElementById(id);
@@ -186,38 +188,15 @@ async function buildClient(apiId, apiHash, session = '') {
   if (!Number.isInteger(id) || id <= 0 || !apiHash || apiHash.length < 20) {
     throw new Error('أدخل Telegram API ID وAPI HASH الصحيحين من my.telegram.org');
   }
-  installSocketDiagnostics();
-  diagLog('creating client');
   const client = new TelegramClient(new StringSession(session), id, apiHash, {
-    connectionRetries: 2,
+    connectionRetries: 5,
     requestRetries: 2,
-    timeout: 10,
-    useWSS: true,
+    timeout: 20,
+    transport: new DiagnosticWebSocketTransport(),
     autoReconnect: true,
+    reconnectRetries: 5,
   });
-  try {
-    client.setLogLevel('debug');
-    client._log.handler = ({ level, message, error }) => {
-      diagLog(`${level}: ${String(message).slice(0, 110)}${error ? ` | ${error.message || error}` : ''}`);
-    };
-  } catch (logError) {
-    diagLog(`log hook failed: ${logError && logError.message}`);
-  }
-  diagLog(`env wasm=${typeof WebAssembly} subtle=${!!(globalThis.crypto && globalThis.crypto.subtle)} bigint=${typeof BigInt}`);
-  let timer;
-  const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('تعذر الاتصال بخوادم Telegram خلال 25 ثانية. انسخ السطور الظاهرة تحت الزر وأرسلها.')), 25000);
-  });
-  try {
-    await Promise.race([client.connect(), deadline]);
-    diagLog('connected to Telegram');
-  } catch (error) {
-    diagLog(`connect failed: ${error && error.message ? error.message : error}`);
-    client.disconnect().catch(() => {});
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+  await client.connect();
   return client;
 }
 
@@ -263,42 +242,75 @@ function renderDisconnected() {
 async function startQrLogin() {
   const button = $('qr-button');
   busy(button, true, 'جارٍ إنشاء اتصال…');
+  let qrReceived = false;
+
   try {
     const apiId = $('api-id').value.trim();
     const apiHash = $('api-hash').value.trim();
-    diagLog(`UA ${navigator.userAgent.slice(0, 90)}`);
     const client = await buildClient(apiId, apiHash, '');
     state.client = client;
     state.apiId = Number(apiId);
     state.apiHash = apiHash;
+
+    // Do not tell the user to scan until Telegram has actually returned a token.
     $('qr-area').classList.remove('hidden');
-    $('qr-status').textContent = 'تم إنشاء الاتصال. امسح الرمز من تطبيق Telegram.';
+    const canvas = $('qr-canvas');
+    const context = canvas.getContext('2d');
+    context?.clearRect(0, 0, canvas.width, canvas.height);
+    $('qr-status').textContent = 'اتصل التطبيق بتليجرام. جارٍ طلب رمز تسجيل الدخول…';
+
+    if (typeof client.onError === 'function') {
+      client.onError((error) => {
+        console.error('[TG_CLIENT_ERROR]', describeTelegramError(error));
+      });
+    }
+
     const user = await client.signInUserWithQrCode(
       { apiId: Number(apiId), apiHash },
       {
         qrCode: async (code) => {
-          const token = code.token.toString('base64url');
-          const loginUrl = `tg://login?token=${token}`;
-          await QRCode.toCanvas($('qr-canvas'), loginUrl, {
-            width: 224, margin: 1, color: { dark: '#101827', light: '#ffffff' },
-          });
-          $('qr-status').textContent = 'بانتظار مسح الرمز والموافقة من الجهاز المسجل…';
-          diagLog('QR token received');
-          busy(button, true, 'بانتظار الموافقة…');
+          try {
+            const token = bytesToBase64Url(code?.token);
+            const loginUrl = `tg://login?token=${token}`;
+            await QRCode.toCanvas(canvas, loginUrl, {
+              width: 224, margin: 1, color: { dark: '#101827', light: '#ffffff' },
+            });
+            qrReceived = true;
+            const expiry = formatQrExpiry(code.expires);
+            $('qr-status').textContent = [
+              'امسح الرمز من Telegram: Settings → Devices → Link Desktop Device',
+              expiry,
+              'سيتم تحديث الرمز تلقائيًا عند اقتراب انتهاء صلاحيته.',
+            ].filter(Boolean).join(' ');
+            busy(button, true, 'بانتظار الموافقة…');
+            console.info('[TG_QR_RECEIVED]', {
+              tokenBytes: code.token.byteLength ?? code.token.length,
+              expiresAt: Number(code.expires) || null,
+            });
+          } catch (error) {
+            console.error('[TG_QR_RENDER_ERROR]', describeTelegramError(error));
+            $('qr-status').textContent = `وصل رمز Telegram لكن تعذر عرضه: ${describeTelegramError(error).message}`;
+            throw error;
+          }
         },
         password: async (hint) => {
-          $('qr-status').textContent = hint ? `أدخل كلمة مرور التحقق بخطوتين · التلميح: ${hint}` : 'أدخل كلمة مرور التحقق بخطوتين';
+          $('qr-status').textContent = hint
+            ? `أدخل كلمة مرور التحقق بخطوتين · التلميح: ${hint}`
+            : 'أدخل كلمة مرور التحقق بخطوتين';
           const value = await askUser('تحقق بخطوتين', 'Telegram يطلب كلمة مرور التحقق الإضافية.', 'كلمة مرور 2FA');
           if (value === null) throw new Error('ألغيت إدخال كلمة مرور التحقق بخطوتين');
           return value;
         },
         onError: async (error) => {
-          $('qr-status').textContent = error?.message || 'فشل تسجيل الدخول';
-          notify(`Telegram: ${error?.message || 'فشل تسجيل الدخول عبر QR'}`, 'error');
+          const details = describeTelegramError(error);
+          console.error('[TG_QR_AUTH_ERROR]', details);
+          $('qr-status').textContent = `فشل التحقق من Telegram: ${details.errorMessage || details.message}`;
+          notify(`Telegram: ${details.errorMessage || details.message}`, 'error');
           return true;
         },
       },
     );
+
     state.telegramUser = user || await client.getMe();
     await persistTelegramVault();
     renderConnected();
@@ -306,12 +318,27 @@ async function startQrLogin() {
     notify('تم تسجيل Telegram وحفظ الجلسة محليًا بصورة مشفّرة.', 'success');
     await loadDialogs();
   } catch (error) {
-    if (state.client && !(await state.client.checkAuthorization().catch(() => false))) {
-      await state.client.disconnect().catch(() => {});
+    const details = describeTelegramError(error);
+    console.error('[TG_QR_LOGIN_FAILED]', details);
+
+    const activeClient = state.client;
+    const authorized = activeClient
+      ? await activeClient.checkAuthorization().catch(() => false)
+      : false;
+
+    if (activeClient && !authorized) {
+      console.info('[TG_LOGIN_CLEANUP]', { reason: 'login failed; client is not authorized' });
+      await activeClient.disconnect().catch((disconnectError) => {
+        console.error('[TG_DISCONNECT_ERROR]', describeTelegramError(disconnectError));
+      });
       state.client = null;
     }
-    $('qr-area').classList.add('hidden');
-    notify(error.message || 'تعذر تسجيل الدخول عبر QR', 'error');
+
+    $('qr-area').classList.remove('hidden');
+    $('qr-status').textContent = qrReceived
+      ? `تعذر إكمال تسجيل الدخول بعد عرض الرمز: ${details.errorMessage || details.message}`
+      : `لم يصل رمز QR من Telegram: ${details.errorMessage || details.message}. راجع [TG_WS_CLOSE] في سجل Console لمعرفة سبب إغلاق الاتصال.`;
+    notify(`تعذر تسجيل الدخول عبر QR: ${details.errorMessage || details.message}`, 'error');
   } finally {
     busy(button, false);
   }
