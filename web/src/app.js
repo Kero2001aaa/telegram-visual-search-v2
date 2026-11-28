@@ -89,6 +89,9 @@ async function releaseImageSafetyModel(...args) {
 async function analyzeFashionImage(...args) {
   return (await analysisModule()).analyzeFashionImage(...args);
 }
+async function getAnalysisRuntimeStatus(...args) {
+  return (await analysisModule()).getAnalysisRuntimeStatus(...args);
+}
 async function releaseAnalysisModels(...args) {
   return (await analysisModule()).releaseAnalysisModels(...args);
 }
@@ -834,10 +837,17 @@ function renderReferences() {
     const name = document.createElement('b');
     name.textContent = item.name || item.id;
     const detail = document.createElement('small');
-    if (item.embedding_ready) detail.textContent = 'تحليل مكتمل · الفهرس البصري جاهز';
-    else if (item.analysis_status === 'processing') detail.textContent = 'بدأ التحليل سابقًا؛ يمكن استئنافه على اللابتوب';
-    else if (item.analysis_status === 'failed') detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
-    else detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
+    if (item.analysis_status === 'failed' && item.embedding_ready) {
+      detail.textContent = `متجه البحث جاهز · التحليل التفصيلي فشل: ${item.analysis_error || 'يمكن إعادة المحاولة'}`;
+    } else if (item.analysis_status === 'failed') {
+      detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
+    } else if (item.analysis_status === 'processing') {
+      detail.textContent = 'التحليل التفصيلي يعمل على اللابتوب…';
+    } else if (item.embedding_ready) {
+      detail.textContent = 'التحليل التفصيلي مكتمل · الفهرس البصري جاهز';
+    } else {
+      detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
+    }
     const metadata = [];
     const audience = item.target_audience_analysis?.category;
     if (audience && audience !== 'unknown') metadata.push('فئة الملابس: ' + audience);
@@ -885,7 +895,8 @@ function renderReferences() {
     select.value = selected;
   }
   const hasPendingReferenceAnalysis = state.references.some((item) => (
-    !referenceHasModel(item, 'fashionclip2_vision_512_v1')
+    item.analysis_status === 'failed'
+    || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
     || !item.target_audience_analysis
     || (state.safetyAvailable && !item.safety_analysis)
@@ -966,6 +977,7 @@ async function analyzeReferences() {
   state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   const pending = state.references.filter((item) => (
     item.analysis_status === 'pending'
+    || item.analysis_status === 'failed'
     || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
     || !item.target_audience_analysis
@@ -1052,14 +1064,18 @@ async function analyzeReferences() {
             embeddings: createModelEmbeddings(item),
           },
         });
-        item.analysis_status = 'ready';
+        const detailedAnalysisFailed = Boolean(analysis.analysis_error);
+        item.analysis_status = detailedAnalysisFailed ? 'failed' : 'ready';
         item.embedding_ready = true;
         item.embedding_models = Array.from(new Set([
           ...(item.embedding_models || []),
           embedding.model_key,
           ...(modaEmbedding ? [modaEmbedding.model_key] : []),
         ]));
-        item.analysis_error = null;
+        item.analysis_error = detailedAnalysisFailed
+          ? String(analysis.analysis_error).slice(0, 1000)
+          : null;
+        if (detailedAnalysisFailed) failed += 1;
       } catch (error) {
         failed += 1;
         item.analysis_status = 'failed';
@@ -1090,6 +1106,48 @@ async function analyzeReferences() {
     $('reference-progress').classList.add('hidden');
     busy(button, false);
     renderReferences();
+  }
+}
+
+
+async function testAnalysisModels() {
+  const button = $('test-analysis-models');
+  const status = $('analysis-runtime-status');
+  if (isMobileAnalysisDevice()) return notify('اختبار Florence-2 وSigLIP متاح من اللابتوب فقط.', 'error');
+  const reference = state.references.find((item) => item.asset_id);
+  if (!reference) return notify('أضف صورة مرجعية واحدة على الأقل قبل اختبار النماذج.', 'error');
+
+  busy(button, true, 'اختبار Florence-2 وSigLIP…');
+  status.textContent = 'جارٍ تشغيل اختبار استدلال فعلي على صورة مرجعية…';
+  try {
+    const response = await fetch(
+      `/api/references/${encodeURIComponent(reference.id)}/image`,
+      { credentials: 'same-origin', cache: 'no-store' },
+    );
+    if (!response.ok) throw new Error(`تعذر تحميل صورة الاختبار: HTTP ${response.status}`);
+    const blob = await response.blob();
+    const analysis = await analyzeFashionImage(blob, {
+      deep: true,
+      facets: true,
+      makeCropEmbeddings: false,
+      regionFacets: false,
+    });
+    const florenceReady = Object.keys(analysis.florence || {}).length > 0;
+    const siglipReady = Object.values(analysis.facets || {}).some(
+      (values) => Array.isArray(values) && values.length > 0,
+    );
+    if (!florenceReady || !siglipReady) {
+      throw new Error('لم يُرجع أحد النموذجين نتائج استدلال صالحة.');
+    }
+    const runtime = await getAnalysisRuntimeStatus();
+    const deviceLabel = runtime.device === 'webgpu' ? 'WebGPU' : 'WASM CPU';
+    status.textContent = `نجح الاختبار الفعلي · Florence-2 + SigLIP · ${deviceLabel}${runtime.webgpu_fallback_used ? ' · تم التحويل التلقائي إلى WASM' : ''} · ملفات Runtime محلية`;
+    notify('نجح اختبار التحميل والاستدلال الفعلي لـFlorence-2 وSigLIP.', 'success');
+  } catch (error) {
+    status.textContent = 'فشل الاختبار الفعلي: ' + (error.message || 'خطأ غير معروف');
+    notify('تعذر تشغيل اختبار Florence-2 وSigLIP: ' + error.message, 'error');
+  } finally {
+    busy(button, false);
   }
 }
 
@@ -1930,6 +1988,7 @@ function bindEvents() {
     event.target.value = '';
   });
   $('analyze-references').addEventListener('click', analyzeReferences);
+  $('test-analysis-models').addEventListener('click', testAnalysisModels);
   $('clear-references').addEventListener('click', async () => {
     const confirmation = await askUser(
       'حذف كل الصور المرجعية',

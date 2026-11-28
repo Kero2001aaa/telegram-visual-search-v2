@@ -101,6 +101,40 @@ def test_upsert_asset_replaces_old_crop_vectors_for_same_model():
     assert len(inserts) == 1
 
 
+
+def test_reference_embedding_remains_indexed_when_deep_analysis_fails():
+    connection = _Connection()
+    payload = {
+        "asset_key": "ref:123e4567-e89b-12d3-a456-426614174000",
+        "source_type": "reference",
+        "reference_key": "123e4567-e89b-12d3-a456-426614174000",
+        "annotation": {
+            "analysis_error": "Florence-2 runtime could not initialize",
+            "attributes": {"annotation_state": "embedding_only_analysis_failed"},
+        },
+        "embeddings": [{
+            "model_key": "fashionclip2_vision_512_v1",
+            "model_revision": "main",
+            "preprocessing_key": "fashionclip224_center_v1",
+            "embedding_kind": "global",
+            "crop_index": -1,
+            "vector": [1.0] + [0.0] * 511,
+        }],
+    }
+
+    result = asyncio.run(db._upsert_asset_on_connection(connection, payload))
+
+    assert result == 42
+    upsert_sql = connection.fetchrow_calls[0][0]
+    assert "THEN 'failed'" in upsert_sql
+    assert "EXCLUDED.annotation_json->>'analysis_error'" in upsert_sql
+    assert "THEN 'ready'" in upsert_sql
+    deletes = [query for query, _ in connection.execute_calls if "DELETE FROM visual_asset_embeddings" in query]
+    inserts = [query for query, _ in connection.execute_calls if "INSERT INTO visual_asset_embeddings" in query]
+    assert len(deletes) == 1
+    assert len(inserts) == 1
+
+
 def test_batch_upsert_uses_one_connection_and_one_transaction(monkeypatch):
     connection = _Connection()
     pool = _Pool(connection)
@@ -181,6 +215,7 @@ def test_reference_search_loads_saved_global_and_crop_vectors_for_one_model():
     assert result["query_attributes"]["garment_categories"] == ["dress"]
     query, args = connection.fetch_calls[0]
     assert "a.storage_key IS NOT NULL" in query
+    assert "AND a.analysis_status" not in query
     assert "e.model_key=$2" in query
     assert args[1] == "fashionclip2_vision_512_v1"
 
