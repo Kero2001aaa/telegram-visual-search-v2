@@ -65,7 +65,8 @@
       <section id="tab-library" class="tab-panel hidden">
         <div class="section-head"><div><div class="eyebrow">QUERY IMAGES</div><h2>صور المرجع</h2></div><span class="badge neutral">تخزين محلي</span></div>
         <p class="muted">ارفع صورة أو أكثر. يجهّز التطبيق لكل صورة وصفًا تفصيليًا ومناطق الملابس وOCR وسمات بصرية، ثم ينشئ embedding حقيقيًا من FashionCLIP.</p>
-        <label class="upload-zone" for="reference-files"><span class="upload-icon">＋</span><b>إضافة صور مرجعية</b><small>JPG · PNG · WEBP · حتى 8MB للصورة</small><input id="reference-files" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+        <label class="upload-zone" for="reference-files"><span class="upload-icon">＋</span><b>إضافة صور مرجعية من هذا الجهاز</b><small>JPG · PNG · WEBP · حتى 8MB للصورة</small><input id="reference-files" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+        <div class="notice">الصور الأصلية تُحفظ في تخزين خاص مشترك بين الموبايل واللابتوب. يمكنك رفع الصور من أي جهاز؛ التحليل البصري الثقيل وإنشاء الفهرس يتم من اللابتوب. الصور التي لم تُحلّل تظل محفوظة وتنتظر.</div>
         <div id="reference-list" class="reference-list"><p class="empty-state">لم تتم إضافة صور حتى الآن.</p></div>
         <div class="actions"><button id="analyze-references" class="primary" disabled>تحليل الصور وإنشاء embeddings</button><button id="clear-references" class="danger-ghost">مسح الصور المرجعية</button></div>
         <div class="progress-wrap hidden" id="reference-progress"><div class="progress-meta"><span id="reference-progress-label">تحليل الصور…</span><b id="reference-progress-count">0/0</b></div><div class="progress"><span id="reference-progress-bar"></span></div></div>

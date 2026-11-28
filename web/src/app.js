@@ -429,8 +429,28 @@ function updateSearchButton() {
   $('run-search').disabled = !hasReference || !state.selectedChats.size;
 }
 
+function isMobileAnalysisDevice() {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 async function restoreReferences() {
-  state.references = await localStore.getReferences();
+  const initial = await api('/api/references');
+  const known = new Set((initial.items || []).map((item) => item.id));
+  const legacy = await localStore.getReferences();
+  for (const item of legacy) {
+    if (known.has(item.id) || !(item.blob instanceof Blob)) continue;
+    const form = new FormData();
+    form.append('file', item.blob, item.name || 'reference.jpg');
+    form.append('reference_key', item.id);
+    await api('/api/references', { method: 'POST', body: form });
+    known.add(item.id);
+  }
+  if (legacy.length) await localStore.clearReferences();
+  const refreshed = await api('/api/references');
+  state.references = (refreshed.items || []).map((item) => ({
+    ...item, analysis: null, embedding: null,
+  }));
   renderReferences();
 }
 
@@ -438,54 +458,81 @@ function renderReferences() {
   const target = $('reference-list');
   target.replaceChildren();
   if (!state.references.length) {
-    const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'لم تتم إضافة صور حتى الآن.'; target.append(empty);
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'لم تتم إضافة صور حتى الآن.';
+    target.append(empty);
   }
   for (const item of state.references) {
-    const card = document.createElement('article'); card.className = 'reference-item';
-    const image = document.createElement('img'); image.src = URL.createObjectURL(item.blob); image.alt = item.name; image.loading = 'lazy';
-    const copy = document.createElement('div'); copy.className = 'reference-copy';
-    const name = document.createElement('b'); name.textContent = item.name;
+    const card = document.createElement('article');
+    card.className = 'reference-item';
+    const image = document.createElement('img');
+    image.src = \`/api/references/\${encodeURIComponent(item.id)}/image\`;
+    image.alt = item.name || 'Reference image';
+    image.loading = 'lazy';
+    const copy = document.createElement('div');
+    copy.className = 'reference-copy';
+    const name = document.createElement('b');
+    name.textContent = item.name || item.id;
     const detail = document.createElement('small');
-    detail.textContent = item.analysis?.analysis_error
-      ? `تحليل جزئي — إعادة المحاولة متاحة · ${item.embedding ? 'Embedding جاهز' : 'Embedding غير جاهز'}`
-      : item.analysis ? `تحليل مكتمل · ${item.embedding ? 'Embedding جاهز' : 'Embedding غير جاهز'}` : 'بانتظار التحليل';
+    if (item.embedding_ready) detail.textContent = 'تحليل مكتمل · الفهرس البصري جاهز';
+    else if (item.analysis_status === 'processing') detail.textContent = 'اللابتوب يحلل الصورة حاليًا';
+    else if (item.analysis_status === 'failed') detail.textContent = \`فشل التحليل · \${item.analysis_error || 'إعادة المحاولة متاحة'}\`;
+    else detail.textContent = 'تم الحفظ سحابيًا · بانتظار تحليل اللابتوب';
     copy.append(name, detail);
-    const actions = document.createElement('div'); actions.className = 'actions';
-    const remove = document.createElement('button'); remove.className = 'danger-ghost'; remove.textContent = 'حذف';
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const remove = document.createElement('button');
+    remove.className = 'danger-ghost';
+    remove.textContent = 'حذف';
     remove.addEventListener('click', async () => {
       try {
-        await api(`/api/references/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        await api(\`/api/references/\${encodeURIComponent(item.id)}\`, { method: 'DELETE' });
         await localStore.deleteReference(item.id);
         state.references = state.references.filter((ref) => ref.id !== item.id);
         renderReferences();
-        notify('تم حذف الصورة المرجعية وبياناتها المتجهية من الخادم وهذا الجهاز.', 'success');
-      } catch (error) { notify(error.message || 'تعذر حذف الصورة المرجعية', 'error'); }
+        notify('تم حذف الصورة الأصلية وبياناتها المرجعية من التخزين المشترك.', 'success');
+      } catch (error) {
+        notify(error.message || 'تعذر حذف الصورة المرجعية', 'error');
+      }
     });
-    actions.append(remove); card.append(image, copy, actions); target.append(card);
+    actions.append(remove);
+    card.append(image, copy, actions);
+    target.append(card);
   }
+
   const select = $('query-reference');
   const selected = select.value;
   select.replaceChildren(new Option('اختر صورة تم تحليلها', ''));
-  for (const ref of state.references.filter((item) => item.embedding)) {
-    select.add(new Option(ref.name, ref.id));
+  for (const ref of state.references.filter((item) => item.embedding_ready || item.embedding)) {
+    select.add(new Option(ref.name || ref.id, ref.id));
   }
-  if (state.references.some((item) => item.id === selected && item.embedding)) select.value = selected;
-  $('analyze-references').disabled = !state.references.some((item) => !item.embedding || !item.analysis || item.analysis?.analysis_error);
+  if (state.references.some((item) => item.id === selected && (item.embedding_ready || item.embedding))) {
+    select.value = selected;
+  }
+  $('analyze-references').disabled = isMobileAnalysisDevice()
+    || !state.references.some((item) => !item.embedding_ready && item.analysis_status !== 'processing');
   updateSearchButton();
 }
 
 async function addReferenceFiles(files) {
   for (const file of Array.from(files)) {
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) continue;
-    if (file.size > 8 * 1024 * 1024) {
-      notify(`تم تخطي ${file.name}: حجم الصورة أكبر من 8MB.`, 'error');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      notify(\`تم تخطي \${file.name}: صيغة غير مدعومة.\`, 'error');
       continue;
     }
-    const blob = fileAsBlob(file);
-    const id = crypto.randomUUID();
-    const item = { id, name: file.name, blob, mime_type: file.type, byte_size: file.size, added_at: new Date().toISOString(), embedding: null, analysis: null };
-    state.references.push(item);
-    await localStore.putReference(item);
+    if (file.size > 8 * 1024 * 1024) {
+      notify(\`تم تخطي \${file.name}: حجم الصورة أكبر من 8MB.\`, 'error');
+      continue;
+    }
+    const form = new FormData();
+    form.append('file', file, file.name);
+    try {
+      const response = await api('/api/references', { method: 'POST', body: form });
+      state.references.push({ ...response.reference, analysis: null, embedding: null });
+    } catch (error) {
+      notify(\`تعذر رفع \${file.name}: \${error.message}\`, 'error');
+    }
   }
   renderReferences();
 }
@@ -504,60 +551,112 @@ function createModelEmbeddings(reference) {
 }
 
 async function analyzeReferences() {
+  if (isMobileAnalysisDevice()) {
+    notify('رفع الصور متاح من الموبايل، لكن التحليل البصري الثقيل يتم من اللابتوب.', 'error');
+    return;
+  }
   const button = $('analyze-references');
-  const pending = state.references.filter((item) => !item.embedding || !item.analysis || item.analysis?.analysis_error);
+  const pending = state.references.filter((item) =>
+    !item.embedding_ready && item.analysis_status !== 'processing'
+  );
   if (!pending.length) return;
   busy(button, true, 'تحليل الصور…');
   $('reference-progress').classList.remove('hidden');
   let done = 0;
+  let failed = 0;
   try {
     for (const item of pending) {
-      $('reference-progress-label').textContent = `تحليل: ${item.name}`;
-      $('reference-progress-count').textContent = `${done}/${pending.length}`;
-      const embedding = item.embedding || await embedFashionImage(item.blob);
-      let analysis = item.analysis?.analysis_error ? null : item.analysis;
-      if (!analysis) {
+      $('reference-progress-label').textContent = \`تحليل: \${item.name || item.id}\`;
+      $('reference-progress-count').textContent = \`\${done + failed}/\${pending.length}\`;
+      try {
+        await api(\`/api/references/\${encodeURIComponent(item.id)}/analysis\`, {
+          method: 'PATCH', body: { status: 'processing', error: null },
+        });
+        item.analysis_status = 'processing';
+        renderReferences();
+
+        const imageResponse = await fetch(
+          \`/api/references/\${encodeURIComponent(item.id)}/image\`,
+          { credentials: 'same-origin', cache: 'no-store' },
+        );
+        if (!imageResponse.ok) throw new Error(\`تعذر تنزيل الصورة المرجعية: HTTP \${imageResponse.status}\`);
+        const blob = await imageResponse.blob();
+        const embedding = await embedFashionImage(blob);
+        let analysis;
         try {
-          analysis = await analyzeFashionImage(item.blob, { deep: true, facets: true, makeCropEmbeddings: true });
+          analysis = await analyzeFashionImage(blob, {
+            deep: true, facets: true, makeCropEmbeddings: true,
+          });
         } catch (error) {
           analysis = {
             caption: '', florence: {}, dense_regions: [], detections: [], ocr: null,
             facets: { clothing: [], colors: [] },
-            attributes: { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [],
-              annotation_state: 'embedding_only_analysis_failed' },
+            attributes: {
+              garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [],
+              annotation_state: 'embedding_only_analysis_failed',
+            },
             crop_embeddings: [],
             analysis_error: error.message,
             provenance: { annotator_type: 'partial_model', human_approved: false },
           };
-          notify(`تم إنشاء embedding لـ${item.name}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
+          notify(\`تم إنشاء embedding لـ\${item.name || item.id}، لكن التحليل التفصيلي تعذر: \${error.message}\`, 'error');
         }
+        item.embedding = embedding;
+        item.analysis = analysis;
+        const dims = analysis.dimensions || await createImageBitmap(blob).then((img) => {
+          const value = { width: img.width, height: img.height };
+          img.close?.();
+          return value;
+        });
+        const digest = await sha256(blob);
+        await api('/api/assets/ingest', {
+          method: 'POST',
+          body: {
+            source_type: 'reference',
+            asset_key: \`ref:\${item.id}\`,
+            reference_key: item.id,
+            mime_type: item.mime_type || blob.type || 'image/jpeg',
+            width: dims.width,
+            height: dims.height,
+            byte_size: blob.size,
+            sha256: digest,
+            annotation: analysis,
+            attributes: analysis.attributes || {},
+            embeddings: createModelEmbeddings(item),
+          },
+        });
+        item.analysis_status = 'ready';
+        item.embedding_ready = true;
+        item.analysis_error = null;
+      } catch (error) {
+        failed += 1;
+        item.analysis_status = 'failed';
+        item.analysis_error = error.message || 'فشل تحليل الصورة';
+        try {
+          await api(\`/api/references/\${encodeURIComponent(item.id)}/analysis\`, {
+            method: 'PATCH',
+            body: { status: 'failed', error: item.analysis_error },
+          });
+        } catch (statusError) {
+          console.error('Could not persist reference failure status', statusError);
+        }
+        notify(\`تعذر تحليل \${item.name || item.id}: \${item.analysis_error}\`, 'error');
       }
-      item.embedding = embedding;
-      item.analysis = analysis;
-      await localStore.putReference(item);
-      const dims = analysis.dimensions || await createImageBitmap(item.blob).then((img) => ({ width: img.width, height: img.height }));
-      const digest = await sha256(item.blob);
-      await api('/api/assets/ingest', {
-        method: 'POST',
-        body: {
-          source_type: 'reference', asset_key: `ref:${item.id}`, reference_key: item.id,
-          mime_type: item.mime_type, width: dims.width, height: dims.height,
-          byte_size: item.byte_size, sha256: digest,
-          annotation: analysis, attributes: analysis.attributes || {},
-          embeddings: createModelEmbeddings(item),
-        },
-      });
       done += 1;
-      $('reference-progress-count').textContent = `${done}/${pending.length}`;
-      $('reference-progress-bar').style.width = `${Math.round(done / pending.length * 100)}%`;
+      $('reference-progress-count').textContent = \`\${done}/\${pending.length}\`;
+      $('reference-progress-bar').style.width = \`\${Math.round(done / pending.length * 100)}%\`;
       renderReferences();
     }
-    notify(`اكتمل تحليل ${done} صورة مرجعية وحفظ vectors في الفهرس.`, 'success');
-  } catch (error) {
-    notify(error.message || 'فشل تحليل الصور المرجعية', 'error');
+    notify(
+      failed
+        ? \`اكتمل تحليل \${pending.length - failed} صورة، وفشل \${failed}. يمكنك إعادة المحاولة.\`
+        : \`اكتمل تحليل \${done} صورة مرجعية وحفظ الفهرس البصري.\`,
+      failed ? 'error' : 'success',
+    );
   } finally {
     $('reference-progress').classList.add('hidden');
     busy(button, false);
+    renderReferences();
   }
 }
 
