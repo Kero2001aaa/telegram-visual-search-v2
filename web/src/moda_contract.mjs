@@ -118,9 +118,9 @@ export function resizeRgbaToModaTensorData(rgba, sourceWidth, sourceHeight) {
         blue += rgba[offset + 2] * weight;
       }
       const output = targetRowOffset + x * 3;
-      intermediate[output] = red;
-      intermediate[output + 1] = green;
-      intermediate[output + 2] = blue;
+      intermediate[output] = Math.max(0, Math.min(255, Math.round(red)));
+      intermediate[output + 1] = Math.max(0, Math.min(255, Math.round(green)));
+      intermediate[output + 2] = Math.max(0, Math.min(255, Math.round(blue)));
     }
   }
 
@@ -137,9 +137,9 @@ export function resizeRgbaToModaTensorData(rgba, sourceWidth, sourceHeight) {
         blue += intermediate[offset + 2] * weight;
       }
       const output = y * target + x;
-      chw[output] = (red / 255 - 0.5) / 0.5;
-      chw[plane + output] = (green / 255 - 0.5) / 0.5;
-      chw[2 * plane + output] = (blue / 255 - 0.5) / 0.5;
+      chw[output] = (Math.max(0, Math.min(255, Math.round(red))) / 255 - 0.5) / 0.5;
+      chw[plane + output] = (Math.max(0, Math.min(255, Math.round(green))) / 255 - 0.5) / 0.5;
+      chw[2 * plane + output] = (Math.max(0, Math.min(255, Math.round(blue))) / 255 - 0.5) / 0.5;
     }
   }
   return chw;

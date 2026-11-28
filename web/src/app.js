@@ -806,8 +806,8 @@ async function processTelegramImage(message, chat) {
       attributes: analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' },
       embeddings: [
         { ...embedding, crop_index: -1 },
-        ...(analysis?.crop_embeddings || []),
         ...(modaEmbedding ? [modaEmbedding] : []),
+        ...(analysis?.crop_embeddings || []),
       ].slice(0, 12),
     },
     thumbnailRecord: {
