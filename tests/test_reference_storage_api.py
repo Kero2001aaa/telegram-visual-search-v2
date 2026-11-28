@@ -385,3 +385,101 @@ def test_legacy_vector_search_route_remains_registered():
         and "POST" in getattr(route, "methods", set())
         for route in app.routes
     )
+
+
+def jpeg_bytes(width: int = 120, height: int = 160) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), (120, 80, 30)).save(buffer, format="JPEG", quality=70)
+    return buffer.getvalue()
+
+
+def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
+    import app.main as main
+
+    events = []
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda key, content: events.append(("upload", key, content)))
+
+    async def replace_key(pool, asset_id, key):
+        events.append(("db", asset_id, key))
+        return True, "telegram-previews/27/old.jpg"
+
+    monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", replace_key)
+    monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: events.append(("delete", key)))
+    client = client_with_test_dependencies()
+    try:
+        response = client.put("/api/assets/27/preview", files={"file": ("preview.jpg", jpeg_bytes(), "image/jpeg")})
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert response.json()["asset_id"] == 27
+    assert response.json()["preview_bytes"] == len(jpeg_bytes())
+    assert events[0][0] == "upload"
+    assert events[0][1].startswith("telegram-previews/27/")
+    assert events[1] == ("db", 27, events[0][1])
+    assert events[2] == ("delete", "telegram-previews/27/old.jpg")
+
+
+def test_telegram_preview_upload_rejects_non_jpeg(monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    client = client_with_test_dependencies()
+    try:
+        response = client.put("/api/assets/27/preview", files={"file": ("preview.png", png_bytes(), "image/png")})
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 415
+
+
+def test_telegram_preview_upload_rejects_oversized_file(monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    client = client_with_test_dependencies()
+    try:
+        response = client.put("/api/assets/27/preview", files={"file": ("preview.jpg", b"x" * (256 * 1024 + 1), "image/jpeg")})
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 413
+
+
+def test_telegram_preview_upload_rejects_unknown_asset_and_cleans_object(monkeypatch):
+    import app.main as main
+    deleted = []
+    monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda *args: None)
+
+    async def missing_asset(pool, asset_id, key):
+        return False, None
+
+    monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", missing_asset)
+    monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: deleted.append(key))
+    client = client_with_test_dependencies()
+    try:
+        response = client.put("/api/assets/999/preview", files={"file": ("preview.jpg", jpeg_bytes(), "image/jpeg")})
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 404
+    assert len(deleted) == 1
+    assert deleted[0].startswith("telegram-previews/999/")
+
+
+def test_telegram_preview_download_uses_authenticated_private_response(monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main.db, "get_telegram_asset_preview_key", lambda *args: _async_value("telegram-previews/27/test.jpg"))
+    monkeypatch.setattr(main.object_storage, "download_preview_object", lambda key: (jpeg_bytes(), "image/jpeg"))
+    client = client_with_test_dependencies()
+    try:
+        response = client.get("/api/assets/27/preview")
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.content == jpeg_bytes()
