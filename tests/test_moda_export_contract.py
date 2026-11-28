@@ -32,3 +32,12 @@ def test_moda_registry_is_separate_and_not_active_by_default():
     assert moda["model_key"] == "moda_fashion_distilled_512d_v1"
     assert moda["embedding_dimensions"] == 512
     assert moda["activation_status"] == "not_activated"
+
+
+def test_moda_config_preserves_existing_fashionclip_and_search_contract():
+    config = (ROOT / "models" / "config.yaml").read_text()
+    assert "active_model_key: fashionclip2_vision_512_v1" in config
+    assert "onnx_model_id: Frapic/fashion-clip-onnx" in config
+    assert "candidate_images_stay_in_browser: true" in config
+    assert "model_key: moda_fashion_distilled_512d_v1" in config
+    assert "activation: blocked_until_onnx_parity_and_in_domain_evaluation" in config
