@@ -65,9 +65,11 @@ export async function createOnnxSession(modelKey, model, options = {}) {
   for (const provider of providers) {
     try {
       const ort = await importRuntime(provider);
+      // ORT's WebGPU build still relies on its WASM core / helper assets.
+      // Serve the matching binaries locally for both provider bundles.
+      ort.env.wasm.wasmPaths = '/static/ort/';
       if (provider === 'wasm') {
         ort.env.wasm.numThreads = 1;
-        ort.env.wasm.wasmPaths = '/static/ort/';
       }
       const session = await ort.InferenceSession.create(model, {
         ...sessionOptions,
