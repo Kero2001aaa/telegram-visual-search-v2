@@ -332,13 +332,16 @@ async def search_assets(
 
 
 async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mode: str,
-                     selected_chat_ids: list[int], requested_since: Any, top_k: int) -> None:
+                     selected_chat_ids: list[int], requested_since: Any, top_k: int,
+                     max_messages: int = 2000, analysis_depth: str = "deep") -> None:
     async with pool.acquire() as connection:
         async with connection.transaction():
             await connection.execute(
-                """INSERT INTO search_jobs(id,title,search_mode,selected_chat_ids,status,requested_since,top_k)
-                   VALUES($1,$2,$3,$4,'queued',$5,$6)""",
+                """INSERT INTO search_jobs(
+                       id,title,search_mode,selected_chat_ids,status,requested_since,top_k,max_messages,analysis_depth
+                   ) VALUES($1,$2,$3,$4,'queued',$5,$6,$7,$8)""",
                 job_id, title, search_mode, selected_chat_ids, requested_since, top_k,
+                max_messages, analysis_depth,
             )
             await connection.executemany(
                 """INSERT INTO job_chat_checkpoints(job_id,chat_id,status)
@@ -402,7 +405,7 @@ async def checkpoint_chat(pool: asyncpg.Pool, job_id: UUID, data: dict[str, Any]
                 data.get("status", "running"),
             )
             await connection.execute(
-                "UPDATE search_jobs SET status='running',updated_at=NOW() WHERE id=$1 AND status IN ('queued','paused','running')",
+                "UPDATE search_jobs SET status='running',updated_at=NOW() WHERE id=$1 AND status IN ('queued','running')",
                 job_id,
             )
 
@@ -410,7 +413,10 @@ async def checkpoint_chat(pool: asyncpg.Pool, job_id: UUID, data: dict[str, Any]
 async def set_job_status(pool: asyncpg.Pool, job_id: UUID, status: str) -> bool:
     async with pool.acquire() as connection:
         result = await connection.execute(
-            "UPDATE search_jobs SET status=$2,updated_at=NOW() WHERE id=$1",
+            """UPDATE search_jobs SET status=$2,updated_at=NOW(),
+                      worker_lease_until=CASE WHEN $2 IN ('paused','queued','completed','failed','cancelled')
+                                               THEN NULL ELSE worker_lease_until END
+               WHERE id=$1""",
             job_id, status,
         )
     return result.endswith("1")
@@ -626,3 +632,113 @@ async def get_telegram_asset_preview_key(pool: asyncpg.Pool, asset_id: int) -> s
                WHERE id=$1 AND source_type='telegram_message'""",
             asset_id,
         )
+
+
+async def register_processing_host(pool: asyncpg.Pool, token_hash: str, host_label: str) -> None:
+    async with pool.acquire() as connection:
+        await connection.execute(
+            """INSERT INTO processing_host(id,token_hash,host_label,last_seen,updated_at)
+               VALUES(1,$1,$2,NOW(),NOW())
+               ON CONFLICT(id) DO UPDATE SET token_hash=EXCLUDED.token_hash,
+                   host_label=EXCLUDED.host_label,last_seen=NOW(),updated_at=NOW()""",
+            token_hash, host_label[:120],
+        )
+
+
+async def verify_processing_host(pool: asyncpg.Pool, token_hash: str) -> bool:
+    async with pool.acquire() as connection:
+        return bool(await connection.fetchval(
+            "SELECT 1 FROM processing_host WHERE id=1 AND token_hash=$1",
+            token_hash,
+        ))
+
+
+async def heartbeat_processing_host(
+    pool: asyncpg.Pool, active_job_id: UUID | None = None
+) -> None:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.execute(
+                "UPDATE processing_host SET last_seen=NOW(),updated_at=NOW() WHERE id=1"
+            )
+            if active_job_id is not None:
+                await connection.execute(
+                    """UPDATE search_jobs SET worker_lease_until=NOW()+INTERVAL '60 seconds',
+                              updated_at=NOW()
+                       WHERE id=$1 AND status='running'""",
+                    active_job_id,
+                )
+
+
+async def get_processing_host_status(pool: asyncpg.Pool) -> dict[str, Any]:
+    async with pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """SELECT host_label,last_seen,
+                      (last_seen > NOW()-INTERVAL '30 seconds') AS online
+               FROM processing_host WHERE id=1"""
+        )
+    if not row:
+        return {"registered": False, "online": False, "host_label": None, "last_seen": None}
+    return {
+        "registered": True,
+        "online": bool(row["online"]),
+        "host_label": row["host_label"],
+        "last_seen": row["last_seen"].isoformat() if row["last_seen"] else None,
+    }
+
+
+async def claim_next_job(pool: asyncpg.Pool) -> UUID | None:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            row = await connection.fetchrow(
+                """SELECT id FROM search_jobs
+                   WHERE status='queued'
+                      OR (status='running' AND
+                          (worker_lease_until IS NULL OR worker_lease_until < NOW()))
+                   ORDER BY created_at
+                   LIMIT 1
+                   FOR UPDATE SKIP LOCKED"""
+            )
+            if row is None:
+                return None
+            job_id = row["id"]
+            await connection.execute(
+                """UPDATE search_jobs SET status='running',
+                          worker_lease_until=NOW()+INTERVAL '60 seconds',
+                          updated_at=NOW()
+                   WHERE id=$1""",
+                job_id,
+            )
+            return job_id
+
+
+async def replace_telegram_dialogs(pool: asyncpg.Pool, items: list[dict[str, Any]]) -> None:
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.execute("DELETE FROM telegram_dialogs")
+            if items:
+                await connection.executemany(
+                    """INSERT INTO telegram_dialogs(chat_id,title,kind,username,entity_class,updated_at)
+                       VALUES($1,$2,$3,$4,$5,NOW())
+                       ON CONFLICT(chat_id) DO UPDATE SET
+                         title=EXCLUDED.title,kind=EXCLUDED.kind,username=EXCLUDED.username,
+                         entity_class=EXCLUDED.entity_class,updated_at=NOW()""",
+                    [
+                        (int(item["id"]), str(item["title"])[:512], item["kind"],
+                         item.get("username"), str(item.get("entityClass") or "")[:120])
+                        for item in items
+                    ],
+                )
+
+
+async def list_telegram_dialogs(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+    async with pool.acquire() as connection:
+        rows = await connection.fetch(
+            """SELECT chat_id AS id,title,kind,username,
+                      entity_class AS "entityClass"
+               FROM telegram_dialogs ORDER BY title"""
+        )
+    return [
+        {**dict(row), "id": str(row["id"])}
+        for row in rows
+    ]

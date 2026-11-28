@@ -271,6 +271,8 @@ class CreateJobBody(BaseModel):
     selected_chat_ids: list[int] = Field(min_length=1, max_length=200)
     requested_since: datetime | None = None
     top_k: int = Field(default=60, ge=1, le=500)
+    max_messages: int = Field(default=2000, ge=0, le=100000)
+    analysis_depth: Literal["fast", "deep"] = "deep"
 
     @field_validator("search_mode")
     @classmethod
@@ -308,7 +310,43 @@ class CheckpointBody(BaseModel):
 
 
 class JobStatusBody(BaseModel):
-    status: Literal["paused", "completed", "failed", "cancelled"]
+    status: Literal["queued", "paused", "completed", "failed", "cancelled"]
+
+
+class HostRegistrationBody(BaseModel):
+    token: str = Field(min_length=40, max_length=128)
+    host_label: str = Field(default="Windows laptop", min_length=1, max_length=120)
+
+
+class HostHeartbeatBody(BaseModel):
+    active_job_id: UUID | None = None
+
+
+class TelegramDialogItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int
+    title: str = Field(min_length=1, max_length=512)
+    kind: Literal["group", "channel"]
+    username: str | None = Field(default=None, max_length=120)
+    entityClass: str = Field(default="", max_length=120)
+
+    @field_validator("id")
+    @classmethod
+    def nonzero_chat_id(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("Chat ID cannot be zero")
+        return value
+
+
+class TelegramDialogsBody(BaseModel):
+    items: list[TelegramDialogItem] = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def unique_chat_ids(self):
+        ids = [item.id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Telegram dialog IDs must be unique")
+        return self
 
 
 class FeedbackBody(BaseModel):
@@ -339,8 +377,20 @@ async def require_access(request: Request) -> None:
         raise HTTPException(status_code=401, detail="افتح التطبيق بكلمة مرور الوصول أولًا")
 
 
+async def require_processing_host(request: Request) -> str:
+    token = request.headers.get("X-Host-Token", "")
+    if len(token) < 40 or len(token) > 128:
+        raise HTTPException(status_code=401, detail="Laptop host token is missing or invalid")
+    pool = get_pool(request)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if not await db.verify_processing_host(pool, token_hash):
+        raise HTTPException(status_code=403, detail="This device is not the registered processing host")
+    return token_hash
+
+
 Access = Annotated[None, Depends(require_access)]
 Pool = Annotated[Any, Depends(get_pool)]
+HostToken = Annotated[str, Depends(require_processing_host)]
 
 
 @app.middleware("http")
@@ -856,7 +906,8 @@ async def new_job(body: CreateJobBody, pool: Pool):
     try:
         await db.create_job(pool, job_id=job_id, title=body.title, search_mode=body.search_mode,
                             selected_chat_ids=body.selected_chat_ids,
-                            requested_since=body.requested_since, top_k=body.top_k)
+                            requested_since=body.requested_since, top_k=body.top_k,
+                            max_messages=body.max_messages, analysis_depth=body.analysis_depth)
     except Exception:
         logger.exception("Could not create search job")
         raise HTTPException(status_code=500, detail="تعذر إنشاء مهمة البحث")
@@ -888,6 +939,45 @@ async def change_job_status(job_id: UUID, body: JobStatusBody, pool: Pool):
     if not await db.set_job_status(pool, job_id, body.status):
         raise HTTPException(status_code=404, detail="مهمة البحث غير موجودة")
     return {"ok": True, "status": body.status}
+
+
+@app.post("/api/host/register", dependencies=[Depends(require_access)])
+async def register_laptop_host(body: HostRegistrationBody, pool: Pool):
+    token_hash = hashlib.sha256(body.token.encode("utf-8")).hexdigest()
+    await db.register_processing_host(pool, token_hash, body.host_label)
+    return {"ok": True, "registered": True}
+
+
+@app.get("/api/host/status", dependencies=[Depends(require_access)])
+async def laptop_host_status(pool: Pool):
+    return {"ok": True, **(await db.get_processing_host_status(pool))}
+
+
+@app.post("/api/host/heartbeat")
+async def laptop_host_heartbeat(body: HostHeartbeatBody, pool: Pool, token_hash: HostToken):
+    await db.heartbeat_processing_host(pool, body.active_job_id)
+    return {"ok": True, "server_time": datetime.utcnow().isoformat() + "Z"}
+
+
+@app.get("/api/host/next-job")
+async def laptop_host_next_job(pool: Pool, token_hash: HostToken):
+    job_id = await db.claim_next_job(pool)
+    if job_id is None:
+        return {"ok": True, "job": None}
+    job = await db.get_job(pool, job_id)
+    return {"ok": True, "job": job}
+
+
+@app.put("/api/telegram/dialogs", dependencies=[Depends(require_access)])
+async def sync_telegram_dialogs(body: TelegramDialogsBody, pool: Pool):
+    await db.replace_telegram_dialogs(pool, [item.model_dump() for item in body.items])
+    return {"ok": True, "count": len(body.items)}
+
+
+@app.get("/api/telegram/dialogs", dependencies=[Depends(require_access)])
+async def read_telegram_dialogs(pool: Pool):
+    items = await db.list_telegram_dialogs(pool)
+    return {"ok": True, "items": items}
 
 
 @app.post("/api/feedback", dependencies=[Depends(require_access)])

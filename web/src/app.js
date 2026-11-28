@@ -37,6 +37,9 @@ const state = {
   modaReady: false,
   safetyAvailable: false,
   safetyReady: false,
+  hostToken: null,
+  hostTimersStarted: false,
+  workerBusy: false,
 };
 
 function notify(message, type = '') {
@@ -404,6 +407,12 @@ async function loadDialogs() {
     });
   }
   state.dialogs = items;
+  await api('/api/telegram/dialogs', {
+    method: 'PUT',
+    body: { items: items.map(({ id, title, kind, username, entityClass }) => ({
+      id: Number(id), title, kind, username, entityClass,
+    })) },
+  });
   renderChats();
   $('group-count').textContent = String(items.filter((item) => item.kind === 'group').length);
   $('channel-count').textContent = String(items.filter((item) => item.kind === 'channel').length);
@@ -440,7 +449,8 @@ function renderChats() {
 
 function updateSelectionCount() {
   $('selection-count').textContent = `${state.selectedChats.size} محدد`;
-  $('start-scan').disabled = state.selectedChats.size === 0 || !state.client;
+  $('start-scan').disabled = state.selectedChats.size === 0
+    || (!state.client && !isMobileAnalysisDevice());
   $('search-chat-summary').textContent = state.selectedChats.size
     ? `سيتم البحث داخل ${state.selectedChats.size} محادثة محددة من حساب Telegram الحالي.`
     : 'لم يتم تحديد مجموعات؛ سيتم البحث في كل الصور المفهرسة.';
@@ -793,7 +803,7 @@ async function checkpoint(jobId, chat, values) {
   });
 }
 
-async function processTelegramImage(message, chat) {
+async function processTelegramImage(message, chat, analysisDepth = 'deep') {
   const mime = messageImageMime(message);
   if (!mime) return { kind: 'not-image' };
   const expectedSize = Number(message.document?.size || message.media?.document?.size || 0);
@@ -814,7 +824,7 @@ async function processTelegramImage(message, chat) {
     catch (error) { console.warn('Image-safety analysis failed; retaining the indexed image', error); }
   }
   let analysis = null;
-  if ($('scan-analysis-depth').value === 'deep') {
+  if (analysisDepth === 'deep') {
     try {
       analysis = await analyzeFashionImage(blob, { deep: true, facets: true, makeCropEmbeddings: true });
     } catch (error) {
@@ -876,7 +886,7 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
   const entity = await state.client.getEntity(Number(chat.id));
   let cursor = Number(checkpointData?.last_message_id || 0);
   const requestedSince = job.requested_since ? new Date(job.requested_since) : null;
-  const maxMessages = Number($('scan-limit').value);
+  const maxMessages = Number(job.max_messages ?? $('scan-limit').value);
   const counts = {
     scanned: Number(checkpointData?.scanned_count || 0),
     images: Number(checkpointData?.image_count || 0),
@@ -887,6 +897,11 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
   let reachedBoundary = false;
   let lastDate = checkpointData?.last_message_date || null;
   while (!state.pauseRequested && (maxMessages === 0 || processedInThisRun < maxMessages)) {
+    const control = await api(`/api/jobs/${jobId}`);
+    if (control.job.status === 'paused' || control.job.status === 'cancelled') {
+      state.pauseRequested = true;
+      break;
+    }
     const pageLimit = maxMessages === 0 ? 30 : Math.min(30, maxMessages - processedInThisRun);
     const params = { limit: pageLimit };
     if (cursor > 0) params.maxId = cursor;
@@ -907,7 +922,7 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
       const imageMime = messageImageMime(message);
       if (imageMime) {
         counts.images += 1;
-        const outcome = await processTelegramImage(message, chat);
+        const outcome = await processTelegramImage(message, chat, job.analysis_depth || 'deep');
         if (outcome.kind === 'indexed') pendingAssets.push(outcome);
         else counts.skipped += 1;
       }
@@ -1041,22 +1056,38 @@ async function startNewScan() {
       selected_chat_ids: selected,
       requested_since: requestedSince,
       top_k: Number($('result-limit').value),
+      max_messages: Number($('scan-limit').value),
+      analysis_depth: $('scan-analysis-depth').value,
     },
   });
   state.activeJobId = response.job_id;
   await localStore.putState('active-job', response.job_id);
+  if (isMobileAnalysisDevice()) {
+    $('scan-progress').classList.remove('hidden');
+    $('scan-label').textContent = 'المهمة في قائمة انتظار اللابتوب';
+    $('resume-scan').classList.remove('hidden');
+    notify('تم إرسال المهمة إلى اللابتوب. سيبدأ التحليل عندما يكون جهاز المعالجة متصلًا.', 'success');
+    monitorQueuedJob(response.job_id).catch((error) => console.warn('Job monitor stopped', error));
+    return;
+  }
   await scanJob(response.job_id);
 }
 
 async function resumeSavedJob() {
-  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
-  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   const jobId = await localStore.getState('active-job');
   if (!jobId) return notify('لا توجد مهمة محفوظة للاستئناف.', 'error');
   const data = await api(`/api/jobs/${jobId}`);
   state.activeJobId = jobId;
   state.selectedChats = new Set(data.job.selected_chat_ids.map(String));
   renderChats();
+  if (isMobileAnalysisDevice()) {
+    await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
+    $('scan-label').textContent = 'تمت إعادة المهمة إلى قائمة انتظار اللابتوب';
+    monitorQueuedJob(jobId).catch((error) => console.warn('Job monitor stopped', error));
+    return notify('تم إرسال طلب الاستئناف إلى اللابتوب.', 'success');
+  }
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   await scanJob(jobId);
 }
 
@@ -1345,6 +1376,16 @@ async function restoreWorkspace(legacyPassphrase = '') {
 
   const meta = await localStore.getState('dialog-meta');
   if (meta && !state.dialogs.length) { state.dialogs = meta; renderChats(); }
+  if (!state.dialogs.length) {
+    try {
+      const remote = await api('/api/telegram/dialogs');
+      state.dialogs = remote.items || [];
+      renderChats();
+    } catch (error) {
+      console.warn('Could not restore shared Telegram dialog list', error);
+    }
+  }
+  updateSelectionCount();
 }
 
 async function unlockApp(event) {
@@ -1554,10 +1595,18 @@ function bindEvents() {
   $('run-search').addEventListener('click', runSearch);
   $('run-compare').addEventListener('click', runCompareSearch);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
-  $('pause-scan').addEventListener('click', () => {
+  $('pause-scan').addEventListener('click', async () => {
     state.pauseRequested = true;
     $('pause-scan').disabled = true;
-    $('scan-label').textContent = 'سيتم الإيقاف بعد إنهاء العنصر الحالي وحفظ نقطة الاستئناف…';
+    $('scan-label').textContent = 'سيتم الإيقاف بعد إنهاء الدفعة الحالية وحفظ نقطة الاستئناف…';
+    if (isMobileAnalysisDevice() && state.activeJobId) {
+      try {
+        await api(`/api/jobs/${state.activeJobId}/status`, { method: 'PATCH', body: { status: 'paused' } });
+        notify('تم إرسال أمر الإيقاف إلى اللابتوب.', 'success');
+      } catch (error) {
+        notify('تعذر إرسال أمر الإيقاف: ' + error.message, 'error');
+      }
+    }
   });
   $('resume-scan').addEventListener('click', () => resumeSavedJob().catch((error) => notify(error.message, 'error')));
   $('select-all').addEventListener('click', () => {

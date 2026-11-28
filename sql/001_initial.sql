@@ -147,3 +147,28 @@ CREATE INDEX IF NOT EXISTS ix_visual_assets_reference_status
 -- Small, recompressed previews for cross-device result rendering. Original
 -- Telegram media remains in Telegram and is never copied to object storage.
 ALTER TABLE visual_assets ADD COLUMN IF NOT EXISTS preview_storage_key TEXT;
+
+
+-- A single registered laptop processes every inference and Telegram scan job.
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS max_messages INTEGER NOT NULL DEFAULT 2000;
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS analysis_depth TEXT NOT NULL DEFAULT 'deep'
+    CHECK (analysis_depth IN ('fast','deep'));
+ALTER TABLE search_jobs ADD COLUMN IF NOT EXISTS worker_lease_until TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS processing_host (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    token_hash CHAR(64) NOT NULL,
+    host_label TEXT NOT NULL DEFAULT 'Windows laptop',
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS telegram_dialogs (
+    chat_id BIGINT PRIMARY KEY,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('group','channel')),
+    username TEXT,
+    entity_class TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_telegram_dialogs_title ON telegram_dialogs(title);

@@ -183,3 +183,38 @@ def test_models_endpoint_lists_separate_modas_search_profile():
     assert moda["local_onnx_import_required"] is True
 
 
+
+
+def test_create_job_accepts_worker_options_and_rejects_invalid_analysis_depth():
+    from app.main import CreateJobBody
+
+    body = CreateJobBody(selected_chat_ids=[-100123], max_messages=0, analysis_depth="fast")
+    assert body.max_messages == 0
+    assert body.analysis_depth == "fast"
+    with pytest.raises(ValidationError):
+        CreateJobBody(selected_chat_ids=[-100123], analysis_depth="local-only")
+
+
+def test_host_registration_body_validates_token_length():
+    from app.main import HostRegistrationBody
+
+    body = HostRegistrationBody(token="x" * 48)
+    assert body.host_label == "Windows laptop"
+    with pytest.raises(ValidationError):
+        HostRegistrationBody(token="short")
+
+
+def test_telegram_dialog_sync_rejects_zero_and_duplicate_ids():
+    from app.main import TelegramDialogItem, TelegramDialogsBody
+
+    with pytest.raises(ValidationError):
+        TelegramDialogItem(id=0, title="Invalid", kind="group")
+    item = TelegramDialogItem(id=-100123, title="Group", kind="group")
+    with pytest.raises(ValidationError):
+        TelegramDialogsBody(items=[item, item])
+
+
+def test_job_status_allows_requeue_for_mobile_resume():
+    from app.main import JobStatusBody
+
+    assert JobStatusBody(status="queued").status == "queued"
