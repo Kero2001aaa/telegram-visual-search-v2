@@ -8,6 +8,7 @@ import {
 } from '@huggingface/transformers';
 import { embedFashionImage } from './inference_fashionclip.js';
 import { normalizeTargetAudience } from './clothing_audience.mjs';
+import { probeWebGPU } from './webgpu_runtime.mjs';
 
 const FLORENCE_ID = 'onnx-community/Florence-2-base-ft';
 const SIGLIP_ID = 'Xenova/siglip-base-patch16-224';
@@ -93,6 +94,8 @@ const ORT_WASM_ASSET_PATH = '/static/ort/';
 
 let activeAnalysisDevice = null;
 let webgpuFallbackUsed = false;
+let activeWebGPUInfo = null;
+const activeModelProviders = { florence: null, siglip: null };
 let florencePromise = null;
 let florenceDevice = null;
 let siglipPromise = null;
@@ -117,37 +120,41 @@ function createModelProgressCallback(onProgress, modelLabel) {
   };
 }
 
-async function configureTransformers(onProgress) {
+async function configureTransformers(onProgress, requireWebGPU = false) {
   env.allowRemoteModels = true;
   env.useBrowserCache = true;
   env.allowLocalModels = false;
-
-  // Transformers.js otherwise resolves its JSEP loader from jsDelivr.
-  // The matching .mjs and .wasm files are copied from onnxruntime-web at build time.
   env.backends.onnx.wasm.wasmPaths = ORT_WASM_ASSET_PATH;
   env.backends.onnx.wasm.numThreads = 1;
 
   if (activeAnalysisDevice) {
+    if (requireWebGPU && activeAnalysisDevice !== 'webgpu') {
+      throw new Error('WebGPU is required, but this session previously fell back to WASM CPU. Reload the page before retrying.');
+    }
     reportAnalysisProgress(onProgress, {
       stage: 'backend_ready',
       device: activeAnalysisDevice,
-      message: activeAnalysisDevice === 'webgpu' ? 'WebGPU مستخدم بالفعل في هذه الجلسة' : 'WASM CPU مستخدم بالفعل في هذه الجلسة',
+      message: activeAnalysisDevice === 'webgpu' ? 'Transformers.js يستخدم WebGPU' : 'Transformers.js يستخدم WASM CPU',
     });
     return activeAnalysisDevice;
   }
+
   reportAnalysisProgress(onProgress, {
-    stage: 'backend_check', message: 'فحص WebGPU واختيار محرك التنفيذ',
+    stage: 'backend_check', message: 'فحص محول WebGPU عالي الأداء',
   });
-  try {
-    const adapter = await globalThis.navigator?.gpu?.requestAdapter?.();
-    activeAnalysisDevice = adapter ? 'webgpu' : 'wasm';
-  } catch {
-    activeAnalysisDevice = 'wasm';
+  const capability = await probeWebGPU();
+  activeWebGPUInfo = capability.adapterInfo;
+  if (requireWebGPU && !capability.available) {
+    throw new Error('WebGPU is required but unavailable: ' + (capability.reason || 'no compatible adapter'));
   }
+  activeAnalysisDevice = capability.available ? 'webgpu' : 'wasm';
   reportAnalysisProgress(onProgress, {
     stage: 'backend_ready',
     device: activeAnalysisDevice,
-    message: activeAnalysisDevice === 'webgpu' ? 'WebGPU متاح' : 'سيتم استخدام WASM CPU',
+    adapterInfo: activeWebGPUInfo,
+    message: activeAnalysisDevice === 'webgpu'
+      ? 'تم العثور على محول WebGPU؛ سيتم تشغيل النماذج عليه'
+      : 'WebGPU غير متاح؛ سيتم استخدام WASM CPU',
   });
   return activeAnalysisDevice;
 }
@@ -160,14 +167,18 @@ function forceWasmFallback() {
   florenceDevice = null;
   siglipPromise = null;
   siglipDevice = null;
+  activeModelProviders.florence = null;
+  activeModelProviders.siglip = null;
 }
 
-async function withAnalysisBackendFallback(operation, onProgress) {
-  const preferredDevice = await configureTransformers(onProgress);
+async function withAnalysisBackendFallback(operation, onProgress, requireWebGPU = false) {
+  const preferredDevice = await configureTransformers(onProgress, requireWebGPU);
   try {
     return await operation(preferredDevice);
   } catch (error) {
-    if (preferredDevice !== 'webgpu') throw error;
+    if (preferredDevice !== 'webgpu' || requireWebGPU) {
+      throw new Error('WebGPU inference failed or was required: ' + (error?.message || 'unknown error'));
+    }
     reportAnalysisProgress(onProgress, {
       stage: 'backend_fallback', message: 'فشل WebGPU؛ جارٍ إعادة التهيئة باستخدام WASM CPU',
       error: error?.message || 'unknown error',
@@ -189,6 +200,11 @@ export function getAnalysisRuntimeStatus() {
     device: activeAnalysisDevice || 'not_started',
     wasm_paths: ORT_WASM_ASSET_PATH,
     webgpu_fallback_used: webgpuFallbackUsed,
+    webgpu_adapter_info: activeWebGPUInfo,
+    model_providers: {
+      florence: activeModelProviders.florence,
+      siglip: activeModelProviders.siglip,
+    },
   };
 }
 
@@ -202,11 +218,21 @@ async function loadFlorence(device, onProgress) {
     });
     florencePromise = Promise.all([
       Florence2ForConditionalGeneration.from_pretrained(FLORENCE_ID, {
-        dtype: 'q4', device, progress_callback,
+        dtype: device === 'webgpu' ? {
+          embed_tokens: 'fp16',
+          vision_encoder: 'fp16',
+          encoder_model: 'q4',
+          decoder_model_merged: 'q4',
+        } : 'q4',
+        device, progress_callback,
       }),
       AutoProcessor.from_pretrained(FLORENCE_ID, { progress_callback }),
       AutoTokenizer.from_pretrained(FLORENCE_ID, { progress_callback }),
     ]).then(([model, processor, tokenizer]) => {
+      activeModelProviders.florence = {
+        provider: device,
+        dtype: device === 'webgpu' ? 'mixed-fp16-q4' : 'q4',
+      };
       reportAnalysisProgress(onProgress, {
         stage: 'model_ready', model: 'Florence-2',
         message: 'اكتمل تحميل Florence-2 والمعالج وTokenizer',
@@ -232,9 +258,11 @@ async function loadSiglip(device, onProgress) {
       stage: 'model_load_start', model: 'SigLIP',
       message: 'تحميل أوزان SigLIP؛ قد تُقرأ الملفات من Cache المحلي',
     });
+    const dtype = device === 'webgpu' ? 'fp16' : 'q8';
     siglipPromise = pipeline('zero-shot-image-classification', SIGLIP_ID, {
-      device, dtype: 'q8', progress_callback,
+      device, dtype, progress_callback,
     }).then((model) => {
+      activeModelProviders.siglip = { provider: device, dtype };
       reportAnalysisProgress(onProgress, {
         stage: 'model_ready', model: 'SigLIP', message: 'أصبح SigLIP جاهزًا للاستدلال',
       });
@@ -258,56 +286,81 @@ const FLORENCE_TASK_LABELS = {
   '<OD>': 'اكتشاف العناصر ومواقعها',
 };
 
-async function runFlorenceTask(image, task, maxTokens = 180, onProgress, taskIndex = 0, taskCount = 4) {
+async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false) {
   return withAnalysisBackendFallback(async (device) => {
     const { model, processor, tokenizer } = await loadFlorence(device, onProgress);
-    reportAnalysisProgress(onProgress, {
-      stage: 'florence_task_start', task, taskIndex, taskCount,
-      message: `Florence-2: ${FLORENCE_TASK_LABELS[task] || task}`,
-    });
+    // The image tensors are invariant across Florence tasks; prepare them once and reuse.
     const visionInputs = await processor(image);
-    const prompts = processor.construct_prompts(task);
-    const textInputs = tokenizer(prompts);
-    const generated = await model.generate({
-      ...textInputs,
-      ...visionInputs,
-      max_new_tokens: maxTokens,
-      num_beams: 2,
-    });
-    const decoded = tokenizer.batch_decode(generated, { skip_special_tokens: false })[0];
-    const result = processor.post_process_generation(decoded, task, image.size);
-    reportAnalysisProgress(onProgress, {
-      stage: 'florence_task_done', task, taskIndex, taskCount,
-      message: `اكتملت: ${FLORENCE_TASK_LABELS[task] || task}`,
-    });
-    return result;
-  }, onProgress);
+    const outputs = {};
+    for (let index = 0; index < tasks.length; index += 1) {
+      const task = tasks[index];
+      reportAnalysisProgress(onProgress, {
+        stage: 'florence_task_start', task, taskIndex: index, taskCount: tasks.length,
+        message: `Florence-2: ${FLORENCE_TASK_LABELS[task] || task}`,
+      });
+      const prompts = processor.construct_prompts(task);
+      const textInputs = tokenizer(prompts);
+      const generated = await model.generate({
+        ...textInputs,
+        ...visionInputs,
+        max_new_tokens: task === '<MORE_DETAILED_CAPTION>' ? 256 : 180,
+        num_beams: 2,
+      });
+      const decoded = tokenizer.batch_decode(generated, { skip_special_tokens: false })[0];
+      outputs[task] = processor.post_process_generation(decoded, task, image.size);
+      reportAnalysisProgress(onProgress, {
+        stage: 'florence_task_done', task, taskIndex: index, taskCount: tasks.length,
+        message: `اكتملت: ${FLORENCE_TASK_LABELS[task] || task}`,
+      });
+    }
+    return outputs;
+  }, onProgress, requireWebGPU);
 }
 
-async function classifyFacets(image, onProgress) {
+async function classifyFacets(image, onProgress, requireWebGPU = false) {
   return withAnalysisBackendFallback(async (device) => {
     const model = await loadSiglip(device, onProgress);
-    const result = {};
     const entries = Object.entries(FACET_GROUPS);
-    // Separate candidate-label groups prevent unrelated concepts from competing
-    // in one softmax denominator and make every score interpretable only within its facet.
-    for (let index = 0; index < entries.length; index += 1) {
-      const [facet, labels] = entries[index];
+    const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
+    reportAnalysisProgress(onProgress, {
+      stage: 'facet_batch_start',
+      facetCount: entries.length,
+      labelCount: labels.length,
+      message: `SigLIP: تمريرة واحدة لـ${entries.length} مجموعات و${labels.length} وصفًا`,
+    });
+
+    // SigLIP uses independent sigmoid scores, not a softmax over all labels.
+    // Scoring every candidate in one forward pass therefore preserves each
+    // label's score while encoding the reference image only once.
+    const predictions = await model(image, labels);
+    const scoreByLabel = new Map();
+    for (const prediction of predictions ?? []) {
+      if (prediction && typeof prediction.label === 'string' && Number.isFinite(Number(prediction.score))) {
+        scoreByLabel.set(prediction.label, Number(prediction.score));
+      }
+    }
+
+    const result = {};
+    for (const [facet, candidates] of entries) {
+      const missing = candidates.filter((label) => !scoreByLabel.has(label));
+      if (missing.length) {
+        throw new Error(`SigLIP omitted ${missing.length} candidate scores in facet ${facet}.`);
+      }
+      result[facet] = candidates.map((label) => ({
+        label,
+        score: scoreByLabel.get(label),
+        score_semantics: 'independent_sigmoid_similarity_score',
+      })).sort((left, right) => right.score - left.score).slice(0, 8);
       reportAnalysisProgress(onProgress, {
-        stage: 'facet_start', facet, facetIndex: index, facetCount: entries.length,
-        message: `SigLIP: تصنيف ${facet}`,
-      });
-      const predictions = await model(image, labels);
-      result[facet] = (predictions ?? []).slice(0, 8).map(({ label, score }) => ({
-        label, score: Number(score), score_semantics: 'within_facet_zero_shot_ranking_signal',
-      }));
-      reportAnalysisProgress(onProgress, {
-        stage: 'facet_done', facet, facetIndex: index, facetCount: entries.length,
-        message: `اكتمل تصنيف ${facet}`,
+        stage: 'facet_done',
+        facet,
+        facetIndex: entries.findIndex(([name]) => name === facet),
+        facetCount: entries.length,
+        message: `اكتمل تصنيف ${ANALYSIS_FACET_LABELS[facet] || facet}`,
       });
     }
     return result;
-  }, onProgress);
+  }, onProgress, requireWebGPU);
 }
 
 function selectFacet(facets, name, minimum = 0) {
@@ -373,18 +426,29 @@ export function normalizedFashionAttributes(facets, regionAttributes = []) {
   };
 }
 
-async function classifyRegionFacets(image, onProgress) {
+async function classifyRegionFacets(image, onProgress, requireWebGPU = false) {
   return withAnalysisBackendFallback(async (device) => {
     const model = await loadSiglip(device, onProgress);
+    const entries = Object.entries(REGION_FACETS);
+    const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
+    const predictions = await model(image, labels);
+    const scoreByLabel = new Map(
+      (predictions ?? []).map(({ label, score }) => [label, Number(score)]),
+    );
     const result = {};
-    for (const [facet, labels] of Object.entries(REGION_FACETS)) {
-      const predictions = await model(image, labels);
-      result[facet] = (predictions ?? []).slice(0, 5).map(({ label, score }) => ({
-        label, score: Number(score), score_semantics: 'within_facet_zero_shot_ranking_signal',
-      }));
+    for (const [facet, candidates] of entries) {
+      const missing = candidates.filter((label) => !Number.isFinite(scoreByLabel.get(label)));
+      if (missing.length) {
+        throw new Error(`SigLIP omitted ${missing.length} region scores in facet ${facet}.`);
+      }
+      result[facet] = candidates.map((label) => ({
+        label,
+        score: scoreByLabel.get(label),
+        score_semantics: 'independent_sigmoid_similarity_score',
+      })).sort((left, right) => right.score - left.score).slice(0, 5);
     }
     return result;
-  });
+  }, onProgress, requireWebGPU);
 }
 
 function normalizeRegionAttributes(facets) {
@@ -518,16 +582,10 @@ export async function analyzeFashionImage(blob, options = {}) {
   const tasks = options.deep === false
     ? ['<DETAILED_CAPTION>']
     : ['<MORE_DETAILED_CAPTION>', '<DENSE_REGION_CAPTION>', '<OCR_WITH_REGION>', '<OD>'];
-  const outputs = {};
-  for (let index = 0; index < tasks.length; index += 1) {
-    const task = tasks[index];
-    outputs[task] = await runFlorenceTask(
-      image, task, task === '<MORE_DETAILED_CAPTION>' ? 256 : 180,
-      onProgress, index, tasks.length,
-    );
-  }
+  const requireWebGPU = options.requireWebGPU === true;
+  const outputs = await runFlorenceTasks(image, tasks, onProgress, requireWebGPU);
   let facets = {};
-  if (options.facets !== false) facets = await classifyFacets(image, onProgress);
+  if (options.facets !== false) facets = await classifyFacets(image, onProgress, requireWebGPU);
   const caption = humanReadableCaption(outputs);
   const denseRegions = parseBoxes(outputs['<DENSE_REGION_CAPTION>'], '<DENSE_REGION_CAPTION>');
   const detections = parseBoxes(outputs['<OD>'], '<OD>');
@@ -553,7 +611,7 @@ export async function analyzeFashionImage(blob, options = {}) {
       if (options.regionFacets !== false && options.facets !== false) {
         try {
           const cropImage = await RawImage.fromBlob(cropBlob);
-          regionFacets = await classifyRegionFacets(cropImage, onProgress);
+          regionFacets = await classifyRegionFacets(cropImage, onProgress, requireWebGPU);
         } catch (error) {
           cropRecord.analysis_error = error?.message || 'Region facet analysis failed';
         }
