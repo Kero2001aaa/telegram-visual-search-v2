@@ -149,7 +149,7 @@ const connectDiag = [];
 function diagLog(message) {
   const stamp = new Date().toISOString().slice(11, 19);
   connectDiag.push(`${stamp} ${message}`);
-  while (connectDiag.length > 16) connectDiag.shift();
+  while (connectDiag.length > 28) connectDiag.shift();
   const button = document.getElementById('qr-button');
   if (!button || !button.parentElement) return;
   let box = document.getElementById('connect-diag');
@@ -195,6 +195,15 @@ async function buildClient(apiId, apiHash, session = '') {
     useWSS: true,
     autoReconnect: true,
   });
+  try {
+    client.setLogLevel('debug');
+    client._log.handler = ({ level, message, error }) => {
+      diagLog(`${level}: ${String(message).slice(0, 110)}${error ? ` | ${error.message || error}` : ''}`);
+    };
+  } catch (logError) {
+    diagLog(`log hook failed: ${logError && logError.message}`);
+  }
+  diagLog(`env wasm=${typeof WebAssembly} subtle=${!!(globalThis.crypto && globalThis.crypto.subtle)} bigint=${typeof BigInt}`);
   let timer;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('تعذر الاتصال بخوادم Telegram خلال 25 ثانية. انسخ السطور الظاهرة تحت الزر وأرسلها.')), 25000);
