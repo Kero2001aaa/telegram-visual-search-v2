@@ -519,10 +519,12 @@ export async function analyzeFashionImage(blob, options = {}) {
 
 export async function releaseAnalysisModels() {
   florencePromise = null;
+  florenceDevice = null;
   siglipPromise = null;
-  processorPromise = null;
-  tokenizerPromise = null;
-  // Transformers.js exposes cache APIs but currently no universal public destroy API for all pipeline instances.
+  siglipDevice = null;
+  // Keep the selected execution provider; this avoids retrying a WebGPU path
+  // that already failed during the current page session.
+  // Transformers.js exposes no universal public destroy API for all pipeline instances.
 }
 
 export const analysisModelIds = { FLORENCE_ID, SIGLIP_ID };
