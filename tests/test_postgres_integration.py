@@ -18,6 +18,7 @@ def test_postgres_schema_and_laptop_queue_round_trip():
     async def exercise():
         pool = await db.open_pool(database_url)
         job_id = uuid4()
+        second_job_id = uuid4()
         chat_id = -int(uuid4().int % 9_000_000_000) - 1
         host_hash = hashlib.sha256(uuid4().hex.encode()).hexdigest()
         try:
@@ -53,8 +54,19 @@ def test_postgres_schema_and_laptop_queue_round_trip():
                 max_messages=250,
                 analysis_depth="deep",
             )
+            await db.create_job(
+                pool,
+                job_id=second_job_id,
+                title="Second queued job",
+                search_mode="same_outfit",
+                selected_chat_ids=[chat_id],
+                requested_since=None,
+                top_k=60,
+            )
             claimed = await db.claim_next_job(pool)
             assert claimed == job_id
+            # Even a second queued job cannot be claimed by another browser
+            # window registered under the same host token while this lease is live.
             assert await db.claim_next_job(pool) is None
 
             await db.heartbeat_processing_host(pool, job_id)
@@ -100,7 +112,7 @@ def test_postgres_schema_and_laptop_queue_round_trip():
             assert running["status"] == "running"
         finally:
             async with pool.acquire() as connection:
-                await connection.execute("DELETE FROM search_jobs WHERE id=$1", job_id)
+                await connection.execute("DELETE FROM search_jobs WHERE id=ANY($1::uuid[])", [job_id, second_job_id])
                 await connection.execute("DELETE FROM telegram_dialogs WHERE chat_id=$1", chat_id)
                 await connection.execute("DELETE FROM processing_host WHERE id=1 AND token_hash=$1", host_hash)
             await pool.close()

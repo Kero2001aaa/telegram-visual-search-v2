@@ -719,6 +719,20 @@ async def get_processing_host_status(pool: asyncpg.Pool) -> dict[str, Any]:
 async def claim_next_job(pool: asyncpg.Pool) -> UUID | None:
     async with pool.acquire() as connection:
         async with connection.transaction():
+            # Serialize claims for this registered host across multiple browser
+            # windows using the same token. One host runs one inference job at a time.
+            host = await connection.fetchrow(
+                "SELECT id FROM processing_host WHERE id=1 FOR UPDATE"
+            )
+            if host is None:
+                return None
+            active_job = await connection.fetchval(
+                """SELECT 1 FROM search_jobs
+                   WHERE status='running' AND worker_lease_until > NOW()
+                   LIMIT 1"""
+            )
+            if active_job:
+                return None
             row = await connection.fetchrow(
                 """SELECT id FROM search_jobs
                    WHERE status='queued'
