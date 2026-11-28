@@ -5,3 +5,6 @@
 .model-card .actions{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.model-card .actions button{white-space:normal}
 
 .results-group-title{grid-column:1/-1;margin:16px 0 2px;padding:8px 0;border-bottom:1px solid var(--border-color,rgba(127,127,127,.25))}
+
+.analysis-test-progress{display:grid;gap:8px;margin-top:14px;padding:13px;background:#0c1425;border:1px solid var(--line);border-radius:12px}.analysis-progress-caption{display:block;color:var(--muted);font-size:10px}.analysis-progress-meta{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.analysis-progress-meta small{font-size:10px;color:var(--muted);line-height:1.6}.analysis-progress-meta small:first-child{overflow-wrap:anywhere;flex:1}.analysis-progress-activity{display:grid;gap:5px;margin:3px 0 0;padding:9px 24px 0 0;border-top:1px solid var(--line);color:var(--muted);font-size:10px;line-height:1.6}.analysis-progress-activity li::marker{color:var(--good)}.file-progress{height:5px}.file-progress span{background:var(--warn)}
+@media(max-width:620px){.analysis-progress-meta{flex-direction:column;gap:3px}}

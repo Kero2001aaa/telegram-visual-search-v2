@@ -1110,6 +1110,173 @@ async function analyzeReferences() {
 }
 
 
+const ANALYSIS_FACET_LABELS = {
+  garment_categories: 'فئات الملابس',
+  colors: 'الألوان',
+  fit_and_cut: 'القَصّة والملاءمة',
+  lengths_and_sleeves: 'الأطوال والأكمام',
+  neckline_and_construction: 'الياقة والتفاصيل الإنشائية',
+  patterns_and_surface: 'النقوش والسطح',
+  fabric_appearance: 'مظهر الخامة',
+  accessories_and_footwear: 'الإكسسوارات والأحذية',
+  style: 'الستايل',
+  target_audience: 'فئة الملابس المستهدفة',
+};
+
+const FLORENCE_TASK_LABELS = {
+  '<MORE_DETAILED_CAPTION>': 'الوصف التفصيلي',
+  '<DENSE_REGION_CAPTION>': 'تحديد مناطق الملابس',
+  '<OCR_WITH_REGION>': 'استخراج النصوص OCR',
+  '<OD>': 'اكتشاف العناصر',
+};
+
+function formatProgressBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function formatElapsed(startedAt) {
+  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return `الوقت: ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function pushAnalysisTestActivity(activity, message) {
+  if (!message) return;
+  const item = document.createElement('li');
+  item.textContent = message;
+  activity.append(item);
+  while (activity.children.length > 8) activity.firstElementChild.remove();
+}
+
+function updateAnalysisTestProgress(update, context) {
+  const panel = $('analysis-test-progress');
+  const stage = $('analysis-test-stage');
+  const percent = $('analysis-test-percent');
+  const bar = $('analysis-test-bar');
+  const detail = $('analysis-test-detail');
+  const activity = $('analysis-test-activity');
+  const status = $('analysis-runtime-status');
+  let stageLabel = '';
+  let activityMessage = '';
+  let targetPercent = context.percent;
+
+  switch (update.stage) {
+    case 'image_prepare':
+      stageLabel = 'تجهيز الصورة المرجعية';
+      targetPercent = 2;
+      activityMessage = 'بدء قراءة الصورة المرجعية المحفوظة';
+      detail.textContent = update.message || 'تجهيز الصورة للاختبار';
+      break;
+    case 'image_ready':
+      stageLabel = 'الصورة جاهزة';
+      targetPercent = 4;
+      activityMessage = 'اكتملت قراءة الصورة المرجعية';
+      detail.textContent = update.message || '';
+      break;
+    case 'backend_check':
+      stageLabel = 'فحص محرك التنفيذ';
+      targetPercent = 5;
+      activityMessage = 'فحص توفر WebGPU واختيار محرك التنفيذ';
+      detail.textContent = update.message || '';
+      break;
+    case 'backend_ready':
+      stageLabel = update.device === 'webgpu' ? 'محرك التنفيذ: WebGPU' : 'محرك التنفيذ: WASM CPU';
+      targetPercent = 7;
+      activityMessage = stageLabel;
+      detail.textContent = update.message || '';
+      break;
+    case 'backend_fallback':
+      stageLabel = 'التحويل إلى WASM CPU';
+      activityMessage = update.message || 'فشل WebGPU؛ تتم إعادة المحاولة على CPU';
+      detail.textContent = update.error || '';
+      break;
+    case 'model_load_start':
+      stageLabel = `تحميل ${update.model}`;
+      targetPercent = update.model === 'Florence-2' ? 9 : 69;
+      activityMessage = update.message || stageLabel;
+      detail.textContent = 'جارٍ تحميل ملفات النموذج أو قراءتها من التخزين المحلي';
+      break;
+    case 'model_download': {
+      const statusText = update.status === 'progress' ? 'تنزيل' : update.status === 'done' ? 'اكتمل' : update.status;
+      const file = update.file ? ` · ${update.file}` : '';
+      const progressText = update.progress !== null ? ` · ${update.progress.toFixed(1)}%` : '';
+      const byteText = update.loaded !== null && update.total !== null
+        ? ` · ${formatProgressBytes(update.loaded)} / ${formatProgressBytes(update.total)}`
+        : '';
+      const fileLabel = $('analysis-test-file-label');
+      const fileBar = $('analysis-test-file-bar');
+      fileLabel.textContent = `${update.model}${file}${progressText}${byteText}`;
+      if (update.status === 'initiate' || update.status === 'download') fileBar.style.width = '0%';
+      if (update.progress !== null) fileBar.style.width = `${Math.max(0, Math.min(100, update.progress))}%`;
+      if (update.status === 'done') fileBar.style.width = '100%';
+      detail.textContent = `${update.model}: ${statusText}${file}${progressText}${byteText}`;
+      break;
+    }
+    case 'model_ready':
+      stageLabel = `${update.model} جاهز`;
+      targetPercent = update.model === 'Florence-2' ? 30 : 82;
+      activityMessage = update.message || stageLabel;
+      detail.textContent = 'انتهى تحميل مكونات النموذج بنجاح';
+      break;
+    case 'florence_task_start': {
+      const taskLabel = FLORENCE_TASK_LABELS[update.task] || update.task;
+      stageLabel = `Florence-2 · ${taskLabel}`;
+      targetPercent = 30 + (update.taskIndex / Math.max(1, update.taskCount)) * 38;
+      activityMessage = `بدأت المهمة ${update.taskIndex + 1}/${update.taskCount}: ${taskLabel}`;
+      detail.textContent = 'النموذج ينفذ الاستدلال الآن؛ لا يتوفر عدّاد داخلي للتوكنات لهذه المهمة.';
+      break;
+    }
+    case 'florence_task_done': {
+      const taskLabel = FLORENCE_TASK_LABELS[update.task] || update.task;
+      stageLabel = `اكتملت مهمة Florence-2: ${taskLabel}`;
+      targetPercent = 30 + ((update.taskIndex + 1) / Math.max(1, update.taskCount)) * 38;
+      activityMessage = `اكتملت المهمة ${update.taskIndex + 1}/${update.taskCount}: ${taskLabel}`;
+      detail.textContent = 'الانتقال إلى المرحلة التالية';
+      break;
+    }
+    case 'facet_start': {
+      const facetLabel = ANALYSIS_FACET_LABELS[update.facet] || update.facet;
+      stageLabel = `SigLIP · ${facetLabel}`;
+      targetPercent = 82 + (update.facetIndex / Math.max(1, update.facetCount)) * 17;
+      activityMessage = `تصنيف الخصائص ${update.facetIndex + 1}/${update.facetCount}: ${facetLabel}`;
+      detail.textContent = 'يجري تصنيف مجموعة واحدة من خصائص الملابس';
+      break;
+    }
+    case 'facet_done': {
+      const facetLabel = ANALYSIS_FACET_LABELS[update.facet] || update.facet;
+      stageLabel = `اكتمل تصنيف ${facetLabel}`;
+      targetPercent = 82 + ((update.facetIndex + 1) / Math.max(1, update.facetCount)) * 17;
+      activityMessage = `اكتمل التصنيف ${update.facetIndex + 1}/${update.facetCount}: ${facetLabel}`;
+      detail.textContent = 'جارٍ الانتقال إلى مجموعة الخصائص التالية';
+      break;
+    }
+    case 'analysis_complete':
+      stageLabel = 'اكتمل الاختبار';
+      targetPercent = 100;
+      activityMessage = update.message || 'اكتمل تحليل الصورة بالنموذجين';
+      detail.textContent = 'نجح تحميل النماذج وتنفيذ مهام Florence-2 وSigLIP';
+      break;
+    default:
+      if (update.message) detail.textContent = update.message;
+  }
+
+  if (stageLabel) {
+    stage.textContent = stageLabel;
+    status.textContent = stageLabel;
+  }
+  if (activityMessage) pushAnalysisTestActivity(activity, activityMessage);
+  if (Number.isFinite(targetPercent)) {
+    context.percent = Math.max(context.percent, Math.min(100, targetPercent));
+    const displayPercent = Math.round(context.percent);
+    percent.textContent = displayPercent + '%';
+    bar.style.width = displayPercent + '%';
+  }
+  $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
+  panel.classList.remove('hidden');
+}
+
 async function testAnalysisModels() {
   const button = $('test-analysis-models');
   const status = $('analysis-runtime-status');
@@ -1117,8 +1284,25 @@ async function testAnalysisModels() {
   const reference = state.references.find((item) => item.asset_id);
   if (!reference) return notify('أضف صورة مرجعية واحدة على الأقل قبل اختبار النماذج.', 'error');
 
+  const panel = $('analysis-test-progress');
+  const activity = $('analysis-test-activity');
+  const context = { startedAt: Date.now(), percent: 0 };
+  panel.classList.remove('hidden');
+  activity.replaceChildren();
+  $('analysis-test-stage').textContent = 'بدء الاختبار';
+  $('analysis-test-detail').textContent = 'جارٍ الاتصال بالصورة المرجعية المحفوظة…';
+  $('analysis-test-percent').textContent = '0%';
+  $('analysis-test-bar').style.width = '0%';
+  $('analysis-test-file-label').textContent = 'تقدم تنزيل الملف الحالي';
+  $('analysis-test-file-bar').style.width = '0%';
+  $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
+  pushAnalysisTestActivity(activity, 'بدأ اختبار Florence-2 وSigLIP على صورة مرجعية محفوظة');
+  const elapsedTimer = window.setInterval(() => {
+    $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
+  }, 1000);
+
   busy(button, true, 'اختبار Florence-2 وSigLIP…');
-  status.textContent = 'جارٍ تشغيل اختبار استدلال فعلي على صورة مرجعية…';
+  status.textContent = 'جارٍ تحميل الصورة المرجعية…';
   try {
     const response = await fetch(
       `/api/references/${encodeURIComponent(reference.id)}/image`,
@@ -1126,11 +1310,16 @@ async function testAnalysisModels() {
     );
     if (!response.ok) throw new Error(`تعذر تحميل صورة الاختبار: HTTP ${response.status}`);
     const blob = await response.blob();
+    updateAnalysisTestProgress({
+      stage: 'image_ready',
+      message: `تم تحميل الصورة: ${reference.name || reference.id} · ${formatProgressBytes(blob.size)}`,
+    }, context);
     const analysis = await analyzeFashionImage(blob, {
       deep: true,
       facets: true,
       makeCropEmbeddings: false,
       regionFacets: false,
+      onProgress: (event) => updateAnalysisTestProgress(event, context),
     });
     const florenceReady = Object.keys(analysis.florence || {}).length > 0;
     const siglipReady = Object.values(analysis.facets || {}).some(
@@ -1145,8 +1334,13 @@ async function testAnalysisModels() {
     notify('نجح اختبار التحميل والاستدلال الفعلي لـFlorence-2 وSigLIP.', 'success');
   } catch (error) {
     status.textContent = 'فشل الاختبار الفعلي: ' + (error.message || 'خطأ غير معروف');
+    $('analysis-test-stage').textContent = 'فشل الاختبار';
+    $('analysis-test-detail').textContent = error.message || 'خطأ غير معروف';
+    pushAnalysisTestActivity(activity, 'توقف الاختبار بسبب خطأ: ' + (error.message || 'خطأ غير معروف'));
     notify('تعذر تشغيل اختبار Florence-2 وSigLIP: ' + error.message, 'error');
   } finally {
+    window.clearInterval(elapsedTimer);
+    $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
     busy(button, false);
   }
 }
