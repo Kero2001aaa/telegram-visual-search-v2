@@ -40,6 +40,9 @@ const state = {
   hostToken: null,
   hostTimersStarted: false,
   workerBusy: false,
+  hostHeartbeatTimer: null,
+  hostPollTimer: null,
+  hostStatusTimer: null,
 };
 
 function notify(message, type = '') {
@@ -123,6 +126,132 @@ function askUser(title, message, label, type = 'password') {
     dialog.showModal();
     input.focus();
   });
+}
+
+
+function createLaptopHostToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function hostApi(path, options = {}) {
+  if (!state.hostToken) throw new Error('اللابتوب غير مسجل كجهاز معالجة.');
+  return api(path, {
+    ...options,
+    headers: { ...(options.headers || {}), 'X-Host-Token': state.hostToken },
+  });
+}
+
+async function refreshHostStatus() {
+  const pill = $('host-state');
+  if (!pill) return;
+  try {
+    const result = await api('/api/host/status');
+    const online = Boolean(result.online);
+    pill.classList.toggle('online', online);
+    pill.classList.toggle('offline', !online);
+    pill.querySelector('b').textContent = online
+      ? 'اللابتوب متصل وجاهز'
+      : (result.registered ? 'اللابتوب غير متصل' : 'لم يتم تسجيل اللابتوب');
+  } catch (error) {
+    pill.classList.remove('online');
+    pill.classList.add('offline');
+    pill.querySelector('b').textContent = 'تعذر فحص اللابتوب';
+  }
+}
+
+async function processPendingReferenceAnalyses() {
+  if (state.referenceAnalysisRunning || isMobileAnalysisDevice()) return;
+  const result = await api('/api/references');
+  const items = result.items || [];
+  if (!items.some((item) => item.analysis_status === 'pending')) return;
+  state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
+  renderReferences();
+  await analyzeReferences();
+}
+
+async function pollLaptopQueue() {
+  if (!state.hostToken || state.workerBusy) return;
+  try {
+    await processPendingReferenceAnalyses();
+    if (!state.client || !(await state.client.checkAuthorization().catch(() => false))) return;
+    const response = await hostApi('/api/host/next-job');
+    if (!response.job) return;
+    const jobId = response.job.id;
+    state.activeJobId = jobId;
+    await localStore.putState('active-job', jobId);
+    notify('استلم اللابتوب مهمة جديدة من الهاتف وبدأ تنفيذها.', 'success');
+    await scanJob(jobId);
+  } catch (error) {
+    console.warn('Laptop processing queue poll failed', error);
+  }
+}
+
+async function startLaptopHost() {
+  if (isMobileAnalysisDevice() || state.hostTimersStarted) return;
+  let token = await localStore.getState('processing-host-token');
+  if (typeof token !== 'string' || token.length < 40) token = createLaptopHostToken();
+  await api('/api/host/register', {
+    method: 'POST',
+    body: { token, host_label: 'Windows laptop' },
+  });
+  await localStore.putState('processing-host-token', token);
+  state.hostToken = token;
+  state.hostTimersStarted = true;
+  const heartbeat = async () => {
+    try {
+      await hostApi('/api/host/heartbeat', {
+        method: 'POST',
+        body: { active_job_id: state.activeJobId || null },
+      });
+    } catch (error) {
+      console.warn('Laptop host heartbeat failed', error);
+    }
+    await refreshHostStatus();
+  };
+  await heartbeat();
+  state.hostHeartbeatTimer = window.setInterval(heartbeat, 10000);
+  state.hostPollTimer = window.setInterval(pollLaptopQueue, 4000);
+  notify('تم تسجيل هذا اللابتوب كجهاز المعالجة الوحيد. يمكن للهاتف إرسال المهام إليه.', 'success');
+}
+
+async function monitorQueuedJob(jobId) {
+  const wait = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+  while (state.activeJobId === jobId) {
+    const response = await api(`/api/jobs/${jobId}`);
+    const job = response.job;
+    const counts = { scanned: 0, images: 0, indexed: 0, skipped: 0 };
+    for (const chat of job.chats || []) {
+      counts.scanned += Number(chat.scanned_count || 0);
+      counts.images += Number(chat.image_count || 0);
+      counts.indexed += Number(chat.indexed_count || 0);
+      counts.skipped += Number(chat.skipped_count || 0);
+    }
+    updateScanProgress(counts, 'اللابتوب', null);
+    const labels = {
+      queued: 'في انتظار اتصال اللابتوب',
+      running: 'اللابتوب ينفذ التحليل',
+      paused: 'توقفت المهمة مؤقتًا',
+      completed: 'اكتملت المهمة',
+      failed: 'فشلت المهمة',
+      cancelled: 'ألغيت المهمة',
+    };
+    $('scan-label').textContent = labels[job.status] || job.status;
+    if (['paused', 'completed', 'failed', 'cancelled'].includes(job.status)) {
+      if (job.status === 'completed') {
+        $('scan-percent').textContent = '100%';
+        $('scan-bar').style.width = '100%';
+        await localStore.deleteState('active-job');
+        state.activeJobId = null;
+        notify(`اكتمل الفحص على اللابتوب. تمت فهرسة ${counts.indexed} صورة.`, 'success');
+      } else if (job.status === 'paused') {
+        $('resume-scan').classList.remove('hidden');
+      }
+      return;
+    }
+    await refreshHostStatus();
+    await wait(3000);
+  }
 }
 
 function showTab(name) {
@@ -619,14 +748,23 @@ function createModelEmbeddings(reference) {
 
 async function analyzeReferences() {
   if (isMobileAnalysisDevice()) {
-    notify('رفع الصور متاح من الموبايل، لكن التحليل البصري الثقيل يتم من اللابتوب.', 'error');
+    const pending = state.references.filter((item) => item.analysis_status !== 'ready');
+    for (const item of pending) {
+      await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
+        method: 'PATCH', body: { status: 'pending', error: null },
+      });
+      item.analysis_status = 'pending';
+    }
+    notify(`تم وضع ${pending.length} صورة مرجعية في قائمة تحليل اللابتوب.`, 'success');
+    renderReferences();
     return;
   }
   const button = $('analyze-references');
   state.modaReady = state.modaAvailable ? await checkModaModel() : false;
   state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   const pending = state.references.filter((item) => (
-    !referenceHasModel(item, 'fashionclip2_vision_512_v1')
+    item.analysis_status === 'pending'
+    || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
     || !item.target_audience_analysis
     || (state.safetyReady && !item.safety_analysis)
@@ -974,7 +1112,9 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
 }
 
 async function scanJob(jobId) {
+  if (state.workerBusy) throw new Error('اللابتوب ينفّذ مهمة أخرى بالفعل.');
   if (!state.client || !(await state.client.checkAuthorization())) throw new Error('جلسة Telegram غير متصلة. أعد الاتصال أولًا.');
+  state.workerBusy = true;
   const jobResult = await api(`/api/jobs/${jobId}`);
   const job = jobResult.job;
   const checkpointByChat = new Map(job.chats.map((item) => [String(item.chat_id), item]));
@@ -1034,14 +1174,17 @@ async function scanJob(jobId) {
     $('resume-scan').classList.remove('hidden');
     notify(error.message || 'توقف الفحص بسبب خطأ', 'error');
   } finally {
+    state.workerBusy = false;
     $('start-scan').disabled = state.selectedChats.size === 0;
     $('pause-scan').disabled = true;
   }
 }
 
 async function startNewScan() {
-  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
-  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  if (!isMobileAnalysisDevice()) {
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  }
   if (state.modaAvailable && !state.modaReady) {
     notify('تعذر تحميل MODA من التخزين المحلي؛ سيستمر الفحص باستخدام FashionCLIP فقط.', 'error');
   }
@@ -1386,6 +1529,12 @@ async function restoreWorkspace(legacyPassphrase = '') {
     }
   }
   updateSelectionCount();
+  if (isMobileAnalysisDevice()) {
+    await refreshHostStatus();
+    if (!state.hostStatusTimer) state.hostStatusTimer = window.setInterval(refreshHostStatus, 10000);
+  } else {
+    await startLaptopHost();
+  }
 }
 
 async function unlockApp(event) {

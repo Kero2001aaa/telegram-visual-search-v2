@@ -19,6 +19,7 @@
         <p>Fashion intelligence · Private browser inference</p>
       </div>
       <div id="connection-state" class="status-pill offline"><span></span><b>غير متصل</b></div>
+      <div id="host-state" class="status-pill offline"><span></span><b>لم يتم تسجيل اللابتوب</b></div>
     </header>
 
         <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
@@ -74,7 +75,7 @@
 
       <section id="tab-scan" class="tab-panel hidden">
         <div class="section-head"><div><div class="eyebrow">LOCAL TELEGRAM SCAN</div><h2>فحص المجموعات والقنوات</h2></div><span class="badge neutral">استئناف تلقائي</span></div>
-        <p class="muted">يتم تنزيل الصور من Telegram إلى المتصفح مؤقتًا، ثم استخراج embedding وإرسال المتجه والبيانات الوصفية فقط إلى قاعدة البيانات. لن تُرفع ملفات الصور.</p>
+        <p class="muted">اللابتوب المسجل فقط يتصل بتيليجرام وينزّل الصور ويشغّل النماذج. الهاتف يرسل مهمة الفحص ويتابعها ويستطيع إيقافها مؤقتًا. لا تُنفّذ نماذج على الهاتف.</p>
         <div class="card inset">
           <div class="chat-toolbar"><label for="chat-search">اختيار المحادثات المسموح لك بالوصول إليها</label><input id="chat-search" placeholder="ابحث باسم المجموعة أو القناة"></div>
           <div class="selection-actions"><button id="select-all" class="link-button">تحديد الظاهر</button><button id="select-none" class="link-button">إلغاء التحديد</button><span id="selection-count" class="muted">0 محدد</span></div>
@@ -111,7 +112,7 @@
       </section>
 
       <section id="tab-models" class="tab-panel hidden">
-        <div class="section-head"><div><div class="eyebrow">ON-DEVICE AI</div><h2>إدارة النماذج</h2></div><span class="badge neutral">تحميل عند الحاجة</span></div>
+        <div class="section-head"><div><div class="eyebrow">LAPTOP AI HOST</div><h2>إدارة النماذج</h2></div><span class="badge neutral">اللابتوب فقط</span></div>
         <p class="muted">الأوزان الكبيرة ليست مضمنة في حزمة التطبيق. تُحمّل من مصادرها الرسمية إلى تخزين المتصفح/المجلد المخصص، ولا تُنسخ إلى قاعدة البيانات.</p>
         <div class="model-card"><div><strong>FashionCLIP 2.0 — Image Encoder</strong><small>512-d normalized image embeddings · ~353MB ONNX</small><small id="fashionclip-status" class="model-status">لم يتم التحقق بعد</small><small>التنزيل اختياري، ولا يُضمّن الملف داخل حزمة المصدر.</small></div><div class="actions"><button id="download-model" class="primary">تنزيل النموذج على هذا الجهاز</button><button id="check-model" class="secondary">فحص حالة النموذج</button></div></div>
         <div class="model-card">
