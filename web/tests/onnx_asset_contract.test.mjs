@@ -143,3 +143,12 @@ test('analysis records per-stage durations and exposes per-reference runtime in 
   assert.ok(app.includes('reference_model_pipeline_ms'));
   assert.ok(app.includes('analysis.performance'));
 });
+
+
+test('strict WebGPU FashionCLIP diagnostics try every configured model source', () => {
+  assert.ok(runtime.includes("'/static/models/fashionclip/vision_model.onnx'"));
+  assert.ok(runtime.includes("'https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx'"));
+  assert.ok(runtime.includes('sourceErrors.push(candidateUrl'));
+  assert.ok(!runtime.includes('if (options.requireWebGPU) break'));
+  assert.ok(runtime.includes('requireWebGPU: options.requireWebGPU === true'));
+});
