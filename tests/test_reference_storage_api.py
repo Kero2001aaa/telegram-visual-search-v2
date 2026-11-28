@@ -301,3 +301,76 @@ def test_reference_ingest_rejects_asset_without_shared_original(monkeypatch):
         client.close()
         reset_dependencies()
     assert response.status_code == 409
+
+
+
+def test_mobile_reference_search_uses_saved_vector_and_all_chats_by_default(monkeypatch):
+    import app.main as main
+
+    calls = {}
+
+    async def load_query(pool, reference_key, model_key, model_revision, preprocessing_key):
+        calls["loaded"] = (reference_key, model_key, model_revision, preprocessing_key)
+        return {
+            "asset_id": 27,
+            "query_embedding": [1.0] + [0.0] * 511,
+            "query_crop_embeddings": [],
+            "query_attributes": {"garment_categories": ["dress"]},
+            "model_key": model_key,
+            "model_revision": model_revision,
+            "preprocessing_key": preprocessing_key,
+        }
+
+    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, top_k):
+        calls["search"] = (query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, top_k)
+        return [{
+            "asset_id": 99,
+            "asset_key": "tg:-100123:5",
+            "chat_id": "-100123",
+            "message_id": "5",
+            "cosine_similarity": 0.91,
+            "crop_similarity": None,
+            "attributes_json": {"garment_categories": ["dress"]},
+            "annotation_json": {},
+            "message_url": "https://t.me/c/123/5",
+            "chat_title": "Test group",
+        }]
+
+    monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
+    monkeypatch.setattr(main.db, "search_assets", search)
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
+            json={"top_k": 25},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert response.json()["scope"] == "all_indexed_chats"
+    assert response.json()["count"] == 1
+    assert calls["loaded"][0] == "123e4567-e89b-12d3-a456-426614174000"
+    assert calls["search"][2] == []
+    assert calls["search"][0][0] == 1.0
+    assert "query_embedding" not in response.request.content.decode()
+
+
+def test_mobile_reference_search_rejects_reference_without_saved_global_vector(monkeypatch):
+    import app.main as main
+
+    async def no_query(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main.db, "get_reference_search_data", no_query)
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
+            json={},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 409
