@@ -27,7 +27,7 @@ jobs:
       - name: Install browser dependencies
         run: npm --prefix web install --no-audit --no-fund --onnxruntime-node-install-cuda=skip
       - name: Validate JavaScript syntax
-        run: for f in web/src/*.js; do node --check "$f"; done
+        run: for f in web/src/*.js web/src/*.mjs; do node --check "$f"; done
       - name: JavaScript tests
         run: npm --prefix web test
       - name: Build browser application
