@@ -5,10 +5,12 @@ on:
     branches: [main, feature/moda-onnx-encoder]
     paths:
       - windows/Start-VisualSearchHost.ps1
+      - windows/Install-VisualSearchHost.cmd
       - .github/workflows/windows-host.yml
   pull_request:
     paths:
       - windows/Start-VisualSearchHost.ps1
+      - windows/Install-VisualSearchHost.cmd
       - .github/workflows/windows-host.yml
   workflow_dispatch:
 
@@ -21,6 +23,20 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate one-click G drive bootstrapper
+        shell: pwsh
+        run: |
+          $cmdPath = Join-Path $PWD 'windows/Install-VisualSearchHost.cmd'
+          if (-not (Test-Path -LiteralPath $cmdPath -PathType Leaf)) {
+            throw 'Windows bootstrapper is missing.'
+          }
+          $cmd = Get-Content -LiteralPath $cmdPath -Raw
+          foreach ($required in @('G:\Visual Search', 'Start-VisualSearchHost.ps1', 'Invoke-WebRequest', 'ExecutionPolicy Bypass')) {
+            if (-not $cmd.Contains($required)) {
+              throw "Bootstrapper is missing required content: $required"
+            }
+          }
 
       - name: Parse PowerShell script
         shell: pwsh
