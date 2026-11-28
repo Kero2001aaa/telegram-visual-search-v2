@@ -1894,20 +1894,27 @@ async function initialize() {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA service worker unavailable', error)));
   }
-  checkModel().catch(() => {});
-  hasModaBundle().then((available) => {
-    state.modaAvailable = available;
-    $('moda-status').textContent = available
-      ? 'موديل محفوظ على هذا الجهاز · لم يتم تحميل الجلسة بعد'
-      : 'لم يتم استيراد MODA إلى هذا الجهاز';
-  }).catch(() => {});
-  hasImageSafetyBundle().then((available) => {
-    state.safetyAvailable = available;
-    $('safety-status').textContent = available
-      ? 'النموذج محفوظ محليًا · يتم فحصه عند بدء التحليل'
-      : 'لم يتم تنزيل محرك تحليل السلامة على هذا الجهاز';
-    if (state.references.length) renderReferences();
-  }).catch(() => {});
+  if (isMobileAnalysisDevice()) {
+    document.querySelector('.tab[data-tab="models"]')?.classList.add('hidden');
+    $('tab-models').classList.add('hidden');
+    $('fashionclip-status').textContent = 'النماذج محفوظة على اللابتوب فقط';
+    $('moda-status').textContent = 'MODA يُدار من اللابتوب فقط';
+    $('safety-status').textContent = 'محرك السلامة يُدار من اللابتوب فقط';
+  } else {
+    await checkModel().catch(() => {});
+    const [modaAvailable, safetyAvailable] = await Promise.all([
+      hasModaBundle().catch(() => false),
+      hasImageSafetyBundle().catch(() => false),
+    ]);
+    state.modaAvailable = modaAvailable;
+    state.safetyAvailable = safetyAvailable;
+    $('moda-status').textContent = modaAvailable
+      ? 'موديل محفوظ على هذا اللابتوب'
+      : 'لم يتم استيراد MODA إلى هذا اللابتوب';
+    $('safety-status').textContent = safetyAvailable
+      ? 'النموذج محفوظ على هذا اللابتوب'
+      : 'سيتم تنزيل محرك السلامة على اللابتوب عند التجهيز';
+  }
   try {
     const health = await fetch('/health', { cache: 'no-store' }).then((response) => response.json());
     if (health.ok) setConnection(true, health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');

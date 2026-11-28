@@ -898,7 +898,8 @@ async def delete_references(pool: Pool):
 async def update_annotation(asset_id: int, body: AnnotationBody, pool: Pool):
     if not await db.update_asset_annotation(pool, asset_id, body.annotation, body.attributes):
         raise HTTPException(status_code=404, detail="الصورة غير موجودة في الفهرس")
-    return {"ok": True, "asset_id": asset_id, "human_approved": False}
+    human_approved = bool((body.annotation.get("provenance") or {}).get("human_approved", False))
+    return {"ok": True, "asset_id": asset_id, "human_approved": human_approved}
 
 
 @app.post("/api/jobs", dependencies=[Depends(require_access)])
