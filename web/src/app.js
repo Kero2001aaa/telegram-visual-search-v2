@@ -863,8 +863,9 @@ function renderReferences() {
     const safety = item.safety_analysis?.classification;
     if (safety) metadata.push('سلامة الصورة: ' + safety);
     const timing = item.annotation_json?.performance || item.analysis?.performance;
-    if (timing?.total_ms !== undefined) {
-      metadata.push('زمن التحليل: ' + (Number(timing.total_ms) / 1000).toFixed(1) + ' ثانية');
+    const measuredMs = timing?.reference_model_pipeline_ms ?? timing?.total_ms;
+    if (measuredMs !== undefined) {
+      metadata.push('زمن معالجة الصورة: ' + (Number(measuredMs) / 1000).toFixed(1) + ' ثانية');
     }
     if (metadata.length) {
       const annotation = document.createElement('small');
@@ -1004,6 +1005,8 @@ async function analyzeReferences() {
   let failed = 0;
   try {
     for (const item of pending) {
+      const referenceStartedAt = window.performance?.now ? window.performance.now() : Date.now();
+      const elapsedReferenceMs = () => Math.round((window.performance?.now ? window.performance.now() : Date.now()) - referenceStartedAt);
       $('reference-progress-label').textContent = `تحليل: ${item.name || item.id}`;
       $('reference-progress-count').textContent = `${done + failed}/${pending.length}`;
       try {
@@ -1019,12 +1022,23 @@ async function analyzeReferences() {
         );
         if (!imageResponse.ok) throw new Error(`تعذر تنزيل الصورة المرجعية: HTTP ${imageResponse.status}`);
         const blob = await imageResponse.blob();
+        const fashionClipStartedAt = window.performance?.now ? window.performance.now() : Date.now();
         const embedding = await embedFashionImage(blob);
-        const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
+        const fashionClipEmbeddingMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - fashionClipStartedAt);
+        let modaEmbedding = null;
+        let modaEmbeddingMs = 0;
+        if (state.modaReady) {
+          const startedAt = window.performance?.now ? window.performance.now() : Date.now();
+          modaEmbedding = await embedModaImage(blob);
+          modaEmbeddingMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt);
+        }
         let safetyAnalysis = null;
+        let safetyAnalysisMs = 0;
         if (state.safetyReady) {
+          const startedAt = window.performance?.now ? window.performance.now() : Date.now();
           try { safetyAnalysis = await analyzeImageSafety(blob); }
           catch (error) { notify('تعذر تحليل سلامة الصورة؛ سيستمر فهرستها: ' + error.message, 'error'); }
+          finally { safetyAnalysisMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt); }
         }
         let analysis;
         try {
@@ -1045,6 +1059,13 @@ async function analyzeReferences() {
           };
           notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
         }
+        analysis.performance = {
+          ...(analysis.performance || {}),
+          global_fashionclip_embedding_ms: fashionClipEmbeddingMs,
+          moda_embedding_ms: modaEmbeddingMs,
+          image_safety_ms: safetyAnalysisMs,
+          reference_model_pipeline_ms: elapsedReferenceMs(),
+        };
         if (safetyAnalysis) {
           analysis.safety_analysis = safetyAnalysis;
           item.safety_analysis = safetyAnalysis;
@@ -1380,7 +1401,7 @@ async function testAnalysisModels() {
       onProgress: (event) => updateAnalysisTestProgress(event, context),
     });
     const timing = analysis.performance || {};
-    $('analysis-test-detail').textContent = `زمن التنفيذ بعد تحميل النماذج: إجمالي ${(Number(timing.total_ms || 0) / 1000).toFixed(1)} ث · Florence ${(Number(timing.florence_ms || 0) / 1000).toFixed(1)} ث · SigLIP ${(Number(timing.siglip_ms || 0) / 1000).toFixed(1)} ث`;
+    $('analysis-test-detail').textContent = `زمن الاستدلال بعد تحميل النماذج: Florence ${(Number(timing.florence_ms || 0) / 1000).toFixed(1)} ث · SigLIP ${(Number(timing.siglip_ms || 0) / 1000).toFixed(1)} ث · تجهيز الصورة ${(Number(timing.image_preparation_ms || 0) / 1000).toFixed(1)} ث`;
     const florenceReady = Object.keys(analysis.florence || {}).length > 0;
     const siglipReady = Object.values(analysis.facets || {}).some(
       (values) => Array.isArray(values) && values.length > 0,
