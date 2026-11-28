@@ -542,7 +542,6 @@ async def set_reference_analysis_status(
     return {"ok": True, "status": body.status}
 
 
-@app.post("/api/assets/ingest", dependencies=[Depends(require_access)])
 MAX_TELEGRAM_PREVIEW_BYTES = 256 * 1024
 MAX_TELEGRAM_PREVIEW_WIDTH = 320
 MAX_TELEGRAM_PREVIEW_HEIGHT = 420
@@ -628,6 +627,7 @@ async def read_telegram_asset_preview(asset_id: int, pool: Pool):
     )
 
 
+@app.post("/api/assets/ingest", dependencies=[Depends(require_access)])
 async def ingest_asset(body: IngestBody, pool: Pool):
     try:
         asset_id = await db.upsert_asset_and_embeddings(pool, body.model_dump())

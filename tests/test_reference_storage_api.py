@@ -483,3 +483,15 @@ def test_telegram_preview_download_uses_authenticated_private_response(monkeypat
     assert response.headers["cache-control"] == "private, no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.content == jpeg_bytes()
+
+
+def test_ingest_and_preview_routes_are_registered():
+    from app.main import app
+
+    routes = {
+        (getattr(route, "path", None), tuple(getattr(route, "methods", set())))
+        for route in app.routes
+    }
+    assert ("/api/assets/ingest", ("POST",)) in routes
+    assert ("/api/assets/{asset_id}/preview", ("PUT",)) in routes
+    assert ("/api/assets/{asset_id}/preview", ("GET",)) in routes

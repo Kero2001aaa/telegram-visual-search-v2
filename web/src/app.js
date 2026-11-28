@@ -121,14 +121,22 @@ async function sha256(blob) {
 async function makeThumbnail(blob, maxWidth = 320, maxHeight = 420) {
   const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
-    const scale = Math.min(1, maxWidth / bitmap.width, maxHeight / bitmap.height);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Canvas context unavailable');
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return await new Promise((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Thumbnail encode failed')), 'image/jpeg', 0.72));
+    let scale = Math.min(1, maxWidth / bitmap.width, maxHeight / bitmap.height);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Canvas context unavailable');
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const quality = [0.72, 0.60, 0.50, 0.42, 0.35][attempt];
+      const preview = await new Promise((resolve, reject) => {
+        canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Thumbnail encode failed')), 'image/jpeg', quality);
+      });
+      if (preview.size <= 256 * 1024) return preview;
+      scale *= 0.85;
+    }
+    throw new Error('تعذر ضغط معاينة الصورة إلى أقل من 256KB');
   } finally { bitmap.close?.(); }
 }
 
