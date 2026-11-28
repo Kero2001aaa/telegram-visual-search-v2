@@ -2,6 +2,8 @@ import { TelegramClient } from 'teleproto';
 import { StringSession } from 'teleproto/sessions';
 import QRCode from 'qrcode';
 import { embedFashionImage, releaseFashionClip } from './inference_fashionclip.js';
+import { checkModaModel, embedModaImage, hasModaBundle, importModaBundle, releaseModaModel } from './inference_moda.js';
+import { MODA_MODEL_KEY } from './moda_contract.mjs';
 import { analyzeFashionImage, releaseAnalysisModels } from './image_analysis.js';
 import { decryptVault, encryptVault, localStore } from './local_store.js';
 import { DiagnosticWebSocketTransport } from './telegram_transport.js';
@@ -23,6 +25,8 @@ const state = {
   activeJobId: null,
   pauseRequested: false,
   currentMode: 'same_outfit',
+  modaAvailable: false,
+  modaReady: false,
 };
 
 function notify(message, type = '') {
@@ -433,10 +437,17 @@ function updateSelectionCount() {
   updateSearchButton();
 }
 
+function referenceHasModel(reference, modelKey) {
+  const available = Array.isArray(reference?.embedding_models) ? reference.embedding_models : [];
+  if (available.includes(modelKey)) return true;
+  return modelKey === 'fashionclip2_vision_512_v1' && Boolean(reference?.embedding_ready);
+}
+
 function updateSearchButton() {
-  const hasReference = $('query-reference').value
-    && state.references.some((item) => item.id === $('query-reference').value && item.embedding_ready);
-  $('run-search').disabled = !hasReference;
+  const modelKey = $('search-model').value;
+  const referenceId = $('query-reference').value;
+  const reference = state.references.find((item) => item.id === referenceId);
+  $('run-search').disabled = !referenceHasModel(reference, modelKey);
 }
 
 function isMobileAnalysisDevice() {
@@ -514,7 +525,8 @@ function renderReferences() {
   const select = $('query-reference');
   const selected = select.value;
   select.replaceChildren(new Option('اختر صورة تم تحليلها', ''));
-  for (const ref of state.references.filter((item) => item.embedding_ready)) {
+  const selectedModelKey = $('search-model').value;
+  for (const ref of state.references.filter((item) => referenceHasModel(item, selectedModelKey))) {
     select.add(new Option(ref.name || ref.id, ref.id));
   }
   if (state.references.some((item) => item.id === selected && item.embedding_ready)) {
@@ -549,16 +561,24 @@ async function addReferenceFiles(files) {
 }
 
 function createModelEmbeddings(reference) {
-  return [reference.embedding, ...(reference.analysis?.crop_embeddings || [])].filter(Boolean).map((item) => ({
-    model_key: item.model_key,
-    model_revision: item.model_revision,
-    preprocessing_key: item.preprocessing_key,
-    embedding_kind: item.embedding_kind,
-    crop_index: item.crop_index ?? -1,
-    crop_label: item.crop_label ?? null,
-    vector: item.vector,
-    is_l2_normalized: true,
-  }));
+  const fashionEmbeddings = [reference.embedding, ...(reference.analysis?.crop_embeddings || [])]
+    .filter(Boolean).map((item) => ({
+      model_key: item.model_key,
+      model_revision: item.model_revision,
+      preprocessing_key: item.preprocessing_key,
+      embedding_kind: item.embedding_kind,
+      crop_index: item.crop_index ?? -1,
+      crop_label: item.crop_label ?? null,
+      vector: item.vector,
+      is_l2_normalized: true,
+    }));
+  if (reference.modaEmbedding) fashionEmbeddings.push({
+    ...reference.modaEmbedding,
+    embedding_kind: 'global',
+    crop_index: -1,
+    crop_label: null,
+  });
+  return fashionEmbeddings;
 }
 
 async function analyzeReferences() {
@@ -567,7 +587,11 @@ async function analyzeReferences() {
     return;
   }
   const button = $('analyze-references');
-  const pending = state.references.filter((item) => !item.embedding_ready);
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  const pending = state.references.filter((item) => (
+    !referenceHasModel(item, 'fashionclip2_vision_512_v1')
+    || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
+  ));
   if (!pending.length) return;
   state.referenceAnalysisRunning = true;
   busy(button, true, 'تحليل الصور…');
@@ -592,6 +616,7 @@ async function analyzeReferences() {
         if (!imageResponse.ok) throw new Error(`تعذر تنزيل الصورة المرجعية: HTTP ${imageResponse.status}`);
         const blob = await imageResponse.blob();
         const embedding = await embedFashionImage(blob);
+        const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
         let analysis;
         try {
           analysis = await analyzeFashionImage(blob, {
@@ -612,6 +637,7 @@ async function analyzeReferences() {
           notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
         }
         item.embedding = embedding;
+        item.modaEmbedding = modaEmbedding;
         item.analysis = analysis;
         const dims = analysis.dimensions || await createImageBitmap(blob).then((img) => {
           const value = { width: img.width, height: img.height };
@@ -637,6 +663,11 @@ async function analyzeReferences() {
         });
         item.analysis_status = 'ready';
         item.embedding_ready = true;
+        item.embedding_models = Array.from(new Set([
+          ...(item.embedding_models || []),
+          embedding.model_key,
+          ...(modaEmbedding ? [modaEmbedding.model_key] : []),
+        ]));
         item.analysis_error = null;
       } catch (error) {
         failed += 1;
@@ -735,6 +766,7 @@ async function processTelegramImage(message, chat) {
   if (!blob) return { kind: 'skipped' };
   // Telegram media is decoded and embedded locally; raw image bytes never leave this page.
   const embedding = await embedFashionImage(blob);
+  const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
   let analysis = null;
   if ($('scan-analysis-depth').value === 'deep') {
     try {
@@ -768,11 +800,16 @@ async function processTelegramImage(message, chat) {
       width: dimensions.width, height: dimensions.height, byte_size: blob.size, sha256: digest,
       annotation: analysis || { state: 'embedding_only', deep_analysis: 'not_requested', human_approved: false },
       attributes: analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' },
-      embeddings: [{ ...embedding, crop_index: -1 }, ...(analysis?.crop_embeddings || [])].slice(0, 12),
+      embeddings: [
+        { ...embedding, crop_index: -1 },
+        ...(analysis?.crop_embeddings || []),
+        ...(modaEmbedding ? [modaEmbedding] : []),
+      ].slice(0, 12),
     },
     thumbnailRecord: {
       blob: thumbnail,
       globalEmbedding: embedding,
+      modaEmbedding,
       analysis,
       mime_type: mime,
       sha256: digest,
@@ -936,6 +973,10 @@ async function scanJob(jobId) {
 }
 
 async function startNewScan() {
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  if (state.modaAvailable && !state.modaReady) {
+    notify('تعذر تحميل MODA من التخزين المحلي؛ سيستمر الفحص باستخدام FashionCLIP فقط.', 'error');
+  }
   const selected = Array.from(state.selectedChats).map(Number);
   if (!selected.length) return notify('حدد مجموعة واحدة على الأقل.', 'error');
   const requestedSince = $('scan-since').value ? new Date(`${$('scan-since').value}T00:00:00`).toISOString() : null;
@@ -955,6 +996,7 @@ async function startNewScan() {
 }
 
 async function resumeSavedJob() {
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
   const jobId = await localStore.getState('active-job');
   if (!jobId) return notify('لا توجد مهمة محفوظة للاستئناف.', 'error');
   const data = await api(`/api/jobs/${jobId}`);
@@ -966,13 +1008,17 @@ async function resumeSavedJob() {
 
 async function runSearch() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
-  if (!reference?.embedding_ready) return notify('اختر صورة مرجعية اكتمل تحليلها على اللابتوب.', 'error');
+  const modelKey = $('search-model').value;
+  if (!referenceHasModel(reference, modelKey)) {
+    return notify('الصورة المرجعية لا تحتوي على متجهات للنموذج المحدد. حلّل الصورة على اللابتوب أو اختر مرجعًا آخر.', 'error');
+  }
   const button = $('run-search');
   busy(button, true, 'جارٍ البحث البصري…');
   try {
     const response = await api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
       method: 'POST',
       body: {
+        model_key: modelKey,
         selected_chat_ids: Array.from(state.selectedChats).map(Number),
         search_mode: $('search-mode').value,
         top_k: Number($('result-limit').value),
@@ -1319,6 +1365,31 @@ function bindEvents() {
     } catch (error) { notify(error.message || 'تعذر حذف الصور المرجعية', 'error'); }
   });
   $('query-reference').addEventListener('change', updateSearchButton);
+  $('search-model').addEventListener('change', renderReferences);
+  $('import-moda').addEventListener('click', () => $('moda-model-files').click());
+  $('moda-model-files').addEventListener('change', async (event) => {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    const status = $('moda-status');
+    const button = $('import-moda');
+    busy(button, true, 'التحقق من MODA…');
+    status.textContent = 'جارٍ التحقق من البصمة وتحميل ONNX محليًا…';
+    try {
+      const result = await importModaBundle(files);
+      state.modaAvailable = true;
+      state.modaReady = true;
+      status.textContent = 'MODA جاهز على هذا الجهاز · ' + (result.bytes / 1024 / 1024).toFixed(0) + 'MB · 512D';
+      notify('تم استيراد MODA والتحقق من ملف ONNX على هذا اللابتوب.', 'success');
+    } catch (error) {
+      state.modaAvailable = false;
+      state.modaReady = false;
+      status.textContent = 'فشل الاستيراد: ' + error.message;
+      notify(error.message, 'error');
+    } finally {
+      busy(button, false);
+      event.target.value = '';
+    }
+  });
   $('run-search').addEventListener('click', runSearch);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
   $('pause-scan').addEventListener('click', () => {
@@ -1351,6 +1422,12 @@ async function initialize() {
     window.addEventListener('load', () => navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA service worker unavailable', error)));
   }
   checkModel().catch(() => {});
+  hasModaBundle().then((available) => {
+    state.modaAvailable = available;
+    $('moda-status').textContent = available
+      ? 'موديل محفوظ على هذا الجهاز · لم يتم تحميل الجلسة بعد'
+      : 'لم يتم استيراد MODA إلى هذا الجهاز';
+  }).catch(() => {});
   try {
     const health = await fetch('/health', { cache: 'no-store' }).then((response) => response.json());
     if (health.ok) setConnection(true, health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');

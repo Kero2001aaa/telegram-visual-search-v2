@@ -96,7 +96,10 @@
       <section id="tab-results" class="tab-panel hidden">
         <div class="section-head"><div><div class="eyebrow">VECTOR RETRIEVAL</div><h2>البحث البصري</h2></div><span class="badge success">FashionCLIP 512D</span></div>
         <div class="card inset">
-          <label for="query-reference">صورة المرجع</label><select id="query-reference"><option value="">اختر صورة تم تحليلها</option></select>
+          <div class="grid two">
+            <div><label for="search-model">نموذج البحث</label><select id="search-model"><option value="fashionclip2_vision_512_v1" selected>FashionCLIP 2.0 · احتياطي</option><option value="moda_fashion_distilled_512d_v1">MODA Fashion Distilled 512D</option></select></div>
+            <div><label for="query-reference">صورة المرجع</label><select id="query-reference"><option value="">اختر صورة تم تحليلها</option></select></div>
+          </div>
           <div class="grid two"><div><label for="search-mode">نوع التشابه</label><select id="search-mode">
             <option value="exact_visual_match">تطابق بصري دقيق</option><option value="same_outfit" selected>نفس الطقم</option><option value="same_category">نفس فئة الملابس</option><option value="similar_style">ستايل مشابه</option><option value="same_color_palette">نفس لوحة الألوان</option><option value="same_cut_different_color">نفس القَصّة مع لون مختلف</option><option value="garment_specific">قطعة ملابس محددة</option>
           </select></div><div><label for="result-limit">عدد النتائج</label><select id="result-limit"><option>20</option><option selected>60</option><option>100</option><option>200</option><option>500</option></select></div></div>
@@ -111,6 +114,17 @@
         <div class="section-head"><div><div class="eyebrow">ON-DEVICE AI</div><h2>إدارة النماذج</h2></div><span class="badge neutral">تحميل عند الحاجة</span></div>
         <p class="muted">الأوزان الكبيرة ليست مضمنة في حزمة التطبيق. تُحمّل من مصادرها الرسمية إلى تخزين المتصفح/المجلد المخصص، ولا تُنسخ إلى قاعدة البيانات.</p>
         <div class="model-card"><div><strong>FashionCLIP 2.0 — Image Encoder</strong><small>512-d normalized image embeddings · ~353MB ONNX</small><small id="fashionclip-status" class="model-status">لم يتم التحقق بعد</small><small>التنزيل اختياري، ولا يُضمّن الملف داخل حزمة المصدر.</small></div><div class="actions"><button id="download-model" class="primary">تنزيل النموذج على هذا الجهاز</button><button id="check-model" class="secondary">فحص حالة النموذج</button></div></div>
+        <div class="model-card">
+          <div>
+            <strong>MODA Fashion Distilled 512D</strong>
+            <small>Local ONNX · 512D · model input is not uploaded to the server</small>
+            <small id="moda-status" class="model-status">جارٍ فحص التخزين المحلي…</small>
+          </div>
+          <div class="actions">
+            <input id="moda-model-files" type="file" accept=".onnx,.json" multiple hidden>
+            <button id="import-moda" class="secondary" type="button">استيراد ONNX + manifest</button>
+          </div>
+        </div>
         <div class="model-card"><div><strong>Florence-2-base-ft</strong><small>More detailed captions · dense regions · OCR with regions · object detection</small><small class="model-status">تنزيل متدرج عبر Transformers.js Cache</small></div><span class="badge neutral">Hugging Face</span></div>
         <div class="model-card"><div><strong>SigLIP base patch16 224</strong><small>Zero-shot visual facets and clothing attributes</small><small class="model-status">تنزيل متدرج عبر Transformers.js Cache</small></div><span class="badge neutral">Hugging Face</span></div>
         <div class="warning-note"><b>مهم على iPhone:</b> يعمل المسار الاحتياطي عبر WebAssembly CPU. WebGPU غير متاح في iOS Safari وفق مصفوفة دعم ONNX Runtime الحالية؛ التحليل التفصيلي قد يستغرق وقتًا أطول ويحتاج ذاكرة كافية. أغلق التبويبات الثقيلة أثناء تنزيل النماذج.</div>

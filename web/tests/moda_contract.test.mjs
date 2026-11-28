@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MODA_DIMENSIONS,
+  MODA_MODEL_KEY,
+  MODA_MODEL_REVISION,
+  MODA_PREPROCESSING_KEY,
+  MODA_SOURCE_WEIGHTS_SHA256,
+  normalizeModaVector,
+  rgbaToModaTensorData,
+  validateModaManifest,
+} from '../src/moda_contract.mjs';
+
+function validManifest() {
+  return {
+    schema_version: 1,
+    model_key: MODA_MODEL_KEY,
+    model_revision: MODA_MODEL_REVISION,
+    preprocessing_key: MODA_PREPROCESSING_KEY,
+    source_weights_sha256: MODA_SOURCE_WEIGHTS_SHA256,
+    onnx_file: 'moda-fashion-512d.onnx',
+    onnx_sha256: 'a'.repeat(64),
+    onnx_bytes: 1024,
+    input: {
+      name: 'pixel_values',
+      shape: [null, 3, 224, 224],
+      layout: 'NCHW',
+      dtype: 'float32',
+      range: [-1, 1],
+      rgb: true,
+      resize: 'squash',
+      interpolation: 'bicubic',
+      rescale: 1 / 255,
+      mean: [0.5, 0.5, 0.5],
+      std: [0.5, 0.5, 0.5],
+    },
+    output: { name: 'image_embeds', shape: [null, 512], normalization: 'L2' },
+    license: 'MIT',
+  };
+}
+
+test('MODA manifest accepts only the pinned ONNX and preprocessing contract', () => {
+  assert.equal(validateModaManifest(validManifest(), 'moda-fashion-512d.onnx', 1024), true);
+});
+
+test('MODA manifest rejects different model revisions, dimensions, and filenames', () => {
+  const revision = validManifest();
+  revision.model_revision = 'main';
+  assert.throws(() => validateModaManifest(revision, revision.onnx_file, 1024), /revision/);
+  const dimensions = validManifest();
+  dimensions.output.shape = [null, 768];
+  assert.throws(() => validateModaManifest(dimensions, dimensions.onnx_file, 1024), /output shape/);
+  const name = validManifest();
+  assert.throws(() => validateModaManifest(name, 'other.onnx', 1024), /filename/);
+});
+
+test('MODA vector normalization enforces a finite 512D near-unit vector', () => {
+  const values = new Float32Array(MODA_DIMENSIONS);
+  values[0] = 1;
+  const vector = normalizeModaVector(values);
+  assert.equal(vector.length, 512);
+  assert.equal(vector[0], 1);
+  assert.throws(() => normalizeModaVector([1, 2]), /512 dimensions/);
+  const bad = new Float32Array(MODA_DIMENSIONS);
+  bad[0] = NaN;
+  assert.throws(() => normalizeModaVector(bad), /non-finite/);
+});
+
+test('MODA RGB conversion produces CHW float32 values in [-1,1]', () => {
+  const rgba = new Uint8Array(224 * 224 * 4);
+  rgba[0] = 255;
+  rgba[1] = 128;
+  rgba[2] = 0;
+  rgba[3] = 255;
+  const tensor = rgbaToModaTensorData(rgba);
+  const plane = 224 * 224;
+  assert.equal(tensor.length, 3 * plane);
+  assert.equal(tensor[0], 1);
+  assert.ok(Math.abs(tensor[plane] - (128 / 255 * 2 - 1)) < 1e-6);
+  assert.equal(tensor[plane * 2], -1);
+  assert.throws(() => rgbaToModaTensorData(new Uint8Array(4)), /224/);
+});
