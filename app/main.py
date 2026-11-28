@@ -377,11 +377,10 @@ async def require_access(request: Request) -> None:
         raise HTTPException(status_code=401, detail="افتح التطبيق بكلمة مرور الوصول أولًا")
 
 
-async def require_processing_host(request: Request) -> str:
+async def require_processing_host(request: Request, pool: Any = Depends(get_pool)) -> str:
     token = request.headers.get("X-Host-Token", "")
     if len(token) < 40 or len(token) > 128:
         raise HTTPException(status_code=401, detail="Laptop host token is missing or invalid")
-    pool = get_pool(request)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     if not await db.verify_processing_host(pool, token_hash):
         raise HTTPException(status_code=403, detail="This device is not the registered processing host")
