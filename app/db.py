@@ -570,7 +570,8 @@ async def list_reference_assets(pool: asyncpg.Pool) -> list[dict[str, Any]]:
                       COALESCE(a.original_filename, a.asset_key) AS name,
                       a.mime_type, a.width, a.height, a.byte_size, a.sha256,
                       a.annotation_json, a.attributes_json,
-                      a.analysis_status, a.analysis_error, a.created_at AS added_at,
+                      a.analysis_status, a.analysis_error, a.analysis_updated_at,
+                      a.created_at AS added_at,
                       a.attributes_json->'safety_analysis' AS safety_analysis,
                       a.attributes_json->'target_audience_analysis' AS target_audience_analysis,
                       EXISTS (
