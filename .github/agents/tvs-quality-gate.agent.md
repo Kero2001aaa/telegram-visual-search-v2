@@ -6,7 +6,7 @@ tools:
   - search
   - execute
 user-invocable: true
-disable-model-invocation: true
+disable-model-invocation: false
 ---
 
 # TVS Quality Gate Reviewer
