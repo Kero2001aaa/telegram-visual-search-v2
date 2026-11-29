@@ -116,12 +116,12 @@ _COLOR_PATTERNS = {
 }
 
 _COLOR_FAMILIES = (
-    frozenset({"olive_green", "sage_green", "emerald_green", "mint_green", "green", "teal"}),
-    frozenset({"navy_blue", "cobalt_blue", "light_blue", "blue", "teal"}),
+    frozenset({"olive_green", "sage_green", "emerald_green", "mint_green", "green"}),
+    frozenset({"navy_blue", "cobalt_blue", "light_blue", "blue"}),
     frozenset({"red", "burgundy"}),
     frozenset({"pink", "blush_pink"}),
     frozenset({"yellow", "mustard_yellow"}),
-    frozenset({"gray", "charcoal_gray", "black", "white"}),
+    frozenset({"gray", "charcoal_gray"}),
     frozenset({"brown", "camel", "khaki", "beige"}),
     frozenset({"purple", "lavender"}),
     frozenset({"orange"}),
@@ -133,6 +133,15 @@ def color_label_similarity(left: str, right: str) -> float:
     for family in _COLOR_FAMILIES:
         if left in family and right in family:
             return 0.72
+    close_neutrals = {
+        frozenset({"black", "charcoal_gray"}): 0.65,
+        frozenset({"white", "gray"}): 0.65,
+        frozenset({"white", "beige"}): 0.45,
+        frozenset({"black", "brown"}): 0.35,
+    }
+    for pair, score in close_neutrals.items():
+        if {left, right} == pair:
+            return score
     if {left, right} <= {"red", "pink", "blush_pink", "burgundy"}:
         return 0.35
     return 0.0
@@ -320,7 +329,7 @@ def attribute_similarity(query_attributes: Mapping[str, Any], candidate_attribut
         # Soft palette similarity: exact shade=1.0, nearby shade family=0.72,
         # clearly different hue families=0.0.
         return round(sum(
-            query_weight * candidate_weight * color_label_similarity(query_label, candidate_label)
+            sqrt(query_weight * candidate_weight) * color_label_similarity(query_label, candidate_label)
             for query_label, query_weight in query.items()
             for candidate_label, candidate_weight in candidate.items()
         ), 6)
