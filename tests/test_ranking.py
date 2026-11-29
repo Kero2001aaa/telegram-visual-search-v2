@@ -1,67 +1,136 @@
-from app.core.ranking import rerank_candidate
+import pytest
+
+from app.core.ranking import (
+    attribute_similarity, candidate_pool_size, merge_attribute_payloads,
+    rank_candidates, region_attribute_similarity, rerank_candidate,
+)
 
 
-def test_global_and_crop_similarity_are_separate_signals():
-    score_without_crop, parts_without_crop = rerank_candidate(
-        0.8, {}, {}, "same_outfit", crop_similarity=None
-    )
-    score_with_crop, parts_with_crop = rerank_candidate(
-        0.8, {}, {}, "same_outfit", crop_similarity=0.95
-    )
-    assert score_with_crop > score_without_crop
-    assert "region_crop_cosine" in parts_with_crop
-    assert "region_crop_cosine" not in parts_without_crop
-
-
-def test_same_cut_different_color_does_not_reward_color_overlap():
-    query = {"garment_categories": ["dress"], "cuts": ["one_shoulder"], "colors": ["olive"]}
-    candidate = {"garment_categories": ["dress"], "cuts": ["one_shoulder"], "colors": ["red"]}
-    same_cut, details = rerank_candidate(0.7, query, candidate, "same_cut_different_color")
-    exact_color, _ = rerank_candidate(0.7, query, candidate, "same_color_palette")
-    assert details["attribute_cut"] == 1.0
-    assert details["attribute_color"] == 0.0
-    assert same_cut > exact_color
-
-
-def test_score_is_clamped_to_unit_interval():
-    score, _ = rerank_candidate(1.5, {}, {}, "exact_visual_match", crop_similarity=-0.1)
-    assert 0 <= score <= 1
-
-
-def test_detailed_garment_attributes_contribute_to_search_score():
-    query = {
-        "garment_categories": ["blouse"], "cuts": ["one-shoulder cut"],
-        "lengths_and_sleeves": ["short sleeves"],
-        "neckline_and_construction": ["one-shoulder neckline"],
-        "fabric_appearance": ["satin-like sheen"],
+def _query():
+    return {
+        "garment_categories": ["a maxi dress"], "colors": ["olive green"],
+        "cuts": ["ruched construction"], "style_tags": ["elegant"],
+        "region_attributes": [{
+            "garment_categories": ["a maxi dress"], "colors": ["olive green"],
+            "cuts": ["ruched construction"],
+        }],
     }
-    candidate = {
-        "garment_categories": ["blouse"], "cuts": ["one-shoulder cut"],
-        "lengths_and_sleeves": ["short sleeves"],
-        "neckline_and_construction": ["one-shoulder neckline"],
-        "fabric_appearance": ["satin-like sheen"],
+
+
+def _candidate(asset_id, *, cosine, category, color, cut, style="elegant", crop=None):
+    return {
+        "asset_id": asset_id, "cosine_similarity": cosine, "crop_similarity": crop,
+        "attributes_json": {
+            "garment_categories": [category] if category else [],
+            "colors": [color] if color else [], "cuts": [cut] if cut else [],
+            "style_tags": [style] if style else [],
+        },
     }
-    score, components = rerank_candidate(0.55, query, candidate, "garment_specific", 0.7)
-    assert components["attribute_length"] == 1.0
-    assert components["attribute_sleeves"] == 1.0
-    assert components["attribute_neckline"] == 1.0
-    assert components["attribute_fabric"] == 1.0
-    assert score > 0.55
 
 
-def test_region_attributes_reward_matching_garment_crops():
-    query = {"region_attributes": [{"garment_categories": ["blouse"], "cuts": ["one-shoulder"], "colors": ["olive"]}]}
-    candidate = {"region_attributes": [{"garment_categories": ["blouse"], "cuts": ["one-shoulder"], "colors": ["olive"]}]}
-    other = {"region_attributes": [{"garment_categories": ["trousers"], "cuts": ["wide-leg"], "colors": ["black"]}]}
-    matching_score, matching_parts = rerank_candidate(0.5, query, candidate, "garment_specific")
-    other_score, _ = rerank_candidate(0.5, query, other, "garment_specific")
-    assert matching_score > other_score
-    assert matching_parts["region_attribute_match"] == 1.0
+def test_mode_profiles_produce_different_rankings_for_same_candidates():
+    query = _query()
+    visual_best = _candidate("visual-best", cosine=0.98, category="wide-leg trousers",
+                             color="red", cut="wide-leg cut", style="sporty", crop=0.2)
+    attribute_best = _candidate("attribute-best", cosine=0.72, category="a long dress",
+                                color="sage green", cut="ruched construction",
+                                style="elegant", crop=0.90)
+    visual, _ = rank_candidates([visual_best, attribute_best], query, "exact_visual_match", 10)
+    category, _ = rank_candidates([visual_best, attribute_best], query, "same_category", 10)
+    color, _ = rank_candidates([visual_best, attribute_best], query, "same_color_palette", 10)
+    cut, _ = rank_candidates([visual_best, attribute_best], query, "same_cut_different_color", 10)
+    assert visual[0]["asset_id"] == "visual-best"
+    assert category[0]["asset_id"] == "attribute-best"
+    assert color[0]["asset_id"] == "attribute-best"
+    assert cut[0]["asset_id"] == "attribute-best"
 
 
-def test_same_cut_different_color_ignores_region_color_mismatch():
-    query = {"region_attributes": [{"garment_categories": ["dress"], "cuts": ["A-line"], "colors": ["olive"]}]}
-    candidate = {"region_attributes": [{"garment_categories": ["dress"], "cuts": ["A-line"], "colors": ["red"]}]}
-    score, parts = rerank_candidate(0.55, query, candidate, "same_cut_different_color")
-    assert parts["region_attribute_match"] == 1.0
-    assert score > 0.55
+def test_color_mode_excludes_candidates_without_color_evidence():
+    query = _query()
+    no_color = _candidate("unknown-color", cosine=0.99, category="a dress",
+                          color=None, cut="ruched construction")
+    matching = _candidate("olive", cosine=0.65, category="a dress",
+                           color="olive green", cut="ruched construction")
+    results, diagnostics = rank_candidates([no_color, matching], query, "same_color_palette", 10)
+    assert [item["asset_id"] for item in results] == ["olive"]
+    assert diagnostics["filtered_count"] == 1
+    assert diagnostics["filter_applied"] is True
+
+
+def test_cut_mode_is_color_invariant_and_rewards_the_same_cut():
+    query = _query()
+    red_dress = _candidate("red-dress", cosine=0.60, category="a dress",
+                           color="red", cut="ruched construction")
+    blue_dress = _candidate("blue-dress", cosine=0.60, category="a dress",
+                            color="blue", cut="ruched construction")
+    green_trousers = _candidate("green-trousers", cosine=0.99, category="wide-leg trousers",
+                                color="olive green", cut="wide-leg cut")
+    red_score, red_parts = rerank_candidate(0.60, query, red_dress["attributes_json"],
+                                            "same_cut_different_color")
+    blue_score, blue_parts = rerank_candidate(0.60, query, blue_dress["attributes_json"],
+                                              "same_cut_different_color")
+    other_score, other_parts = rerank_candidate(0.99, query, green_trousers["attributes_json"],
+                                                 "same_cut_different_color")
+    assert red_score == blue_score
+    assert red_score > other_score
+    assert red_parts["mode_match"] == 1.0
+    assert other_parts["mode_match"] == 0.0
+
+
+def test_siglip_score_arrays_work_when_thresholded_attribute_arrays_are_empty():
+    query = {"region_attributes": [{
+        "label": "green dress",
+        "attribute_scores": {
+            "garment_categories": [{"label": "a midi dress", "score": 0.014},
+                                   {"label": "a skirt", "score": 0.002}],
+            "colors": [{"label": "olive green", "score": 0.013}],
+            "fit_and_cut": [{"label": "ruched construction", "score": 0.021}],
+        },
+    }]}
+    candidate = {"region_attributes": [{
+        "label": "dress",
+        "attribute_scores": {
+            "garment_categories": [{"label": "a long dress", "score": 0.003},
+                                   {"label": "a skirt", "score": 0.001}],
+            "colors": [{"label": "sage green", "score": 0.001}],
+            "fit_and_cut": [{"label": "ruched construction", "score": 0.002}],
+        },
+    }]}
+    assert attribute_similarity(query, candidate, "category") > 0.5
+    assert attribute_similarity(query, candidate, "color") == 1.0
+    assert attribute_similarity(query, candidate, "cut") == 1.0
+
+
+def test_nested_legacy_annotation_attributes_are_merged():
+    merged = merge_attribute_payloads(
+        {"region_attributes": [{"label": "dress"}]},
+        {"attributes": {"colors": ["olive green"], "cuts": ["A-line"]}},
+    )
+    assert merged["colors"] == ["olive green"]
+    assert merged["cuts"] == ["A-line"]
+    assert merged["region_attributes"] == [{"label": "dress"}]
+
+
+def test_unknown_attribute_evidence_does_not_pass_strict_modes():
+    candidate = _candidate("missing", cosine=0.99, category=None, color=None, cut=None, style=None)
+    for mode in ("same_category", "same_color_palette", "same_cut_different_color"):
+        _, components = rerank_candidate(0.99, _query(), candidate["attributes_json"], mode)
+        assert components["mode_match"] == 0.0
+
+
+def test_region_similarity_uses_siglip_score_distributions():
+    query = [{"label": "dress", "attribute_scores": {
+        "colors": [{"label": "olive green", "score": 0.10}],
+        "fit_and_cut": [{"label": "ruched construction", "score": 0.20}],
+    }}]
+    candidate = [{"label": "dress", "attribute_scores": {
+        "colors": [{"label": "sage green", "score": 0.02}],
+        "fit_and_cut": [{"label": "ruched construction", "score": 0.04}],
+    }}]
+    assert region_attribute_similarity(query, candidate, mode="same_outfit") == 1.0
+
+
+def test_candidate_pool_is_expanded_before_final_top_k():
+    assert candidate_pool_size(20) == 200
+    assert candidate_pool_size(60) == 480
+    assert candidate_pool_size(500) == 3000
