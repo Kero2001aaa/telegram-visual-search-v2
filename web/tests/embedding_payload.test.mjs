@@ -7,7 +7,7 @@ const vector = [1, ...Array(511).fill(0)];
 test('reference embedding payload strips runtime-only provider fields for all model outputs', () => {
   const result = createModelEmbeddings({
     embedding: {
-      model_key: 'fashionclip2_vision_512d_v1',
+      model_key: 'fashionclip2_vision_512_v1',
       model_revision: 'main',
       preprocessing_key: 'fashionclip224_center_v1',
       embedding_kind: 'global',
@@ -18,7 +18,7 @@ test('reference embedding payload strips runtime-only provider fields for all mo
     },
     analysis: {
       crop_embeddings: [{
-        model_key: 'fashionclip2_vision_512d_v1',
+        model_key: 'fashionclip2_vision_512_v1',
         model_revision: 'main',
         preprocessing_key: 'fashionclip224_center_v1',
         embedding_kind: 'region_crop',
@@ -44,8 +44,8 @@ test('reference embedding payload strips runtime-only provider fields for all mo
 
   assert.equal(result.length, 3);
   assert.deepEqual(result.map((item) => item.model_key), [
-    'fashionclip2_vision_512d_v1',
-    'fashionclip2_vision_512d_v1',
+    'fashionclip2_vision_512_v1',
+    'fashionclip2_vision_512_v1',
     'moda_fashion_distilled_512d_v1',
   ]);
   assert.equal(result[1].embedding_kind, 'region_crop');
