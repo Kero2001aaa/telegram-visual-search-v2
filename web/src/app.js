@@ -1010,30 +1010,30 @@ async function analyzeReferences(referenceId = null, automatic = false) {
 
   if (isMobileAnalysisDevice()) {
     try {
-    const targets = selectedReference ? [selectedReference] : state.references;
-    if (!targets.length) {
-      notify('لا توجد صور مرجعية لإرسالها للتحليل.', 'error');
-      return;
-    }
-    let queued = 0;
-    for (const item of targets) {
-      try {
-        await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
-          method: 'PATCH', body: { status: 'pending', error: null },
-        });
-        item.analysis_status = 'pending';
-        item.analysis_error = null;
-        queued += 1;
-      } catch (error) {
-        notify('تعذر إرسال ' + (item.name || item.id) + ' للتحليل: ' + error.message, 'error');
+      const targets = selectedReference ? [selectedReference] : state.references;
+      if (!targets.length) {
+        notify('لا توجد صور مرجعية لإرسالها للتحليل.', 'error');
+        return;
       }
-    }
-    notify(
-      selectedReference
-        ? (queued ? 'تم إرسال ' + (selectedReference.name || selectedReference.id) + ' إلى قائمة تحليل اللابتوب.' : 'تعذر إرسال الصورة للتحليل.')
-        : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
-      queued ? 'success' : 'error',
-    );
+      let queued = 0;
+      for (const item of targets) {
+        try {
+          await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+            method: 'PATCH', body: { status: 'pending', error: null },
+          });
+          item.analysis_status = 'pending';
+          item.analysis_error = null;
+          queued += 1;
+        } catch (error) {
+          notify('تعذر إرسال ' + (item.name || item.id) + ' للتحليل: ' + error.message, 'error');
+        }
+      }
+      notify(
+        selectedReference
+          ? (queued ? 'تم إرسال ' + (selectedReference.name || selectedReference.id) + ' إلى قائمة تحليل اللابتوب.' : 'تعذر إرسال الصورة للتحليل.')
+          : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
+        queued ? 'success' : 'error',
+      );
     } finally {
       state.referenceAnalysisRunning = false;
       state.referenceAnalysisStopRequested = false;
