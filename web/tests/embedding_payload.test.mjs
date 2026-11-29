@@ -4,7 +4,7 @@ import { createModelEmbeddings } from '../src/embedding_payload.mjs';
 
 const vector = [1, ...Array(511).fill(0)];
 
-test('reference embedding payload strips runtime-only provider fields for all model outputs', () => {
+test('shared persisted-embedding mapper strips runtime-only fields for reference and Telegram assets', () => {
   const result = createModelEmbeddings({
     embedding: {
       model_key: 'fashionclip2_vision_512_v1',
