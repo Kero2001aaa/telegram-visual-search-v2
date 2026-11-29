@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createLegacyFashionClipManifest,
   createPinnedFashionClipManifest,
+  assertFashionClipArtifactIdentity,
   parseFashionClipHubMetadata,
   pinnedFashionClipUrl,
   validateFashionClipManifest,
@@ -42,6 +43,18 @@ test('pinned manifest binds the artifact hash and preprocessing identity', () =>
   }, '2026-11-29T00:00:00.000Z');
   assert.equal(validateFashionClipManifest(manifest), manifest);
   assert.equal(manifest.revision_kind, 'immutable_huggingface_commit');
+  assert.equal(assertFashionClipArtifactIdentity(manifest, {
+    byteLength: manifest.size_bytes,
+    sha256: digest,
+  }), true);
+  assert.throws(() => assertFashionClipArtifactIdentity(manifest, {
+    byteLength: manifest.size_bytes - 1,
+    sha256: digest,
+  }), /do not match/);
+  assert.throws(() => assertFashionClipArtifactIdentity(manifest, {
+    byteLength: manifest.size_bytes,
+    sha256: '0'.repeat(64),
+  }), /do not match/);
   assert.throws(() => validateFashionClipManifest({
     ...manifest, source_url: 'https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx',
   }), /source URL/);
