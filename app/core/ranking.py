@@ -142,6 +142,11 @@ def color_label_similarity(left: str, right: str) -> float:
     for pair, score in close_neutrals.items():
         if {left, right} == pair:
             return score
+    if "teal" in {left, right} and {left, right} <= {
+        "teal", "olive_green", "sage_green", "emerald_green", "mint_green",
+        "green", "navy_blue", "cobalt_blue", "light_blue", "blue",
+    }:
+        return 0.55
     if {left, right} <= {"red", "pink", "blush_pink", "burgundy"}:
         return 0.35
     return 0.0
