@@ -102,6 +102,38 @@ def test_upsert_asset_replaces_old_crop_vectors_for_same_model():
 
 
 
+def test_fast_reingest_preserves_existing_annotations_attributes_and_crop_vectors():
+    connection = _Connection()
+    payload = {
+        "asset_key": "tg:-100123:43",
+        "source_type": "telegram_message",
+        "chat_id": -100123,
+        "message_id": 43,
+        "annotation": {"state": "embedding_only", "crop_embeddings": []},
+        "attributes": {"colors": [], "cuts": [], "annotation_state": "not_yet_analyzed"},
+        "preserve_existing_enrichment": True,
+        "embeddings": [{
+            "model_key": "fashionclip2_vision_512_v1",
+            "model_revision": "main",
+            "preprocessing_key": "fashionclip224_center_v1",
+            "embedding_kind": "global",
+            "crop_index": -1,
+            "vector": [1.0] + [0.0] * 511,
+        }],
+    }
+
+    assert asyncio.run(db._upsert_asset_on_connection(connection, payload)) == 42
+
+    upsert_sql, upsert_args = connection.fetchrow_calls[0]
+    assert "CASE WHEN $18 THEN visual_assets.annotation_json" in upsert_sql
+    assert "CASE WHEN $18 THEN visual_assets.attributes_json" in upsert_sql
+    assert upsert_args[17] is True
+    deletes = [query for query, _ in connection.execute_calls if "DELETE FROM visual_asset_embeddings" in query]
+    inserts = [query for query, _ in connection.execute_calls if "INSERT INTO visual_asset_embeddings" in query]
+    assert deletes == []
+    assert len(inserts) == 1
+
+
 def test_reference_embedding_remains_indexed_when_deep_analysis_fails():
     connection = _Connection()
     payload = {
@@ -195,13 +227,13 @@ def test_reference_search_loads_saved_global_and_crop_vectors_for_one_model():
         {
             "asset_id": 7, "storage_key": "references/one/a.png", "analysis_status": "ready",
             "attributes_json": '{"garment_categories":["dress"]}',
-            "embedding_kind": "global", "crop_index": -1,
+            "model_revision": "main", "embedding_kind": "global", "crop_index": -1,
             "vector_text": "[" + ",".join(["1"] + ["0"] * 511) + "]",
         },
         {
             "asset_id": 7, "storage_key": "references/one/a.png", "analysis_status": "ready",
             "attributes_json": '{"garment_categories":["dress"]}',
-            "embedding_kind": "region_crop", "crop_index": 0,
+            "model_revision": "main", "embedding_kind": "region_crop", "crop_index": 0,
             "vector_text": "[" + ",".join(["0", "1"] + ["0"] * 510) + "]",
         },
     ]
@@ -218,6 +250,27 @@ def test_reference_search_loads_saved_global_and_crop_vectors_for_one_model():
     assert "AND a.analysis_status" not in query
     assert "e.model_key=$2" in query
     assert args[1] == "fashionclip2_vision_512_v1"
+    assert args[2] == "main"
+
+
+def test_reference_search_selects_latest_persisted_revision_when_unspecified():
+    connection = _Connection()
+    connection.fetch_rows = [{
+        "asset_id": 7, "storage_key": "references/one/a.png", "analysis_status": "ready",
+        "attributes_json": '{"garment_categories":["dress"]}',
+        "model_revision": "0123456789abcdef0123456789abcdef01234567",
+        "embedding_kind": "global", "crop_index": -1,
+        "vector_text": "[" + ",".join(["1"] + ["0"] * 511) + "]",
+    }]
+    result = asyncio.run(db.get_reference_search_data(
+        _Pool(connection), "123e4567-e89b-12d3-a456-426614174000",
+        "fashionclip2_vision_512_v1", None, "fashionclip224_center_v1",
+    ))
+    assert result["model_revision"] == "0123456789abcdef0123456789abcdef01234567"
+    query, args = connection.fetch_calls[0]
+    assert "COALESCE(" in query
+    assert "latest.model_revision" in query
+    assert args[2] is None
 
 
 def test_reference_search_requires_global_embedding():
