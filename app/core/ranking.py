@@ -26,7 +26,7 @@ MODE_PROFILES: dict[str, dict[str, float]] = {
         "length": 0.01, "sleeves": 0.01, "neckline": 0.01,
     },
     "same_color_palette": {
-        "global": 0.12, "crop": 0.08, "color": 0.65, "pattern": 0.04,
+        "global": 0.12, "crop": 0.08, "color": 0.66, "pattern": 0.04,
         "category": 0.04, "style": 0.02, "cut": 0.01, "length": 0.01,
         "neckline": 0.005, "fabric": 0.005, "sleeves": 0.01,
     },
