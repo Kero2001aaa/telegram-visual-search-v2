@@ -123,6 +123,7 @@ const state = {
   references: [],
   referenceAnalysisRunning: false,
   referenceAnalysisStopRequested: false,
+  referenceAnalysisAutoPaused: false,
   activeReferenceAnalysisId: null,
   results: [],
   activeJobId: null,
@@ -263,7 +264,7 @@ async function refreshHostStatus() {
 }
 
 async function processPendingReferenceAnalyses() {
-  if (state.referenceAnalysisRunning || state.referencePollBusy || isMobileAnalysisDevice()) return;
+  if (state.referenceAnalysisRunning || state.referenceAnalysisAutoPaused || state.referencePollBusy || isMobileAnalysisDevice()) return;
   state.referencePollBusy = true;
   try {
     const result = await api('/api/references');
@@ -271,7 +272,7 @@ async function processPendingReferenceAnalyses() {
     if (!items.some((item) => item.analysis_status === 'pending')) return;
     state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
     renderReferences();
-    await analyzeReferences();
+    await analyzeReferences(null, true);
   } finally {
     state.referencePollBusy = false;
   }
@@ -890,10 +891,12 @@ function renderReferences() {
     analyze.addEventListener('click', () => analyzeReferences(item.id));
     const edit = document.createElement('button');
     edit.className = 'secondary';
+    edit.disabled = state.referenceAnalysisRunning;
     edit.textContent = 'تعديل التحليل';
     edit.addEventListener('click', () => openReferenceEditor(item));
     const remove = document.createElement('button');
     remove.className = 'danger-ghost';
+    remove.disabled = state.referenceAnalysisRunning;
     remove.textContent = 'حذف';
     remove.addEventListener('click', async () => {
       try {
@@ -971,6 +974,8 @@ async function addReferenceFiles(files) {
 function stopReferenceAnalysis() {
   if (!state.referenceAnalysisRunning || state.referenceAnalysisStopRequested) return;
   state.referenceAnalysisStopRequested = true;
+  state.referenceAnalysisAutoPaused = true;
+  localStore.putState('reference-analysis-auto-paused', true).catch((error) => console.warn('Could not persist reference-analysis pause', error));
   const button = $('stop-reference-analysis');
   button.disabled = true;
   button.textContent = 'جارٍ الإيقاف…';
@@ -978,7 +983,12 @@ function stopReferenceAnalysis() {
   notify('تم طلب إيقاف تحليل الصور. قد تكتمل عملية الاستدلال الجارية قبل التوقف، ولن يبدأ تحليل الصورة التالية.', 'success');
 }
 
-async function analyzeReferences(referenceId = null) {
+async function analyzeReferences(referenceId = null, automatic = false) {
+  if (automatic && state.referenceAnalysisAutoPaused) return;
+  if (!automatic) {
+    state.referenceAnalysisAutoPaused = false;
+    localStore.putState('reference-analysis-auto-paused', false).catch((error) => console.warn('Could not clear reference-analysis pause', error));
+  }
   if (state.referenceAnalysisRunning) {
     notify('يوجد تحليل صور قيد التنفيذ بالفعل. أوقفه أو انتظر انتهائه أولًا.', 'error');
     return;
@@ -2181,6 +2191,7 @@ async function restoreWorkspace(legacyPassphrase = '') {
   if (Array.isArray(selected)) state.selectedChats = new Set(selected.map(String));
   const activeJob = await localStore.getState('active-job');
   if (activeJob) $('resume-scan').classList.remove('hidden');
+  state.referenceAnalysisAutoPaused = (await localStore.getState('reference-analysis-auto-paused')) === true;
 
   if (isMobileAnalysisDevice()) {
     document.querySelector('.tab[data-tab="telegram"]')?.classList.add('hidden');
