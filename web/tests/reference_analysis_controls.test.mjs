@@ -43,3 +43,16 @@ test('analysis lock is acquired before asynchronous model checks and is shared b
   assert.match(ingest, /embeddings:\s*createModelEmbeddings\(\{\s*embedding,\s*modaEmbedding,\s*analysis,\s*\}\)/s);
   assert.doesNotMatch(ingest, /embeddings:\s*\[\s*\{\s*\.\.\.embedding,/s);
 });
+
+test('stale processing references become retryable after the lease timeout', async () => {
+  const [app, db] = await Promise.all([
+    readFile(appUrl, 'utf8'),
+    readFile(new URL('../../app/db.py', import.meta.url), 'utf8'),
+  ]);
+  assert.match(app, /const REFERENCE_ANALYSIS_STALE_MS = 15 \* 60 \* 1000/);
+  assert.match(app, /function isStaleReferenceAnalysis\(item, now = Date\.now\(\)\)/);
+  assert.match(app, /items\.filter\(isStaleReferenceAnalysis\)/);
+  assert.match(app, /status: 'pending', error: null/);
+  assert.match(app, /item\.analysis_status === 'processing' && !staleAnalysis/);
+  assert.match(db, /a\.analysis_status, a\.analysis_error, a\.analysis_updated_at/);
+});
