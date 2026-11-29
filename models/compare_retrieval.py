@@ -1,20 +1,15 @@
 """Paired retrieval comparison using held-out human judgments only.
 
-JSONL row schema:
-{
-  "query_id": "reference-id",
-  "split": "test",
-  "synthetic": false,
-  "relevant_candidate_ids": ["asset-1", "asset-3"],
-  "fashionclip_ranked_candidate_ids": ["asset-2", "asset-1"],
-  "moda_ranked_candidate_ids": ["asset-1", "asset-3"]
-}
+Each JSONL row represents one independent query family evaluated in one search
+mode. The same family may appear once in each mode; it must not appear twice
+inside the same mode. FashionCLIP and MODA must rank the same candidate pool.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import random
 import re
 from datetime import datetime
@@ -27,6 +22,15 @@ MODEL_FIELDS = {
     "moda": "moda_ranked_candidate_ids",
 }
 METRICS = ("precision", "recall", "map", "ndcg")
+SEARCH_MODES = (
+    "exact_visual_match",
+    "same_outfit",
+    "same_category",
+    "similar_style",
+    "same_color_palette",
+    "same_cut_different_color",
+    "garment_specific",
+)
 
 
 def candidate_pool_sha256(candidate_ids: list[str]) -> str:
@@ -43,33 +47,46 @@ def _is_revision(value: Any, *, allow_legacy: bool) -> bool:
     return (allow_legacy and value == "main") or bool(re.fullmatch(r"[0-9a-fA-F]{40}", value))
 
 
-def _validate_rows(rows: list[dict[str, Any]], minimum_queries: int) -> None:
+def _validate_rows(
+    rows: list[dict[str, Any]],
+    minimum_queries: int,
+    minimum_queries_per_mode: int,
+) -> None:
     if not isinstance(minimum_queries, int) or minimum_queries < 1:
         raise ValueError("minimum_queries must be a positive integer.")
+    if not isinstance(minimum_queries_per_mode, int) or minimum_queries_per_mode < 1:
+        raise ValueError("minimum_queries_per_mode must be a positive integer.")
     if len(rows) < minimum_queries:
         raise ValueError(
             f"Need at least {minimum_queries} independent held-out queries; got {len(rows)}."
         )
 
     seen_query_ids: set[str] = set()
-    seen_query_families: set[str] = set()
+    seen_family_modes: set[tuple[str, str]] = set()
     expected_model_identity: tuple[str, ...] | None = None
+    expected_guideline: str | None = None
+    mode_counts = {mode: 0 for mode in SEARCH_MODES}
 
     for index, row in enumerate(rows, start=1):
         if row.get("split") != "test" or row.get("synthetic", False) is not False:
             raise ValueError(f"Row {index} must have split='test' and synthetic=false.")
 
+        mode = str(row.get("search_mode", "")).strip()
+        if mode not in SEARCH_MODES:
+            raise ValueError(f"Row {index} has unsupported or missing search_mode.")
         query_id = str(row.get("query_id", "")).strip()
         query_family_id = str(row.get("query_family_id", "")).strip()
         if not query_id or query_id in seen_query_ids:
             raise ValueError(f"Row {index} has a missing or duplicate query_id.")
-        if not query_family_id or query_family_id in seen_query_families:
+        family_mode = (mode, query_family_id)
+        if not query_family_id or family_mode in seen_family_modes:
             raise ValueError(
-                f"Row {index} has a missing or repeated query_family_id; "
-                "near-duplicate queries must share one family and cannot inflate the test count."
+                f"Row {index} has a missing or repeated query_family_id in mode {mode}; "
+                "near-duplicate queries cannot inflate the independent-family count."
             )
         seen_query_ids.add(query_id)
-        seen_query_families.add(query_family_id)
+        seen_family_modes.add(family_mode)
+        mode_counts[mode] += 1
 
         if row.get("judgment_source") != "human":
             raise ValueError(f"Row {index} must declare judgment_source='human'.")
@@ -81,6 +98,11 @@ def _validate_rows(rows: list[dict[str, Any]], minimum_queries: int) -> None:
         guideline = row.get("judgment_guideline_version")
         if not isinstance(guideline, str) or not guideline.strip():
             raise ValueError(f"Row {index} must include judgment_guideline_version.")
+        if expected_guideline is None:
+            expected_guideline = guideline
+        elif guideline != expected_guideline:
+            raise ValueError("All rows in a paired evaluation must use one judgment guideline version.")
+
         judged_at = row.get("judged_at")
         if not isinstance(judged_at, str) or not judged_at.strip():
             raise ValueError(f"Row {index} must include an offset-aware judged_at timestamp.")
@@ -140,6 +162,13 @@ def _validate_rows(rows: list[dict[str, Any]], minimum_queries: int) -> None:
                 "All paired rows must use the same two model revisions and preprocessing identities."
             )
 
+    for mode, count in mode_counts.items():
+        if count < minimum_queries_per_mode:
+            raise ValueError(
+                f"Need at least {minimum_queries_per_mode} independent held-out query families "
+                f"for search mode '{mode}'; got {count}."
+            )
+
 
 def _query_metrics(ranked: list[str], relevant: set[str], k: int) -> dict[str, float]:
     top = ranked[:k]
@@ -150,12 +179,9 @@ def _query_metrics(ranked: list[str], relevant: set[str], k: int) -> dict[str, f
         if candidate in relevant:
             hits += 1
             precision_sum += hits / rank
-            dcg += 1.0 / __import__("math").log2(rank + 1)
+            dcg += 1.0 / math.log2(rank + 1)
     ideal_hits = min(len(relevant), k)
-    idcg = sum(
-        1.0 / __import__("math").log2(rank + 1)
-        for rank in range(1, ideal_hits + 1)
-    )
+    idcg = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal_hits + 1))
     return {
         "precision": hits / k,
         "recall": hits / len(relevant),
@@ -184,33 +210,12 @@ def _bootstrap_ci(
     return [low, high]
 
 
-def compare_rows(
+def _metric_report(
     rows: list[dict[str, Any]],
-    ks: tuple[int, ...] = (1, 5, 10, 20),
-    minimum_queries: int = 30,
-    bootstrap_samples: int = 2000,
+    ks: tuple[int, ...],
+    bootstrap_samples: int,
 ) -> dict[str, Any]:
-    _validate_rows(rows, minimum_queries)
-    if not isinstance(bootstrap_samples, int) or bootstrap_samples < 2:
-        raise ValueError("bootstrap_samples must be at least 2.")
-    if not ks or any(not isinstance(k, int) or k < 1 for k in ks):
-        raise ValueError("k values must be positive integers.")
-    output: dict[str, Any] = {
-        "queries": len(rows),
-        "independent_query_families": len({str(row["query_family_id"]) for row in rows}),
-        "split": "test",
-        "synthetic": False,
-        "relevance_source": "human_judged_shared_candidate_labels",
-        "judgment_guideline_version": rows[0]["judgment_guideline_version"],
-        "model_identity": {
-            "fashionclip_revision": rows[0]["fashionclip_model_revision"],
-            "fashionclip_preprocessing_key": rows[0]["fashionclip_preprocessing_key"],
-            "moda_revision": rows[0]["moda_model_revision"],
-            "moda_preprocessing_key": rows[0]["moda_preprocessing_key"],
-        },
-        "delta_direction": "MODA minus FashionCLIP; positive favors MODA",
-        "metrics": {},
-    }
+    result: dict[str, Any] = {}
     for k in ks:
         model_values: dict[str, dict[str, list[float]]] = {
             name: {metric: [] for metric in METRICS} for name in MODEL_FIELDS
@@ -218,9 +223,7 @@ def compare_rows(
         for row in rows:
             relevant = {str(value) for value in row["relevant_candidate_ids"]}
             for model, field in MODEL_FIELDS.items():
-                metrics = _query_metrics(
-                    [str(value) for value in row[field]], relevant, k
-                )
+                metrics = _query_metrics([str(value) for value in row[field]], relevant, k)
                 for metric in METRICS:
                     model_values[model][metric].append(metrics[metric])
         k_result: dict[str, Any] = {}
@@ -233,11 +236,57 @@ def compare_rows(
                 "moda": round(_mean(moda), 6),
                 "delta_moda_minus_fashionclip": round(_mean(deltas), 6),
                 "paired_bootstrap_95_ci": [
-                    round(value, 6)
-                    for value in _bootstrap_ci(deltas, bootstrap_samples)
+                    round(value, 6) for value in _bootstrap_ci(deltas, bootstrap_samples)
                 ],
             }
-        output["metrics"][str(k)] = k_result
+        result[str(k)] = k_result
+    return result
+
+
+def compare_rows(
+    rows: list[dict[str, Any]],
+    ks: tuple[int, ...] = (1, 5, 10, 20),
+    minimum_queries: int = 30,
+    bootstrap_samples: int = 2000,
+    minimum_queries_per_mode: int = 30,
+) -> dict[str, Any]:
+    _validate_rows(rows, minimum_queries, minimum_queries_per_mode)
+    if not isinstance(bootstrap_samples, int) or bootstrap_samples < 2:
+        raise ValueError("bootstrap_samples must be at least 2.")
+    if not ks or any(not isinstance(k, int) or k < 1 for k in ks):
+        raise ValueError("k values must be positive integers.")
+
+    by_mode = {
+        mode: [row for row in rows if row["search_mode"] == mode]
+        for mode in SEARCH_MODES
+    }
+    output: dict[str, Any] = {
+        "queries": len(rows),
+        "independent_query_families": len({str(row["query_family_id"]) for row in rows}),
+        "queries_per_mode": {mode: len(mode_rows) for mode, mode_rows in by_mode.items()},
+        "minimum_queries_per_mode": minimum_queries_per_mode,
+        "split": "test",
+        "synthetic": False,
+        "relevance_source": "human_judged_shared_candidate_labels",
+        "judgment_guideline_version": rows[0]["judgment_guideline_version"],
+        "model_identity": {
+            "fashionclip_revision": rows[0]["fashionclip_model_revision"],
+            "fashionclip_preprocessing_key": rows[0]["fashionclip_preprocessing_key"],
+            "moda_revision": rows[0]["moda_model_revision"],
+            "moda_preprocessing_key": rows[0]["moda_preprocessing_key"],
+        },
+        "metrics_scope": "pooled_diagnostic_only",
+        "delta_direction": "MODA minus FashionCLIP; positive favors MODA",
+        "metrics": _metric_report(rows, ks, bootstrap_samples),
+        "by_search_mode": {
+            mode: {
+                "queries": len(mode_rows),
+                "independent_query_families": len({str(row["query_family_id"]) for row in mode_rows}),
+                "metrics": _metric_report(mode_rows, ks, bootstrap_samples),
+            }
+            for mode, mode_rows in by_mode.items()
+        },
+    }
     return output
 
 
@@ -246,6 +295,7 @@ def main() -> None:
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--ks", default="1,5,10,20")
     parser.add_argument("--minimum-queries", type=int, default=30)
+    parser.add_argument("--minimum-queries-per-mode", type=int, default=30)
     parser.add_argument("--bootstrap-samples", type=int, default=2000)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -264,6 +314,7 @@ def main() -> None:
         ks=ks,
         minimum_queries=args.minimum_queries,
         bootstrap_samples=args.bootstrap_samples,
+        minimum_queries_per_mode=args.minimum_queries_per_mode,
     )
     serialized = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.output:
