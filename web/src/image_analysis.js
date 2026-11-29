@@ -10,6 +10,7 @@ import { embedFashionImage } from './inference_fashionclip.js';
 import { normalizeTargetAudience } from './clothing_audience.mjs';
 import { probeWebGPU } from './webgpu_runtime.mjs';
 import { getSiglipDtype, rankSiglipFacetEntries, scoresFromSiglipLogits } from './siglip_scoring.mjs';
+import { throwIfCancelled } from './analysis_cancel.mjs';
 
 const FLORENCE_ID = 'onnx-community/Florence-2-base-ft';
 const SIGLIP_ID = 'Xenova/siglip-base-patch16-224';
@@ -177,6 +178,7 @@ async function withAnalysisBackendFallback(operation, onProgress, requireWebGPU 
   try {
     return await operation(preferredDevice);
   } catch (error) {
+    if (error?.name === 'AnalysisCancelledError') throw error;
     if (preferredDevice !== 'webgpu' || requireWebGPU) {
       throw new Error('WebGPU inference failed or was required: ' + (error?.message || 'unknown error'));
     }
@@ -289,13 +291,17 @@ const FLORENCE_TASK_LABELS = {
   '<OD>': 'اكتشاف العناصر ومواقعها',
 };
 
-async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false) {
+async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false, shouldCancel = null) {
   return withAnalysisBackendFallback(async (device) => {
+    throwIfCancelled(shouldCancel);
     const { model, processor, tokenizer } = await loadFlorence(device, onProgress);
+    throwIfCancelled(shouldCancel);
     // The image tensors are invariant across Florence tasks; prepare them once and reuse.
     const visionInputs = await processor(image);
+    throwIfCancelled(shouldCancel);
     const outputs = {};
     for (let index = 0; index < tasks.length; index += 1) {
+      throwIfCancelled(shouldCancel);
       const task = tasks[index];
       reportAnalysisProgress(onProgress, {
         stage: 'florence_task_start', task, taskIndex: index, taskCount: tasks.length,
@@ -309,6 +315,7 @@ async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false)
         max_new_tokens: task === '<MORE_DETAILED_CAPTION>' ? 256 : 180,
         num_beams: 2,
       });
+      throwIfCancelled(shouldCancel);
       const decoded = tokenizer.batch_decode(generated, { skip_special_tokens: false })[0];
       outputs[task] = processor.post_process_generation(decoded, task, image.size);
       reportAnalysisProgress(onProgress, {
@@ -320,9 +327,11 @@ async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false)
   }, onProgress, requireWebGPU);
 }
 
-async function classifyFacets(image, onProgress, requireWebGPU = false) {
+async function classifyFacets(image, onProgress, requireWebGPU = false, shouldCancel = null) {
   return withAnalysisBackendFallback(async (device) => {
+    throwIfCancelled(shouldCancel);
     const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
+    throwIfCancelled(shouldCancel);
     const entries = Object.entries(FACET_GROUPS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
     reportAnalysisProgress(onProgress, {
@@ -342,7 +351,9 @@ async function classifyFacets(image, onProgress, requireWebGPU = false) {
       truncation: true,
     });
     const imageInputs = await processor(image);
+    throwIfCancelled(shouldCancel);
     const modelOutput = await model({ ...textInputs, ...imageInputs });
+    throwIfCancelled(shouldCancel);
     const logits = modelOutput.logits_per_image;
     const scoreByLabel = scoresFromSiglipLogits(labels, logits);
     const result = rankSiglipFacetEntries(entries, scoreByLabel, 8);
@@ -422,9 +433,11 @@ export function normalizedFashionAttributes(facets, regionAttributes = []) {
   };
 }
 
-async function classifyRegionFacets(image, onProgress, requireWebGPU = false) {
+async function classifyRegionFacets(image, onProgress, requireWebGPU = false, shouldCancel = null) {
   return withAnalysisBackendFallback(async (device) => {
+    throwIfCancelled(shouldCancel);
     const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
+    throwIfCancelled(shouldCancel);
     const entries = Object.entries(REGION_FACETS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
     const texts = labels.map((label) => `This is a photo of ${label}`);
@@ -434,7 +447,9 @@ async function classifyRegionFacets(image, onProgress, requireWebGPU = false) {
       truncation: true,
     });
     const imageInputs = await processor(image);
+    throwIfCancelled(shouldCancel);
     const modelOutput = await model({ ...textInputs, ...imageInputs });
+    throwIfCancelled(shouldCancel);
     const logits = modelOutput.logits_per_image;
     const scoreByLabel = scoresFromSiglipLogits(labels, logits);
     return rankSiglipFacetEntries(entries, scoreByLabel, 5);
@@ -561,6 +576,8 @@ function humanReadableCaption(result) {
 
 export async function analyzeFashionImage(blob, options = {}) {
   const onProgress = options.onProgress;
+  const shouldCancel = options.shouldCancel;
+  throwIfCancelled(shouldCancel);
   const now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
   const analysisStartedAt = now();
   let phaseStartedAt = analysisStartedAt;
@@ -578,11 +595,13 @@ export async function analyzeFashionImage(blob, options = {}) {
     : ['<MORE_DETAILED_CAPTION>', '<DENSE_REGION_CAPTION>', '<OCR_WITH_REGION>', '<OD>'];
   const requireWebGPU = options.requireWebGPU === true;
   phaseStartedAt = now();
-  const outputs = await runFlorenceTasks(image, tasks, onProgress, requireWebGPU);
+  const outputs = await runFlorenceTasks(image, tasks, onProgress, requireWebGPU, shouldCancel);
+  throwIfCancelled(shouldCancel);
   const florenceInferenceMs = Math.round(now() - phaseStartedAt);
   let facets = {};
   phaseStartedAt = now();
-  if (options.facets !== false) facets = await classifyFacets(image, onProgress, requireWebGPU);
+  if (options.facets !== false) facets = await classifyFacets(image, onProgress, requireWebGPU, shouldCancel);
+  throwIfCancelled(shouldCancel);
   const siglipInferenceMs = options.facets === false ? 0 : Math.round(now() - phaseStartedAt);
   phaseStartedAt = now();
   const caption = humanReadableCaption(outputs);
@@ -597,6 +616,7 @@ export async function analyzeFashionImage(blob, options = {}) {
   const garmentRegions = [];
   if (options.makeCropEmbeddings !== false) {
     for (const region of selectedRegions) {
+      throwIfCancelled(shouldCancel);
       const cropBlob = await makeCropBlob(blob, region.box);
       if (!cropBlob) continue;
       const cropRecord = {
@@ -610,8 +630,9 @@ export async function analyzeFashionImage(blob, options = {}) {
       if (options.regionFacets !== false && options.facets !== false) {
         try {
           const cropImage = await RawImage.fromBlob(cropBlob);
-          regionFacets = await classifyRegionFacets(cropImage, onProgress, requireWebGPU);
+          regionFacets = await classifyRegionFacets(cropImage, onProgress, requireWebGPU, shouldCancel);
         } catch (error) {
+          if (error?.name === 'AnalysisCancelledError') throw error;
           cropRecord.analysis_error = error?.message || 'Region facet analysis failed';
         }
       }
@@ -627,17 +648,20 @@ export async function analyzeFashionImage(blob, options = {}) {
           cropIndex: crops.length,
           cropLabel: region.label,
         });
+        throwIfCancelled(shouldCancel);
         embedding.embedding_kind = 'region_crop';
         embedding.crop_index = crops.length;
         embedding.crop_label = region.label;
         crops.push(embedding);
         cropRecord.embedding_index = embedding.crop_index;
       } catch (error) {
+        if (error?.name === 'AnalysisCancelledError') throw error;
         cropRecord.embedding_error = error?.message || 'Crop embedding failed';
       }
       garmentRegions.push(cropRecord);
     }
   }
+  throwIfCancelled(shouldCancel);
   const attributes = normalizedFashionAttributes(facets, garmentRegions.map((region) => ({
     label: region.label,
     source: region.source,

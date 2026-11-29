@@ -1,4 +1,7 @@
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
+import { formatApiErrorDetail } from './api_error.mjs';
+import { createModelEmbeddings } from './embedding_payload.mjs';
+import { AnalysisCancelledError, throwIfCancelled } from './analysis_cancel.mjs';
 
 // Model runtimes are split into lazy chunks. The mobile control client never
 // imports ONNX Runtime or Transformers.js; only the laptop host asks for these.
@@ -119,6 +122,9 @@ const state = {
   selectedChats: new Set(),
   references: [],
   referenceAnalysisRunning: false,
+  referenceAnalysisStopRequested: false,
+  referenceAnalysisAutoPaused: false,
+  activeReferenceAnalysisId: null,
   results: [],
   activeJobId: null,
   pauseRequested: false,
@@ -173,7 +179,10 @@ async function api(path, options = {}) {
   });
   let data = {};
   try { data = await response.json(); } catch { /* non-JSON response */ }
-  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const detail = formatApiErrorDetail(data?.detail ?? data?.message);
+    throw new Error(detail || ('HTTP ' + response.status));
+  }
   return data;
 }
 
@@ -255,7 +264,7 @@ async function refreshHostStatus() {
 }
 
 async function processPendingReferenceAnalyses() {
-  if (state.referenceAnalysisRunning || state.referencePollBusy || isMobileAnalysisDevice()) return;
+  if (state.referenceAnalysisRunning || state.referenceAnalysisAutoPaused || state.referencePollBusy || isMobileAnalysisDevice()) return;
   state.referencePollBusy = true;
   try {
     const result = await api('/api/references');
@@ -263,7 +272,7 @@ async function processPendingReferenceAnalyses() {
     if (!items.some((item) => item.analysis_status === 'pending')) return;
     state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
     renderReferences();
-    await analyzeReferences();
+    await analyzeReferences(null, true);
   } finally {
     state.referencePollBusy = false;
   }
@@ -875,12 +884,19 @@ function renderReferences() {
     copy.append(name, detail);
     const actions = document.createElement('div');
     actions.className = 'actions';
+    const analyze = document.createElement('button');
+    analyze.className = 'secondary';
+    analyze.textContent = isMobileAnalysisDevice() ? 'طلب تحليل الصورة' : 'تحليل هذه الصورة';
+    analyze.disabled = state.referenceAnalysisRunning || item.analysis_status === 'processing';
+    analyze.addEventListener('click', () => analyzeReferences(item.id));
     const edit = document.createElement('button');
     edit.className = 'secondary';
+    edit.disabled = state.referenceAnalysisRunning;
     edit.textContent = 'تعديل التحليل';
     edit.addEventListener('click', () => openReferenceEditor(item));
     const remove = document.createElement('button');
     remove.className = 'danger-ghost';
+    remove.disabled = state.referenceAnalysisRunning;
     remove.textContent = 'حذف';
     remove.addEventListener('click', async () => {
       try {
@@ -893,7 +909,7 @@ function renderReferences() {
         notify(error.message || 'تعذر حذف الصورة المرجعية', 'error');
       }
     });
-    actions.append(edit, remove);
+    actions.append(analyze, edit, remove);
     card.append(image, copy, actions);
     target.append(card);
   }
@@ -920,6 +936,9 @@ function renderReferences() {
     : 'تحليل الصور وإنشاء embeddings';
   $('analyze-references').disabled = state.referenceAnalysisRunning
     || (isMobileAnalysisDevice() ? state.references.length === 0 : !hasPendingReferenceAnalysis);
+  $('clear-references').disabled = state.referenceAnalysisRunning;
+  const stopButton = $('stop-reference-analysis');
+  stopButton.disabled = !state.referenceAnalysisRunning || state.referenceAnalysisStopRequested;
   updateSearchButton();
 }
 
@@ -952,44 +971,67 @@ async function addReferenceFiles(files) {
   renderReferences();
 }
 
-function createModelEmbeddings(reference) {
-  const fashionEmbeddings = [reference.embedding, ...(reference.analysis?.crop_embeddings || [])]
-    .filter(Boolean).map((item) => ({
-      model_key: item.model_key,
-      model_revision: item.model_revision,
-      preprocessing_key: item.preprocessing_key,
-      embedding_kind: item.embedding_kind,
-      crop_index: item.crop_index ?? -1,
-      crop_label: item.crop_label ?? null,
-      vector: item.vector,
-      is_l2_normalized: true,
-    }));
-  if (reference.modaEmbedding) fashionEmbeddings.push({
-    ...reference.modaEmbedding,
-    embedding_kind: 'global',
-    crop_index: -1,
-    crop_label: null,
-  });
-  return fashionEmbeddings;
+function stopReferenceAnalysis() {
+  if (!state.referenceAnalysisRunning || state.referenceAnalysisStopRequested) return;
+  state.referenceAnalysisStopRequested = true;
+  state.referenceAnalysisAutoPaused = true;
+  localStore.putState('reference-analysis-auto-paused', true).catch((error) => console.warn('Could not persist reference-analysis pause', error));
+  const button = $('stop-reference-analysis');
+  button.disabled = true;
+  button.textContent = 'جارٍ الإيقاف…';
+  $('reference-progress-label').textContent = 'تم طلب الإيقاف؛ سيُوقف التحليل عند أقرب نقطة آمنة بين عمليات النموذج.';
+  notify('تم طلب إيقاف تحليل الصور. قد تكتمل عملية الاستدلال الجارية قبل التوقف، ولن يبدأ تحليل الصورة التالية.', 'success');
 }
 
-async function analyzeReferences() {
+async function analyzeReferences(referenceId = null, automatic = false) {
+  if (automatic && state.referenceAnalysisAutoPaused) return;
+  if (!automatic) {
+    state.referenceAnalysisAutoPaused = false;
+    localStore.putState('reference-analysis-auto-paused', false).catch((error) => console.warn('Could not clear reference-analysis pause', error));
+  }
+  if (state.referenceAnalysisRunning) {
+    notify('يوجد تحليل صور قيد التنفيذ بالفعل. أوقفه أو انتظر انتهائه أولًا.', 'error');
+    return;
+  }
+
+  const selectedReference = referenceId
+    ? state.references.find((item) => item.id === referenceId)
+    : null;
+  if (referenceId && !selectedReference) {
+    notify('الصورة المرجعية المحددة لم تعد موجودة.', 'error');
+    return;
+  }
+
   if (isMobileAnalysisDevice()) {
-    const pending = state.references;
-    for (const item of pending) {
-      await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
-        method: 'PATCH', body: { status: 'pending', error: null },
-      });
-      item.analysis_status = 'pending';
+    const targets = selectedReference ? [selectedReference] : state.references;
+    if (!targets.length) return;
+    let queued = 0;
+    for (const item of targets) {
+      try {
+        await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+          method: 'PATCH', body: { status: 'pending', error: null },
+        });
+        item.analysis_status = 'pending';
+        item.analysis_error = null;
+        queued += 1;
+      } catch (error) {
+        notify('تعذر إرسال ' + (item.name || item.id) + ' للتحليل: ' + error.message, 'error');
+      }
     }
-    notify(`تم وضع ${pending.length} صورة مرجعية في قائمة تحليل اللابتوب.`, 'success');
+    notify(
+      selectedReference
+        ? (queued ? 'تم إرسال ' + (selectedReference.name || selectedReference.id) + ' إلى قائمة تحليل اللابتوب.' : 'تعذر إرسال الصورة للتحليل.')
+        : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
+      queued ? 'success' : 'error',
+    );
     renderReferences();
     return;
   }
+
   const button = $('analyze-references');
   state.modaReady = state.modaAvailable ? await checkModaModel() : false;
   state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
-  const pending = state.references.filter((item) => (
+  const pending = selectedReference ? [selectedReference] : state.references.filter((item) => (
     item.analysis_status === 'pending'
     || item.analysis_status === 'failed'
     || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
@@ -997,55 +1039,94 @@ async function analyzeReferences() {
     || !item.target_audience_analysis
     || (state.safetyReady && !item.safety_analysis)
   ));
-  if (!pending.length) return;
+  if (!pending.length) {
+    notify('لا توجد صور تحتاج إلى تحليل.', 'success');
+    return;
+  }
+
   state.referenceAnalysisRunning = true;
-  busy(button, true, 'تحليل الصور…');
+  state.referenceAnalysisStopRequested = false;
+  busy(button, true, selectedReference ? 'تحليل الصورة…' : 'تحليل الصور…');
+  const stopButton = $('stop-reference-analysis');
+  stopButton.classList.remove('hidden');
+  stopButton.disabled = false;
+  stopButton.textContent = 'إيقاف التحليل';
   $('reference-progress').classList.remove('hidden');
+  $('reference-progress-count').textContent = '0/' + pending.length;
+  $('reference-progress-bar').style.width = '0%';
   let done = 0;
   let failed = 0;
+  let stopped = false;
+
   try {
     for (const item of pending) {
+      if (state.referenceAnalysisStopRequested) {
+        stopped = true;
+        break;
+      }
+      state.activeReferenceAnalysisId = item.id;
       const referenceStartedAt = window.performance?.now ? window.performance.now() : Date.now();
       const elapsedReferenceMs = () => Math.round((window.performance?.now ? window.performance.now() : Date.now()) - referenceStartedAt);
-      $('reference-progress-label').textContent = `تحليل: ${item.name || item.id}`;
-      $('reference-progress-count').textContent = `${done + failed}/${pending.length}`;
+      const assertNotStopped = () => throwIfCancelled(() => state.referenceAnalysisStopRequested);
+      $('reference-progress-label').textContent = 'تحليل: ' + (item.name || item.id);
+      $('reference-progress-count').textContent = done + '/' + pending.length;
+      let cancelledCurrent = false;
+
       try {
-        await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
+        await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
           method: 'PATCH', body: { status: 'processing', error: null },
         });
         item.analysis_status = 'processing';
+        item.analysis_error = null;
         renderReferences();
 
         const imageResponse = await fetch(
-          `/api/references/${encodeURIComponent(item.id)}/image`,
+          '/api/references/' + encodeURIComponent(item.id) + '/image',
           { credentials: 'same-origin', cache: 'no-store' },
         );
-        if (!imageResponse.ok) throw new Error(`تعذر تنزيل الصورة المرجعية: HTTP ${imageResponse.status}`);
+        if (!imageResponse.ok) throw new Error('تعذر تنزيل الصورة المرجعية: HTTP ' + imageResponse.status);
         const blob = await imageResponse.blob();
+        assertNotStopped();
+
         const fashionClipStartedAt = window.performance?.now ? window.performance.now() : Date.now();
         const embedding = await embedFashionImage(blob);
         const fashionClipEmbeddingMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - fashionClipStartedAt);
+        assertNotStopped();
+
         let modaEmbedding = null;
         let modaEmbeddingMs = 0;
         if (state.modaReady) {
           const startedAt = window.performance?.now ? window.performance.now() : Date.now();
           modaEmbedding = await embedModaImage(blob);
           modaEmbeddingMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt);
+          assertNotStopped();
         }
+
         let safetyAnalysis = null;
         let safetyAnalysisMs = 0;
         if (state.safetyReady) {
           const startedAt = window.performance?.now ? window.performance.now() : Date.now();
-          try { safetyAnalysis = await analyzeImageSafety(blob); }
-          catch (error) { notify('تعذر تحليل سلامة الصورة؛ سيستمر فهرستها: ' + error.message, 'error'); }
-          finally { safetyAnalysisMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt); }
+          try {
+            safetyAnalysis = await analyzeImageSafety(blob);
+          } catch (error) {
+            assertNotStopped();
+            notify('تعذر تحليل سلامة الصورة؛ سيستمر فهرستها: ' + error.message, 'error');
+          } finally {
+            safetyAnalysisMs = Math.round((window.performance?.now ? window.performance.now() : Date.now()) - startedAt);
+          }
         }
+        assertNotStopped();
+
         let analysis;
         try {
           analysis = await analyzeFashionImage(blob, {
-            deep: true, facets: true, makeCropEmbeddings: true,
+            deep: true,
+            facets: true,
+            makeCropEmbeddings: true,
+            shouldCancel: () => state.referenceAnalysisStopRequested,
           });
         } catch (error) {
+          if (error?.name === 'AnalysisCancelledError') throw error;
           analysis = {
             caption: '', florence: {}, dense_regions: [], detections: [], ocr: null,
             facets: { clothing: [], colors: [] },
@@ -1054,11 +1135,13 @@ async function analyzeReferences() {
               annotation_state: 'embedding_only_analysis_failed',
             },
             crop_embeddings: [],
-            analysis_error: error.message,
+            analysis_error: error?.message || String(error),
             provenance: { annotator_type: 'partial_model', human_approved: false },
           };
-          notify(`تم إنشاء embedding لـ${item.name || item.id}، لكن التحليل التفصيلي تعذر: ${error.message}`, 'error');
+          notify('تم إنشاء embedding لـ' + (item.name || item.id) + '، لكن التحليل التفصيلي تعذر: ' + analysis.analysis_error, 'error');
         }
+        assertNotStopped();
+
         analysis.performance = {
           ...(analysis.performance || {}),
           global_fashionclip_embedding_ms: fashionClipEmbeddingMs,
@@ -1080,11 +1163,12 @@ async function analyzeReferences() {
           return value;
         });
         const digest = await sha256(blob);
+        assertNotStopped();
         await api('/api/assets/ingest', {
           method: 'POST',
           body: {
             source_type: 'reference',
-            asset_key: `ref:${item.id}`,
+            asset_key: 'ref:' + item.id,
             reference_key: item.id,
             mime_type: item.mime_type || blob.type || 'image/jpeg',
             width: dims.width,
@@ -1099,6 +1183,7 @@ async function analyzeReferences() {
             embeddings: createModelEmbeddings(item),
           },
         });
+
         const detailedAnalysisFailed = Boolean(analysis.analysis_error);
         item.analysis_status = detailedAnalysisFailed ? 'failed' : 'ready';
         item.embedding_ready = true;
@@ -1112,38 +1197,67 @@ async function analyzeReferences() {
           : null;
         if (detailedAnalysisFailed) failed += 1;
       } catch (error) {
-        failed += 1;
-        item.analysis_status = 'failed';
-        item.analysis_error = error.message || 'فشل تحليل الصورة';
-        try {
-          await api(`/api/references/${encodeURIComponent(item.id)}/analysis`, {
-            method: 'PATCH',
-            body: { status: 'failed', error: item.analysis_error },
-          });
-        } catch (statusError) {
-          console.error('Could not persist reference failure status', statusError);
+        if (error instanceof AnalysisCancelledError || error?.name === 'AnalysisCancelledError') {
+          cancelledCurrent = true;
+          stopped = true;
+          item.analysis_status = 'pending';
+          item.analysis_error = null;
+          try {
+            await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+              method: 'PATCH', body: { status: 'pending', error: null },
+            });
+          } catch (statusError) {
+            console.warn('Could not restore pending status after stopping analysis', statusError);
+          }
+        } else {
+          failed += 1;
+          item.analysis_status = 'failed';
+          item.analysis_error = error?.message || String(error) || 'فشل تحليل الصورة';
+          try {
+            await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+              method: 'PATCH',
+              body: { status: 'failed', error: item.analysis_error.slice(0, 1000) },
+            });
+          } catch (statusError) {
+            console.error('Could not persist reference failure status', statusError);
+          }
+          notify('تعذر تحليل ' + (item.name || item.id) + ': ' + item.analysis_error, 'error');
         }
-        notify(`تعذر تحليل ${item.name || item.id}: ${item.analysis_error}`, 'error');
+      }
+
+      if (cancelledCurrent) {
+        renderReferences();
+        break;
       }
       done += 1;
-      $('reference-progress-count').textContent = `${done}/${pending.length}`;
-      $('reference-progress-bar').style.width = `${Math.round(done / pending.length * 100)}%`;
+      $('reference-progress-count').textContent = done + '/' + pending.length;
+      $('reference-progress-bar').style.width = Math.round(done / pending.length * 100) + '%';
       renderReferences();
     }
-    notify(
-      failed
-        ? `اكتمل تحليل ${pending.length - failed} صورة، وفشل ${failed}. يمكنك إعادة المحاولة.`
-        : `اكتمل تحليل ${done} صورة مرجعية وحفظ الفهرس البصري.`,
-      failed ? 'error' : 'success',
-    );
+
+    stopped = stopped || state.referenceAnalysisStopRequested;
+    if (stopped) {
+      notify('تم إيقاف التحليل. اكتمل ' + (done - failed) + ' صورة، وفشل ' + failed + '، وتبقى ' + (pending.length - done) + ' صورة دون استكمال.', 'success');
+    } else {
+      notify(
+        failed
+          ? 'اكتمل تحليل ' + (pending.length - failed) + ' صورة، وفشل ' + failed + '. يمكنك إعادة المحاولة.'
+          : 'اكتمل تحليل ' + done + ' صورة مرجعية وحفظ الفهرس البصري.',
+        failed ? 'error' : 'success',
+      );
+    }
   } finally {
     state.referenceAnalysisRunning = false;
+    state.referenceAnalysisStopRequested = false;
+    state.activeReferenceAnalysisId = null;
+    stopButton.classList.add('hidden');
+    stopButton.disabled = true;
+    stopButton.textContent = 'إيقاف التحليل';
     $('reference-progress').classList.add('hidden');
     busy(button, false);
     renderReferences();
   }
 }
-
 
 const ANALYSIS_FACET_LABELS = {
   garment_categories: 'فئات الملابس',
@@ -2077,6 +2191,7 @@ async function restoreWorkspace(legacyPassphrase = '') {
   if (Array.isArray(selected)) state.selectedChats = new Set(selected.map(String));
   const activeJob = await localStore.getState('active-job');
   if (activeJob) $('resume-scan').classList.remove('hidden');
+  state.referenceAnalysisAutoPaused = (await localStore.getState('reference-analysis-auto-paused')) === true;
 
   if (isMobileAnalysisDevice()) {
     document.querySelector('.tab[data-tab="telegram"]')?.classList.add('hidden');
@@ -2277,7 +2392,8 @@ function bindEvents() {
     await addReferenceFiles(event.target.files);
     event.target.value = '';
   });
-  $('analyze-references').addEventListener('click', analyzeReferences);
+  $('analyze-references').addEventListener('click', () => analyzeReferences());
+  $('stop-reference-analysis').addEventListener('click', stopReferenceAnalysis);
   $('test-analysis-models').addEventListener('click', testAnalysisModels);
   $('clear-references').addEventListener('click', async () => {
     const confirmation = await askUser(
