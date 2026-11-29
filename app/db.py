@@ -182,9 +182,17 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
             byte_size=COALESCE(EXCLUDED.byte_size, visual_assets.byte_size),
             sha256=COALESCE(EXCLUDED.sha256, visual_assets.sha256),
             perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
-            annotation_json=CASE WHEN $18 THEN visual_assets.annotation_json
+            annotation_json=CASE WHEN $18 THEN visual_assets.annotation_json ||
+                                 jsonb_strip_nulls(jsonb_build_object(
+                                     'scan_pipeline_performance_ms', EXCLUDED.annotation_json->'scan_pipeline_performance_ms',
+                                     'safety_analysis', EXCLUDED.annotation_json->'safety_analysis',
+                                     'last_partial_analysis_error', EXCLUDED.annotation_json->>'analysis_error'
+                                 ))
                                  ELSE (visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json END,
-            attributes_json=CASE WHEN $18 THEN visual_assets.attributes_json
+            attributes_json=CASE WHEN $18 THEN visual_assets.attributes_json ||
+                                 jsonb_strip_nulls(jsonb_build_object(
+                                     'safety_analysis', EXCLUDED.attributes_json->'safety_analysis'
+                                 ))
                                  ELSE visual_assets.attributes_json || EXCLUDED.attributes_json END,
             analysis_status=CASE
                 WHEN EXCLUDED.source_type='reference'
