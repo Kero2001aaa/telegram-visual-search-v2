@@ -9,6 +9,9 @@ let sessionPromise = null;
 let activeModelManifest = null;
 
 async function getSession(modelUrl = null, options = {}) {
+  if (modelUrl && modelUrl !== FASHIONCLIP_MODEL_PATH) {
+    throw new Error('Unmanifested FashionCLIP URLs are not supported; use the verified local model cache.');
+  }
   if (!sessionPromise) {
     sessionPromise = (async () => {
       activeModelManifest = await readCachedFashionClipManifest();
