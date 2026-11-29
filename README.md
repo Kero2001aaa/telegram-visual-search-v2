@@ -20,7 +20,7 @@ A clean rebuild of the Telegram visual-search PWA. It indexes images from Telegr
 
 ## Important model and data facts
 
-The application currently uses the upstream FashionCLIP ONNX vision encoder (`Frapic/fashion-clip-onnx`), producing 512-dimensional vectors from 224×224 RGB images. Its vision file is approximately 353 MB and is **not bundled** in this source ZIP; it is downloaded on demand to browser storage. The ONNX output is normalized by the browser client before it is accepted by the API.
+The application currently uses the upstream FashionCLIP ONNX vision encoder (`Frapic/fashion-clip-onnx`), producing 512-dimensional vectors from 224×224 RGB images. Its vision file is approximately 353 MB and is **not bundled** in this source ZIP; it is downloaded on demand to browser storage. A new installation resolves the Hugging Face branch to an immutable repository commit, verifies the model file's LFS SHA-256 and size, then stores a local manifest. An existing cache without a manifest remains explicitly tagged with the legacy revision `main`; the application never silently replaces those weights or relabels old vectors. Reference search selects the persisted reference revision and searches only candidate vectors with the same model revision and preprocessing identity. Switching revisions requires a deliberate, resumable re-index of candidates.
 
 Florence-2 and SigLIP model files are downloaded through Transformers.js from their configured Hugging Face model repositories and cached by the browser. On iOS Safari, the expected ONNX fallback is WebAssembly CPU; do not assume WebGPU acceleration.
 
