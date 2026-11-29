@@ -135,7 +135,33 @@ async def get_reference_search_data(
     }
 
 
+def _should_preserve_existing_enrichment(payload: dict[str, Any]) -> bool:
+    if payload.get("preserve_existing_enrichment") is True:
+        return True
+    if payload.get("source_type") != "telegram_message":
+        return False
+
+    annotation = payload.get("annotation")
+    attributes = payload.get("attributes")
+    if not isinstance(annotation, dict):
+        annotation = {}
+    if not isinstance(attributes, dict):
+        attributes = {}
+    annotation_attributes = annotation.get("attributes")
+    if not isinstance(annotation_attributes, dict):
+        annotation_attributes = {}
+
+    # Older cached clients do not send the explicit preserve flag. Recognize only
+    # the scanner's established partial states, not arbitrary empty payloads.
+    return (
+        annotation.get("state") == "embedding_only"
+        or attributes.get("annotation_state") == "deep_analysis_failed"
+        or annotation_attributes.get("annotation_state") == "deep_analysis_failed"
+    )
+
+
 async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) -> int:
+    preserve_existing_enrichment = _should_preserve_existing_enrichment(payload)
     asset_key = payload["asset_key"]
     row = await connection.fetchrow(
         """INSERT INTO visual_assets (
@@ -185,7 +211,7 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
         payload.get("sha256"), payload.get("perceptual_hash"),
         json.dumps(payload.get("annotation", {}), ensure_ascii=False),
         json.dumps(payload.get("attributes", {}), ensure_ascii=False),
-        bool(payload.get("preserve_existing_enrichment", False)),
+        preserve_existing_enrichment,
     )
     if row is None:
         raise ValueError("asset_key already belongs to a different source identity")
@@ -196,7 +222,7 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
     }
     # A complete Deep analysis replaces the whole vector set to remove stale crops.
     # A Fast/partial analysis only upserts its supplied global vectors and must retain prior crops.
-    if not payload.get("preserve_existing_enrichment", False):
+    if not preserve_existing_enrichment:
         for model_key, model_revision, preprocessing_key in model_identities:
             await connection.execute(
                 """DELETE FROM visual_asset_embeddings
