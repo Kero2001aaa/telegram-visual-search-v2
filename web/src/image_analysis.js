@@ -295,8 +295,10 @@ async function runFlorenceTasks(image, tasks, onProgress, requireWebGPU = false,
   return withAnalysisBackendFallback(async (device) => {
     throwIfCancelled(shouldCancel);
     const { model, processor, tokenizer } = await loadFlorence(device, onProgress);
+    throwIfCancelled(shouldCancel);
     // The image tensors are invariant across Florence tasks; prepare them once and reuse.
     const visionInputs = await processor(image);
+    throwIfCancelled(shouldCancel);
     const outputs = {};
     for (let index = 0; index < tasks.length; index += 1) {
       throwIfCancelled(shouldCancel);
@@ -329,6 +331,7 @@ async function classifyFacets(image, onProgress, requireWebGPU = false, shouldCa
   return withAnalysisBackendFallback(async (device) => {
     throwIfCancelled(shouldCancel);
     const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
+    throwIfCancelled(shouldCancel);
     const entries = Object.entries(FACET_GROUPS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
     reportAnalysisProgress(onProgress, {
@@ -348,6 +351,7 @@ async function classifyFacets(image, onProgress, requireWebGPU = false, shouldCa
       truncation: true,
     });
     const imageInputs = await processor(image);
+    throwIfCancelled(shouldCancel);
     const modelOutput = await model({ ...textInputs, ...imageInputs });
     throwIfCancelled(shouldCancel);
     const logits = modelOutput.logits_per_image;
@@ -433,6 +437,7 @@ async function classifyRegionFacets(image, onProgress, requireWebGPU = false, sh
   return withAnalysisBackendFallback(async (device) => {
     throwIfCancelled(shouldCancel);
     const { model, processor, tokenizer } = await loadSiglip(device, onProgress);
+    throwIfCancelled(shouldCancel);
     const entries = Object.entries(REGION_FACETS);
     const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))];
     const texts = labels.map((label) => `This is a photo of ${label}`);
@@ -442,6 +447,7 @@ async function classifyRegionFacets(image, onProgress, requireWebGPU = false, sh
       truncation: true,
     });
     const imageInputs = await processor(image);
+    throwIfCancelled(shouldCancel);
     const modelOutput = await model({ ...textInputs, ...imageInputs });
     throwIfCancelled(shouldCancel);
     const logits = modelOutput.logits_per_image;
