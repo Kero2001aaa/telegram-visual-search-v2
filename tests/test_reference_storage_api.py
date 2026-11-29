@@ -322,8 +322,8 @@ def test_mobile_reference_search_uses_saved_vector_and_all_chats_by_default(monk
             "preprocessing_key": preprocessing_key,
         }
 
-    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, top_k):
-        calls["search"] = (query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, top_k)
+    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, candidate_limit):
+        calls["search"] = (query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, candidate_limit)
         return [{
             "asset_id": 99,
             "asset_key": "tg:-100123:5",
@@ -343,7 +343,7 @@ def test_mobile_reference_search_uses_saved_vector_and_all_chats_by_default(monk
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
-            json={"top_k": 25},
+            json={"top_k": 25, "search_mode": "exact_visual_match"},
         )
     finally:
         client.close()
@@ -355,7 +355,70 @@ def test_mobile_reference_search_uses_saved_vector_and_all_chats_by_default(monk
     assert calls["loaded"][0] == "123e4567-e89b-12d3-a456-426614174000"
     assert calls["search"][2] == []
     assert calls["search"][0][0] == 1.0
+    assert calls["search"][6] == 200
     assert "query_embedding" not in response.request.content.decode()
+
+
+def test_reference_search_applies_color_filter_before_final_top_k(monkeypatch):
+    import app.main as main
+
+    calls = {}
+
+    async def load_query(pool, reference_key, model_key, model_revision, preprocessing_key):
+        return {
+            "asset_id": 27,
+            "query_embedding": [1.0] + [0.0] * 511,
+            "query_crop_embeddings": [],
+            "query_attributes": {"colors": ["olive green"]},
+            "model_key": model_key,
+            "model_revision": model_revision,
+            "preprocessing_key": preprocessing_key,
+        }
+
+    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, candidate_limit):
+        calls["candidate_limit"] = candidate_limit
+        return [
+            {
+                "asset_id": 101, "asset_key": "tg:-100123:101", "chat_id": "-100123",
+                "message_id": "101", "cosine_similarity": 0.99, "crop_similarity": None,
+                "attributes_json": {"colors": ["red"]}, "annotation_json": {},
+                "message_url": "https://t.me/c/123/101", "chat_title": "Red item",
+            },
+            {
+                "asset_id": 102, "asset_key": "tg:-100123:102", "chat_id": "-100123",
+                "message_id": "102", "cosine_similarity": 0.55, "crop_similarity": None,
+                "attributes_json": {"colors": ["sage green"]}, "annotation_json": {},
+                "message_url": "https://t.me/c/123/102", "chat_title": "Green item",
+            },
+            {
+                "asset_id": 103, "asset_key": "tg:-100123:103", "chat_id": "-100123",
+                "message_id": "103", "cosine_similarity": 1.0, "crop_similarity": None,
+                "attributes_json": {"colors": []}, "annotation_json": {},
+                "message_url": "https://t.me/c/123/103", "chat_title": "Unknown color",
+            },
+        ]
+
+    monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
+    monkeypatch.setattr(main.db, "search_assets", search)
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
+            json={"top_k": 20, "search_mode": "same_color_palette"},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert calls["candidate_limit"] == 200
+    assert body["count"] == 1
+    assert [item["asset_id"] for item in body["items"]] == [102]
+    assert body["diagnostics"]["candidate_count"] == 3
+    assert body["diagnostics"]["eligible_count"] == 1
+    assert body["diagnostics"]["filtered_count"] == 2
+    assert body["diagnostics"]["filter_applied"] is True
 
 
 def test_mobile_reference_search_rejects_reference_without_saved_global_vector(monkeypatch):
@@ -516,8 +579,8 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
             "preprocessing_key": preprocessing_key,
         }
 
-    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, top_k):
-        calls.append(("search", model_key, tuple(chat_ids), top_k))
+    async def search(pool, query_vector, crop_vectors, chat_ids, model_key, model_revision, preprocessing_key, candidate_limit):
+        calls.append(("search", model_key, tuple(chat_ids), candidate_limit))
         return [{
             "asset_id": 99, "asset_key": "tg:-100123:5", "chat_id": "-100123",
             "message_id": "5", "cosine_similarity": 0.91, "crop_similarity": None,
@@ -531,7 +594,7 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/compare",
-            json={"selected_chat_ids": [-100123], "top_k": 25},
+            json={"selected_chat_ids": [-100123], "top_k": 25, "search_mode": "exact_visual_match"},
         )
     finally:
         client.close()
@@ -543,7 +606,7 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
     ]
     assert models[0]["available"] is True and models[0]["count"] == 1
     assert models[1]["available"] is False
-    assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 25)) == 1
+    assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 200)) == 1
     assert not any(call[0] == "search" and call[1] == "moda_fashion_distilled_512d_v1" for call in calls)
 
 

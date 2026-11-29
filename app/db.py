@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from .core.ranking import merge_attribute_payloads
+
 try:
     import asyncpg
 except ImportError:  # Allows schema/unit tests without the deployment database driver.
@@ -78,7 +80,7 @@ async def get_reference_search_data(
     async with pool.acquire() as connection:
         rows = await connection.fetch(
             """SELECT a.id AS asset_id, a.storage_key, a.analysis_status,
-                      a.attributes_json,
+                      a.annotation_json, a.attributes_json,
                       e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
                FROM visual_assets a
                JOIN visual_asset_embeddings e ON e.asset_id=a.id
@@ -100,7 +102,10 @@ async def get_reference_search_data(
     for row in rows:
         item = dict(row)
         asset_id = int(item["asset_id"])
-        attributes = _json_object(item.get("attributes_json"))
+        attributes = merge_attribute_payloads(
+            _json_object(item.get("attributes_json")),
+            _json_object(item.get("annotation_json")),
+        )
         vector = _parse_vector(item["vector_text"])
         if item["embedding_kind"] == "global":
             global_vector = vector
@@ -236,7 +241,7 @@ async def search_assets(
     model_key: str,
     model_revision: str,
     preprocessing_key: str,
-    top_k: int,
+    candidate_limit: int,
 ) -> list[dict[str, Any]]:
     # An empty scope means all indexed Telegram conversations. This supports
     # mobile search without requiring a local Telegram session/dialog list.
@@ -260,7 +265,7 @@ async def search_assets(
                    ORDER BY e.embedding <=> $1::vector
                    LIMIT $6""",
                 vector_literal(query_vector), model_key, model_revision,
-                preprocessing_key, chat_ids, top_k,
+                preprocessing_key, chat_ids, candidate_limit,
             )
             def add_row(row: asyncpg.Record) -> None:
                 item = dict(row)
@@ -314,7 +319,7 @@ async def search_assets(
                          AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
                        ORDER BY best.distance LIMIT $7""",
                     vector_literal(crop_vector), model_key, model_revision,
-                    preprocessing_key, max(top_k * 4, 100), chat_ids, top_k, vector_literal(query_vector),
+                    preprocessing_key, max(candidate_limit * 4, 100), chat_ids, candidate_limit, vector_literal(query_vector),
                 )
                 for row in crop_rows:
                     item = dict(row)

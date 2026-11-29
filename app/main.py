@@ -26,7 +26,7 @@ from PIL import Image, UnidentifiedImageError
 
 from . import db, object_storage
 from .config import get_settings
-from .core.ranking import rerank_candidate
+from .core.ranking import candidate_pool_size, rank_candidates
 from .core.security import constant_time_password_check, issue_access_cookie, verify_access_cookie
 
 logging.basicConfig(level=logging.INFO)
@@ -758,23 +758,15 @@ async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, po
                 status_code=409,
                 detail="الصورة المرجعية لم يكتمل تحليلها أو لا تحتوي على embedding للنموذج النشط.",
             )
-        items = await db.search_assets(
+        pool_limit = candidate_pool_size(body.top_k)
+        candidates = await db.search_assets(
             pool, query["query_embedding"], query["query_crop_embeddings"],
             body.selected_chat_ids, query["model_key"], query["model_revision"],
-            query["preprocessing_key"], body.top_k,
+            query["preprocessing_key"], pool_limit,
         )
-        ranked = []
-        for item in items:
-            score, components = rerank_candidate(
-                item["cosine_similarity"], query["query_attributes"],
-                item.get("attributes_json") or {}, body.search_mode,
-                crop_similarity=item.get("crop_similarity"),
-            )
-            item["ranking_score"] = score
-            item["score_components"] = components
-            item["score_type"] = "ranking_signal_not_probability"
-            ranked.append(item)
-        ranked.sort(key=lambda item: item["ranking_score"], reverse=True)
+        ranked, diagnostics = rank_candidates(
+            candidates, query["query_attributes"], body.search_mode, body.top_k,
+        )
     except HTTPException:
         raise
     except Exception:
@@ -783,7 +775,8 @@ async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, po
     return {
         "ok": True, "items": ranked, "count": len(ranked), "mode": body.search_mode,
         "model_key": query["model_key"], "model_revision": query["model_revision"],
-        "score_semantics": "ranking_signal_not_probability",
+        "score_semantics": "mode_weighted_ranking_signal_not_probability",
+        "diagnostics": diagnostics,
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
     }
 
@@ -809,26 +802,19 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
                     "reason": "reference_vector_missing", "items": [], "count": 0,
                 })
                 continue
-            items = await db.search_assets(
+            pool_limit = candidate_pool_size(body.top_k)
+            candidates = await db.search_assets(
                 pool, query["query_embedding"], query["query_crop_embeddings"],
                 body.selected_chat_ids, query["model_key"], query["model_revision"],
-                query["preprocessing_key"], body.top_k,
+                query["preprocessing_key"], pool_limit,
             )
-            ranked = []
-            for item in items:
-                score, components = rerank_candidate(
-                    item["cosine_similarity"], query["query_attributes"],
-                    item.get("attributes_json") or {}, body.search_mode,
-                    crop_similarity=item.get("crop_similarity"),
-                )
-                item["ranking_score"] = score
-                item["score_components"] = components
-                item["score_type"] = "ranking_signal_not_probability"
-                ranked.append(item)
-            ranked.sort(key=lambda item: item["ranking_score"], reverse=True)
+            ranked, diagnostics = rank_candidates(
+                candidates, query["query_attributes"], body.search_mode, body.top_k,
+            )
             results.append({
                 "model_key": model_key, "model_revision": profile["model_revision"],
                 "label": label, "available": True, "items": ranked, "count": len(ranked),
+                "diagnostics": diagnostics,
             })
         except Exception:
             logger.exception("Paired reference model comparison failed for %s", model_key)
@@ -836,35 +822,28 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
     return {
         "ok": True, "models": results, "mode": body.search_mode,
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
-        "score_semantics": "ranking_signal_not_probability",
+        "score_semantics": "mode_weighted_ranking_signal_not_probability",
     }
 
 
 @app.post("/api/search", dependencies=[Depends(require_access)])
 async def search(body: SearchBody, pool: Pool, token_hash: HostToken):
     try:
-        items = await db.search_assets(
+        pool_limit = candidate_pool_size(body.top_k)
+        candidates = await db.search_assets(
             pool, body.query_embedding, body.query_crop_embeddings, body.selected_chat_ids,
-            body.model_key, body.model_revision, body.preprocessing_key, body.top_k,
+            body.model_key, body.model_revision, body.preprocessing_key, pool_limit,
         )
-        ranked = []
-        for item in items:
-            attributes = item.get("attributes_json") or {}
-            score, components = rerank_candidate(
-                item["cosine_similarity"], body.query_attributes, attributes, body.search_mode,
-                crop_similarity=item.get("crop_similarity"),
-            )
-            item["ranking_score"] = score
-            item["score_components"] = components
-            item["score_type"] = "ranking_signal_not_probability"
-            ranked.append(item)
-        ranked.sort(key=lambda item: item["ranking_score"], reverse=True)
+        ranked, diagnostics = rank_candidates(
+            candidates, body.query_attributes, body.search_mode, body.top_k,
+        )
     except Exception:
         logger.exception("Vector search failed")
         raise HTTPException(status_code=500, detail="فشل البحث في الفهرس المتجهي")
     return {"ok": True, "items": ranked, "count": len(ranked), "mode": body.search_mode,
             "model_key": body.model_key, "model_revision": body.model_revision,
-            "score_semantics": "ranking_signal_not_probability"}
+            "diagnostics": diagnostics,
+            "score_semantics": "mode_weighted_ranking_signal_not_probability"}
 
 
 @app.delete("/api/references/{reference_key}", dependencies=[Depends(require_access)])
