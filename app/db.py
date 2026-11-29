@@ -145,8 +145,10 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
             byte_size=COALESCE(EXCLUDED.byte_size, visual_assets.byte_size),
             sha256=COALESCE(EXCLUDED.sha256, visual_assets.sha256),
             perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
-            annotation_json=(visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json,
-            attributes_json=visual_assets.attributes_json || EXCLUDED.attributes_json,
+            annotation_json=CASE WHEN $18 THEN visual_assets.annotation_json
+                                 ELSE (visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json END,
+            attributes_json=CASE WHEN $18 THEN visual_assets.attributes_json
+                                 ELSE visual_assets.attributes_json || EXCLUDED.attributes_json END,
             analysis_status=CASE
                 WHEN EXCLUDED.source_type='reference'
                   AND NULLIF(EXCLUDED.annotation_json->>'analysis_error','') IS NOT NULL THEN 'failed'
@@ -172,6 +174,7 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
         payload.get("sha256"), payload.get("perceptual_hash"),
         json.dumps(payload.get("annotation", {}), ensure_ascii=False),
         json.dumps(payload.get("attributes", {}), ensure_ascii=False),
+        bool(payload.get("preserve_existing_enrichment", False)),
     )
     if row is None:
         raise ValueError("asset_key already belongs to a different source identity")
@@ -180,14 +183,15 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
         (item["model_key"], item["model_revision"], item["preprocessing_key"])
         for item in payload["embeddings"]
     }
-    # Replace the complete vector set for each represented model/preprocessing identity.
-    # This removes stale region crops when a later analysis detects fewer regions.
-    for model_key, model_revision, preprocessing_key in model_identities:
-        await connection.execute(
-            """DELETE FROM visual_asset_embeddings
-               WHERE asset_id=$1 AND model_key=$2 AND model_revision=$3 AND preprocessing_key=$4""",
-            asset_id, model_key, model_revision, preprocessing_key,
-        )
+    # A complete Deep analysis replaces the whole vector set to remove stale crops.
+    # A Fast/partial analysis only upserts its supplied global vectors and must retain prior crops.
+    if not payload.get("preserve_existing_enrichment", False):
+        for model_key, model_revision, preprocessing_key in model_identities:
+            await connection.execute(
+                """DELETE FROM visual_asset_embeddings
+                   WHERE asset_id=$1 AND model_key=$2 AND model_revision=$3 AND preprocessing_key=$4""",
+                asset_id, model_key, model_revision, preprocessing_key,
+            )
     for item in payload["embeddings"]:
         await connection.execute(
             """INSERT INTO visual_asset_embeddings (
