@@ -1068,12 +1068,24 @@ async function analyzeReferences(referenceId = null, automatic = false) {
   }
 
   const button = $('analyze-references');
+  const stopButton = $('stop-reference-analysis');
+  busy(button, true, selectedReference ? 'تجهيز تحليل الصورة…' : 'تجهيز نماذج التحليل…');
+  stopButton.classList.remove('hidden');
+  stopButton.disabled = false;
+  $('reference-progress').classList.remove('hidden');
+  $('reference-progress-label').textContent = 'جارٍ التحقق من النماذج وتجهيز مسار التحليل…';
+  $('reference-progress-count').textContent = 'تجهيز…';
+  $('reference-progress-bar').style.width = '0%';
+
   try {
     state.modaReady = state.modaAvailable ? await checkModaModel() : false;
     state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
   } catch (error) {
     state.referenceAnalysisRunning = false;
     state.referenceAnalysisStopRequested = false;
+    busy(button, false);
+    stopButton.classList.add('hidden');
+    $('reference-progress').classList.add('hidden');
     renderReferences();
     notify('تعذر تجهيز نماذج التحليل: ' + (error?.message || String(error)), 'error');
     return;
@@ -1089,17 +1101,18 @@ async function analyzeReferences(referenceId = null, automatic = false) {
   if (!pending.length) {
     state.referenceAnalysisRunning = false;
     state.referenceAnalysisStopRequested = false;
+    busy(button, false);
+    stopButton.classList.add('hidden');
+    $('reference-progress').classList.add('hidden');
     renderReferences();
     notify('لا توجد صور تحتاج إلى تحليل.', 'success');
     return;
   }
 
-  busy(button, true, selectedReference ? 'تحليل الصورة…' : 'تحليل الصور…');
-  const stopButton = $('stop-reference-analysis');
-  stopButton.classList.remove('hidden');
+  button.textContent = selectedReference ? 'تحليل الصورة…' : 'تحليل الصور…';
   stopButton.disabled = false;
   stopButton.textContent = 'إيقاف التحليل';
-  $('reference-progress').classList.remove('hidden');
+  $('reference-progress-label').textContent = 'جارٍ بدء تحليل الصور…';
   $('reference-progress-count').textContent = '0/' + pending.length;
   $('reference-progress-bar').style.width = '0%';
   let done = 0;
