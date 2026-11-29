@@ -276,6 +276,8 @@ def test_reference_list_returns_per_model_vectors_and_saved_safety_analysis():
     connection.fetch_rows = [{
         "id": "123e4567-e89b-12d3-a456-426614174000",
         "name": "reference.jpg",
+        "analysis_status": "processing",
+        "analysis_updated_at": "2026-11-29T00:00:00+00:00",
         "embedding_ready": True,
         "embedding_models": ["fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"],
         "safety_analysis": {"classification": "SFW", "scores": {"NSFL": 0.01, "NSFW": 0.02, "SFW": 0.97}},
@@ -285,8 +287,11 @@ def test_reference_list_returns_per_model_vectors_and_saved_safety_analysis():
         "fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"
     ]
     assert result[0]["safety_analysis"]["classification"] == "SFW"
+    assert result[0]["analysis_status"] == "processing"
+    assert result[0]["analysis_updated_at"] == "2026-11-29T00:00:00+00:00"
     query, _ = connection.fetch_calls[0]
     assert "attributes_json->'safety_analysis' AS safety_analysis" in query
     assert "attributes_json->'target_audience_analysis' AS target_audience_analysis" in query
+    assert "a.analysis_updated_at" in query
 
 
