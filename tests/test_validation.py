@@ -106,6 +106,27 @@ def valid_ingest(asset_key="tg:-100123:2"):
     )
 
 
+def test_partial_enrichment_preservation_is_allowed_only_for_telegram_assets():
+    message = valid_ingest("tg:-100123:77").model_dump()
+    message["preserve_existing_enrichment"] = True
+    assert IngestBody(**message).preserve_existing_enrichment is True
+
+    reference = IngestBody.model_construct(
+        source_type="reference",
+        asset_key="ref:123e4567-e89b-12d3-a456-426614174000",
+        reference_key="123e4567-e89b-12d3-a456-426614174000",
+        preserve_existing_enrichment=True,
+        embeddings=[EmbeddingItem(
+            model_key="fashionclip2_vision_512_v1",
+            model_revision="main",
+            preprocessing_key="fashionclip224_center_v1",
+            vector=unit_vector(),
+        )],
+    )
+    with pytest.raises(ValidationError):
+        IngestBody.model_validate(reference.model_dump())
+
+
 def test_batch_ingest_rejects_duplicates_and_non_telegram_assets():
     from app.main import BatchIngestBody
 
