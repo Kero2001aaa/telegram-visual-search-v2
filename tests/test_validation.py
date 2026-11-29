@@ -3,7 +3,7 @@ import pytest
 from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
-from app.main import app, EmbeddingItem, IngestBody, SearchBody
+from app.main import app, BatchIngestBody, EmbeddingItem, IngestBody, SearchBody
 
 
 def unit_vector():
@@ -134,6 +134,34 @@ def test_batch_ingest_accepts_at_most_thirty_unique_messages():
     assert len(BatchIngestBody(assets=assets).assets) == 30
     with pytest.raises(ValidationError):
         BatchIngestBody(assets=assets + [valid_ingest("tg:-100123:31")])
+
+
+def test_batch_ingest_rejects_runtime_only_embedding_fields():
+    clean = valid_ingest("tg:-100123:88").model_dump()
+    accepted = BatchIngestBody(assets=[clean])
+    assert len(accepted.assets) == 1
+
+    fashionclip_with_runtime_metadata = valid_ingest("tg:-100123:89").model_dump()
+    fashionclip_with_runtime_metadata["embeddings"][0]["execution_provider"] = "webgpu"
+    with pytest.raises(ValidationError):
+        BatchIngestBody(assets=[fashionclip_with_runtime_metadata])
+
+    moda_with_runtime_metadata = valid_ingest("tg:-100123:90").model_dump()
+    moda = {
+        "model_key": "moda_fashion_distilled_512d_v1",
+        "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+        "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+        "embedding_kind": "global",
+        "crop_index": -1,
+        "crop_label": None,
+        "vector": unit_vector(),
+        "is_l2_normalized": True,
+        "execution_provider": "webgpu",
+        "bytes": 4096,
+    }
+    moda_with_runtime_metadata["embeddings"].append(moda)
+    with pytest.raises(ValidationError):
+        BatchIngestBody(assets=[moda_with_runtime_metadata])
 
 
 def test_ready_endpoint_fails_closed_when_database_is_unavailable():
