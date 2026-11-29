@@ -9,7 +9,7 @@ import {
 import { embedFashionImage } from './inference_fashionclip.js';
 import { normalizeTargetAudience } from './clothing_audience.mjs';
 import { probeWebGPU } from './webgpu_runtime.mjs';
-import { rankSiglipFacetEntries, scoresFromSiglipLogits } from './siglip_scoring.mjs';
+import { getSiglipDtype, rankSiglipFacetEntries, scoresFromSiglipLogits } from './siglip_scoring.mjs';
 
 const FLORENCE_ID = 'onnx-community/Florence-2-base-ft';
 const SIGLIP_ID = 'Xenova/siglip-base-patch16-224';
@@ -255,11 +255,11 @@ async function loadSiglip(device, onProgress) {
   if (!siglipPromise || siglipDevice !== device) {
     siglipDevice = device;
     const progress_callback = createModelProgressCallback(onProgress, 'SigLIP');
+    const dtype = getSiglipDtype(device);
     reportAnalysisProgress(onProgress, {
       stage: 'model_load_start', model: 'SigLIP',
-      message: 'تحميل أوزان SigLIP؛ قد تُقرأ الملفات من Cache المحلي',
+      message: `تحميل أوزان SigLIP (${dtype})؛ قد تُقرأ الملفات من Cache المحلي`,
     });
-    const dtype = device === 'webgpu' ? 'fp16' : 'q8';
     siglipPromise = Promise.all([
       SiglipModel.from_pretrained(SIGLIP_ID, { device, dtype, progress_callback }),
       AutoProcessor.from_pretrained(SIGLIP_ID, { progress_callback }),
