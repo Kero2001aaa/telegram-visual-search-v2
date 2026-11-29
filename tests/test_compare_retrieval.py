@@ -1,16 +1,28 @@
 import pytest
 
-from models.compare_retrieval import compare_rows
+from models.compare_retrieval import candidate_pool_sha256, compare_rows
 
 
 def _row(index: int) -> dict:
+    candidate_pool = ["wrong", "match-a", "match-b"]
     return {
         "query_id": f"query-{index}",
+        "query_family_id": f"family-{index}",
         "split": "test",
         "synthetic": False,
+        "judgment_source": "human",
+        "reviewer_ids": ["reviewer-01"],
+        "judgment_guideline_version": "fashion-relevance-v1",
+        "judged_at": "2026-11-29T12:00:00Z",
+        "candidate_pool_candidate_ids": candidate_pool,
+        "candidate_pool_sha256": candidate_pool_sha256(candidate_pool),
         "relevant_candidate_ids": ["match-a", "match-b"],
         "fashionclip_ranked_candidate_ids": ["wrong", "match-a", "match-b"],
         "moda_ranked_candidate_ids": ["match-a", "match-b", "wrong"],
+        "fashionclip_model_revision": "main",
+        "fashionclip_preprocessing_key": "fashionclip224_center_v1",
+        "moda_model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+        "moda_preprocessing_key": "moda_siglip224_squash_bicubic_v1",
     }
 
 
