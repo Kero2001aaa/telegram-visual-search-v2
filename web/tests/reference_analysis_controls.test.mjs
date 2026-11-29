@@ -22,6 +22,7 @@ test('stop request is wired through the deep image-analysis stages', async () =>
     readFile(analysisUrl, 'utf8'),
   ]);
   assert.match(app, /shouldCancel: \(\) => state\.referenceAnalysisStopRequested/);
+  assert.match(app, /reference-analysis-auto-paused/);
   assert.match(analysis, /throwIfCancelled\(shouldCancel\)/);
   assert.match(analysis, /AnalysisCancelledError/);
 });
