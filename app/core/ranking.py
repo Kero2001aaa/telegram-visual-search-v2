@@ -84,20 +84,58 @@ REGION_FIELD_WEIGHTS = {
     "length": 0.08, "sleeves": 0.08, "neckline": 0.09, "fabric": 0.08,
 }
 _COLOR_PATTERNS = {
+    # Preserve meaningful shades for palette ranking; similar shades remain related.
+    "olive_green": r"\bolive(?: green)?\b",
+    "sage_green": r"\bsage(?: green)?\b",
+    "emerald_green": r"\bemerald(?: green)?\b",
+    "mint_green": r"\bmint(?: green)?\b",
+    "teal": r"\bteal\b",
+    "navy_blue": r"\bnavy(?: blue)?\b",
+    "cobalt_blue": r"\bcobalt(?: blue)?\b",
+    "light_blue": r"\blight blue\b",
+    "burgundy": r"\b(burgundy|maroon|wine)\b",
+    "blush_pink": r"\b(blush|rose pink)\b",
+    "lavender": r"\b(lavender|lilac)\b",
+    "mustard_yellow": r"\bmustard\b",
+    "charcoal_gray": r"\bcharcoal\b",
+    "camel": r"\bcamel\b",
+    "khaki": r"\bkhaki\b",
     "black": r"\bblack\b",
     "white": r"\b(white|off[- ]white|ivory|cream)\b",
-    "gray": r"\b(gray|grey|charcoal|silver)\b",
+    "gray": r"\b(gray|grey|silver)\b",
     "brown": r"\b(brown|chocolate|coffee|mocha)\b",
-    "earth_neutral": r"\b(beige|tan|camel|khaki|taupe|sand)\b",
-    "red": r"\b(red|burgundy|maroon|wine)\b",
-    "pink": r"\b(pink|blush|rose)\b",
+    "beige": r"\b(beige|taupe|sand)\b",
+    "red": r"\bred\b",
+    "pink": r"\bpink\b",
     "orange": r"\b(orange|rust|terracotta)\b",
-    "yellow": r"\b(yellow|mustard|gold)\b",
-    "green": r"\b(green|olive|sage|mint|emerald|teal)\b",
-    "blue": r"\b(blue|navy|cobalt|azure)\b",
-    "purple": r"\b(purple|violet|lavender|lilac)\b",
+    "yellow": r"\byellow\b",
+    "green": r"\bgreen\b",
+    "blue": r"\b(blue|azure)\b",
+    "purple": r"\b(purple|violet)\b",
     "multicolor": r"\b(multicolor|multi[- ]colou?r|color[- ]blocking)\b",
 }
+
+_COLOR_FAMILIES = (
+    frozenset({"olive_green", "sage_green", "emerald_green", "mint_green", "green", "teal"}),
+    frozenset({"navy_blue", "cobalt_blue", "light_blue", "blue", "teal"}),
+    frozenset({"red", "burgundy"}),
+    frozenset({"pink", "blush_pink"}),
+    frozenset({"yellow", "mustard_yellow"}),
+    frozenset({"gray", "charcoal_gray", "black", "white"}),
+    frozenset({"brown", "camel", "khaki", "beige"}),
+    frozenset({"purple", "lavender"}),
+    frozenset({"orange"}),
+)
+
+def color_label_similarity(left: str, right: str) -> float:
+    if left == right:
+        return 1.0
+    for family in _COLOR_FAMILIES:
+        if left in family and right in family:
+            return 0.72
+    if {left, right} <= {"red", "pink", "blush_pink", "burgundy"}:
+        return 0.35
+    return 0.0
 
 
 def _as_values(value: Any) -> list[str]:
@@ -278,6 +316,15 @@ def attribute_similarity(query_attributes: Mapping[str, Any], candidate_attribut
     candidate = _attribute_distribution(candidate_attributes, field)
     if not query or not candidate:
         return None
+    if field == "color":
+        # Soft palette similarity: exact shade=1.0, nearby shade family=0.72,
+        # clearly different hue families=0.0.
+        return round(sum(
+            query_weight * candidate_weight * color_label_similarity(query_label, candidate_label)
+            for query_label, query_weight in query.items()
+            for candidate_label, candidate_weight in candidate.items()
+        ), 6)
+
     overlap = sum(min(value, candidate.get(label, 0.0)) for label, value in query.items())
     bhattacharyya = sum(sqrt(value * candidate.get(label, 0.0)) for label, value in query.items())
     return round(max(0.0, min(1.0, 0.70 * bhattacharyya + 0.30 * overlap)), 6)
