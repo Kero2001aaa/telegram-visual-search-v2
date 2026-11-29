@@ -45,6 +45,14 @@ def test_mode_profiles_produce_different_rankings_for_same_candidates():
     assert cut[0]["asset_id"] == "attribute-best"
 
 
+def test_palette_similarity_distinguishes_exact_nearby_and_different_hues():
+    from app.core.ranking import color_label_similarity
+
+    assert color_label_similarity("olive_green", "olive_green") == 1.0
+    assert color_label_similarity("olive_green", "sage_green") == 0.72
+    assert color_label_similarity("olive_green", "burgundy") == 0.0
+
+
 def test_color_mode_excludes_candidates_without_color_evidence():
     query = _query()
     no_color = _candidate("unknown-color", cosine=0.99, category="a dress",
@@ -97,7 +105,7 @@ def test_siglip_score_arrays_work_when_thresholded_attribute_arrays_are_empty():
         },
     }]}
     assert attribute_similarity(query, candidate, "category") > 0.5
-    assert attribute_similarity(query, candidate, "color") == 1.0
+    assert attribute_similarity(query, candidate, "color") == 0.72
     assert attribute_similarity(query, candidate, "cut") == 1.0
 
 
@@ -127,7 +135,7 @@ def test_region_similarity_uses_siglip_score_distributions():
         "colors": [{"label": "sage green", "score": 0.02}],
         "fit_and_cut": [{"label": "ruched construction", "score": 0.04}],
     }}]
-    assert region_attribute_similarity(query, candidate, mode="same_outfit") == 1.0
+    assert region_attribute_similarity(query, candidate, mode="same_outfit") == 0.895
 
 
 def test_candidate_pool_is_expanded_before_final_top_k():
