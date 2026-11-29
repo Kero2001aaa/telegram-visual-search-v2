@@ -1002,9 +1002,19 @@ async function analyzeReferences(referenceId = null, automatic = false) {
     return;
   }
 
+  // Acquire the single-analysis lock before any model/storage/network await.
+  // This prevents repeated clicks and the background poll from starting parallel runs.
+  state.referenceAnalysisRunning = true;
+  state.referenceAnalysisStopRequested = false;
+  renderReferences();
+
   if (isMobileAnalysisDevice()) {
+    try {
     const targets = selectedReference ? [selectedReference] : state.references;
-    if (!targets.length) return;
+    if (!targets.length) {
+      notify('لا توجد صور مرجعية لإرسالها للتحليل.', 'error');
+      return;
+    }
     let queued = 0;
     for (const item of targets) {
       try {
@@ -1024,13 +1034,25 @@ async function analyzeReferences(referenceId = null, automatic = false) {
         : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
       queued ? 'success' : 'error',
     );
-    renderReferences();
+    } finally {
+      state.referenceAnalysisRunning = false;
+      state.referenceAnalysisStopRequested = false;
+      renderReferences();
+    }
     return;
   }
 
   const button = $('analyze-references');
-  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
-  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  try {
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  } catch (error) {
+    state.referenceAnalysisRunning = false;
+    state.referenceAnalysisStopRequested = false;
+    renderReferences();
+    notify('تعذر تجهيز نماذج التحليل: ' + (error?.message || String(error)), 'error');
+    return;
+  }
   const pending = selectedReference ? [selectedReference] : state.references.filter((item) => (
     item.analysis_status === 'pending'
     || item.analysis_status === 'failed'
@@ -1040,12 +1062,13 @@ async function analyzeReferences(referenceId = null, automatic = false) {
     || (state.safetyReady && !item.safety_analysis)
   ));
   if (!pending.length) {
+    state.referenceAnalysisRunning = false;
+    state.referenceAnalysisStopRequested = false;
+    renderReferences();
     notify('لا توجد صور تحتاج إلى تحليل.', 'success');
     return;
   }
 
-  state.referenceAnalysisRunning = true;
-  state.referenceAnalysisStopRequested = false;
   busy(button, true, selectedReference ? 'تحليل الصورة…' : 'تحليل الصور…');
   const stopButton = $('stop-reference-analysis');
   stopButton.classList.remove('hidden');
@@ -1664,11 +1687,11 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep') {
         ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
-      embeddings: [
-        { ...embedding, crop_index: -1 },
-        ...(modaEmbedding ? [modaEmbedding] : []),
-        ...(analysis?.crop_embeddings || []),
-      ].slice(0, 12),
+      embeddings: createModelEmbeddings({
+        embedding,
+        modaEmbedding,
+        analysis,
+      }),
     },
     thumbnailRecord: {
       blob: thumbnail,
