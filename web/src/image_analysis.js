@@ -352,7 +352,7 @@ async function classifyFacets(image, onProgress, requireWebGPU = false) {
         facet,
         facetIndex: index,
         facetCount: entries.length,
-        message: `اكتمل تصنيف ${ANALYSIS_FACET_LABELS[facet] || facet}`,
+        message: `اكتمل تصنيف ${facet}`,
       });
     }
     return result;
