@@ -37,6 +37,14 @@ test('analysis lock is acquired before asynchronous model checks and is shared b
   assert.ok(lock >= 0, 'reference analysis must acquire its lock');
   assert.ok(firstAwait < 0 || lock < firstAwait, 'the lock must be acquired before asynchronous preparation');
 
+  const preparationStart = analysis.indexOf("const button = $('analyze-references')");
+  const preparationEnd = analysis.indexOf('const pending = selectedReference', preparationStart);
+  const preparation = analysis.slice(preparationStart, preparationEnd);
+  const stopVisible = preparation.indexOf("stopButton.classList.remove('hidden')");
+  const modelCheck = preparation.indexOf('await checkModaModel()');
+  assert.ok(stopVisible >= 0 && modelCheck >= 0 && stopVisible < modelCheck,
+    'progress and stop controls must be visible before model preparation awaits');
+
   const ingestStart = app.indexOf('async function processTelegramImage(');
   const ingestEnd = app.indexOf('\nasync function scanOneChat', ingestStart);
   const ingest = app.slice(ingestStart, ingestEnd);
