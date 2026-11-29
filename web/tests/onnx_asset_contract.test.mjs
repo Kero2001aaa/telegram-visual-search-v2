@@ -109,7 +109,12 @@ test('Florence uses the documented mixed precision WebGPU profile', () => {
   assert.ok(analysis.includes("vision_encoder: 'fp16'"));
   assert.ok(analysis.includes("encoder_model: 'q4'"));
   assert.ok(analysis.includes("decoder_model_merged: 'q4'"));
-  assert.ok(analysis.includes("device === 'webgpu' ? 'fp16' : 'q8'"));
+});
+
+
+test('SigLIP uses the full-precision ONNX graph on WebGPU after fp16 returned non-finite logits', () => {
+  assert.ok(analysis.includes('const dtype = getSiglipDtype(device)'));
+  assert.ok(siglipScoring.includes("device === 'webgpu' ? 'fp32' : 'q8'"));
 });
 
 test('Florence reuses one processed image tensor set across all requested tasks', () => {

@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rankSiglipFacetEntries, scoresFromSiglipLogits, sigmoidScore } from '../src/siglip_scoring.mjs';
+import {
+  getSiglipDtype,
+  rankSiglipFacetEntries,
+  scoresFromSiglipLogits,
+  sigmoidScore,
+} from '../src/siglip_scoring.mjs';
+
+test('SigLIP uses fp32 on WebGPU to avoid the failing fp16 ONNX graph and q8 on WASM', () => {
+  assert.equal(getSiglipDtype('webgpu'), 'fp32');
+  assert.equal(getSiglipDtype('wasm'), 'q8');
+});
 
 test('SigLIP applies independent sigmoid scores instead of a cross-label softmax', () => {
   assert.equal(sigmoidScore(0), 0.5);
@@ -21,7 +31,7 @@ test('SigLIP score mapping preserves the label-to-logit order and one-image outp
 
 test('SigLIP rejects malformed tensors and non-finite logits rather than storing partial scores', () => {
   assert.throws(() => scoresFromSiglipLogits(['a', 'b'], { dims: [2, 1], data: [0, 0] }), /invalid/);
-  assert.throws(() => scoresFromSiglipLogits(['a'], { dims: [1, 1], data: [NaN] }), /finite/);
+  assert.throws(() => scoresFromSiglipLogits(['a'], { dims: [1, 1], data: [NaN] }), /non-finite logits.*a=NaN/);
   assert.throws(() => scoresFromSiglipLogits([], { dims: [1, 0], data: [] }), /non-empty/);
 });
 
