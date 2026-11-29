@@ -82,7 +82,7 @@
           <div id="chat-list" class="chat-list"><p class="empty-state">اتصل بـTelegram ثم حدّث المحادثات.</p></div>
         </div>
         <div class="grid two scan-options">
-          <div><label for="scan-analysis-depth">عمق تحليل الصور</label><select id="scan-analysis-depth"><option value="deep" selected>عميق: Florence-2 + SigLIP + قصاصات الملابس</option><option value="fast">سريع: FashionCLIP فقط</option></select></div>
+          <div><label for="scan-analysis-depth">عمق تحليل الصور</label><select id="scan-analysis-depth"><option value="deep">عميق: Florence-2 + SigLIP + قصاصات الملابس</option><option value="fast" selected>سريع: FashionCLIP فقط</option></select></div>
           <div><label for="scan-limit">عدد الرسائل لكل مجموعة</label><select id="scan-limit"><option value="500">500</option><option value="2000" selected>2,000</option><option value="5000">5,000</option><option value="10000">10,000</option><option value="0">كل السجل المتاح</option></select></div>
           <div><label for="scan-since">ابدأ من تاريخ (اختياري)</label><input id="scan-since" type="date"></div>
         </div>
@@ -90,6 +90,7 @@
         <div id="scan-progress" class="card inset hidden">
           <div class="progress-meta"><span id="scan-label">الفحص جارٍ</span><b id="scan-percent">0%</b></div><div class="progress"><span id="scan-bar"></span></div>
           <div class="stats-row"><div><b id="scan-scanned">0</b><span>رسائل مفحوصة</span></div><div><b id="scan-images">0</b><span>صور مكتشفة</span></div><div><b id="scan-indexed">0</b><span>صور مفهرسة</span></div><div><b id="scan-skipped">0</b><span>تخطي</span></div></div>
+          <p id="scan-stage" class="scan-stage fine-print" aria-live="polite">بانتظار بدء الفحص</p>
           <p id="scan-current-chat" class="fine-print"></p>
         </div>
       </section>

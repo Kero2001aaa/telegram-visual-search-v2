@@ -615,7 +615,14 @@ export async function analyzeFashionImage(blob, options = {}) {
   const crops = [];
   const garmentRegions = [];
   if (options.makeCropEmbeddings !== false) {
-    for (const region of selectedRegions) {
+    for (let regionIndex = 0; regionIndex < selectedRegions.length; regionIndex += 1) {
+      const region = selectedRegions[regionIndex];
+      reportAnalysisProgress(onProgress, {
+        stage: 'crop_analysis_start',
+        cropIndex: regionIndex,
+        cropCount: selectedRegions.length,
+        message: `تحليل قصاصة الملابس ${regionIndex + 1} من ${selectedRegions.length}`,
+      });
       throwIfCancelled(shouldCancel);
       const cropBlob = await makeCropBlob(blob, region.box);
       if (!cropBlob) continue;
@@ -659,6 +666,12 @@ export async function analyzeFashionImage(blob, options = {}) {
         cropRecord.embedding_error = error?.message || 'Crop embedding failed';
       }
       garmentRegions.push(cropRecord);
+      reportAnalysisProgress(onProgress, {
+        stage: 'crop_analysis_done',
+        cropIndex: regionIndex,
+        cropCount: selectedRegions.length,
+        message: `اكتمل تحليل قصاصة الملابس ${regionIndex + 1} من ${selectedRegions.length}`,
+      });
     }
   }
   throwIfCancelled(shouldCancel);
