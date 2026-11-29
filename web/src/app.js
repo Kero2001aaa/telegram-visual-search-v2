@@ -131,6 +131,7 @@ const state = {
   referenceAnalysisAutoPaused: false,
   activeReferenceAnalysisId: null,
   results: [],
+  searchDiagnostics: null,
   activeJobId: null,
   pauseRequested: false,
   currentMode: 'same_outfit',
@@ -2009,10 +2010,15 @@ async function runSearch() {
     state.comparisonMode = false;
     state.results = response.items || [];
     state.currentMode = response.mode;
+    state.searchDiagnostics = response.diagnostics || null;
     const scope = response.scope === 'all_indexed_chats'
       ? 'كل المجموعات المفهرسة'
       : `${state.selectedChats.size} مجموعة محددة`;
-    $('results-meta').textContent = `${response.count} نتيجة · ${scope} · ${response.model_key} باستخدام المتجه المحفوظ · الدرجة إشارة ترتيب وليست احتمالًا.`;
+    const diagnostics = response.diagnostics || {};
+    const filterSummary = diagnostics.filter_applied
+      ? `اجتاز شرط النمط ${diagnostics.eligible_count} من ${diagnostics.candidate_count} مرشحًا`
+      : `تطابق بصري من ${diagnostics.candidate_count} مرشحًا`;
+    $('results-meta').textContent = `${response.count} نتيجة · ${filterSummary} · ${scope} · ${response.model_key} · الدرجة إشارة ترتيب وليست احتمالًا.`;
     await renderResults(reference);
     showTab('results');
   } catch (error) {
@@ -2035,6 +2041,9 @@ async function runCompareSearch() {
       },
     });
     state.comparisonMode = true;
+    state.searchDiagnostics = (response.models || []).map((model) => ({
+      label: model.label, diagnostics: model.diagnostics || null,
+    }));
     state.results = [];
     const lines = [];
     for (const model of response.models || []) {
@@ -2042,7 +2051,9 @@ async function runCompareSearch() {
         lines.push(model.label + ': المتجه المرجعي غير مفهرس');
         continue;
       }
-      lines.push(model.label + ': ' + model.count + ' نتيجة');
+      const diagnostics = model.diagnostics || {};
+      lines.push(model.label + ': ' + model.count + ' نتيجة (' + (diagnostics.eligible_count ?? model.count)
+        + '/' + (diagnostics.candidate_count ?? '?') + ' اجتازوا النمط)');
       state.results.push(...(model.items || []).map((item) => ({
         ...item,
         comparison_model_key: model.model_key,
@@ -2115,7 +2126,14 @@ async function renderResults(reference) {
   const target = $('results-grid');
   target.replaceChildren();
   if (!state.results.length) {
-    const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'لا توجد نتائج في الفهرس الحالي. افحص مجموعات أكثر أو جرّب نمط بحث آخر.'; target.append(empty); return;
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    const diagnostic = Array.isArray(state.searchDiagnostics)
+      ? state.searchDiagnostics.find((item) => item.diagnostics?.message_ar)?.diagnostics?.message_ar
+      : state.searchDiagnostics?.message_ar;
+    empty.textContent = diagnostic || 'لا توجد نتائج اجتازت نمط البحث الحالي. راجع اكتمال بيانات الملابس أو وسّع نطاق الفهرس.';
+    target.append(empty);
+    return;
   }
   let lastComparisonModel = null;
   for (const item of state.results) {
@@ -2142,6 +2160,16 @@ async function renderResults(reference) {
     appendText(copy, 'p', item.message_date ? new Date(item.message_date).toLocaleString('ar-EG') : `Message ${item.message_id}`);
     renderAnalysisDetails(copy, item.annotation_json);
     appendText(copy, 'span', `Ranking ${Number(item.ranking_score).toFixed(3)}`, 'score');
+    const fit = item.score_components || {};
+    const fitParts = [
+      ['الفئة', fit.attribute_category], ['اللون', fit.attribute_color],
+      ['القَصّة', fit.attribute_cut], ['الستايل', fit.attribute_style],
+      ['النقشة', fit.attribute_pattern],
+    ].filter(([, value]) => Number.isFinite(Number(value)));
+    if (fitParts.length) {
+      appendText(copy, 'p', 'ملاءمة النمط: ' + fitParts.map(([label, value]) =>
+        `${label} ${(Number(value) * 100).toFixed(0)}%`).join(' · '));
+    }
     const actions = document.createElement('div'); actions.className = 'result-actions';
     const open = document.createElement('a'); open.href = item.message_url; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.textContent = 'فتح الرسالة'; open.className = 'link-button';
     const inspect = document.createElement('button'); inspect.className = 'secondary'; inspect.textContent = 'تحليل عميق'; inspect.disabled = !state.client; inspect.title = state.client ? '' : 'التحليل العميق يحتاج اتصال Telegram على هذا الجهاز'; inspect.addEventListener('click', () => deepInspect(item, reference));
