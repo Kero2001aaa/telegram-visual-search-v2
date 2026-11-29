@@ -1,151 +1,412 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
+from math import isfinite, sqrt
 from typing import Any
 
-# Weights are normalized over signals available for a candidate at runtime.
-# These are ranking coefficients, not calibrated probabilities.
-MODE_WEIGHTS: dict[str, dict[str, float]] = {
-    "exact_visual_match": {"global": 0.45, "crop": 0.20, "region": 0.12, "category": 0.05, "cut": 0.035, "color": 0.035, "pattern": 0.025, "style": 0.02, "length": 0.015, "sleeves": 0.015, "neckline": 0.01, "fabric": 0.01, "accessory": 0.005, "footwear": 0.005},
-    "same_outfit": {"global": 0.34, "crop": 0.18, "region": 0.12, "category": 0.07, "cut": 0.07, "color": 0.065, "pattern": 0.045, "style": 0.035, "length": 0.02, "sleeves": 0.015, "neckline": 0.01, "fabric": 0.01, "accessory": 0.005, "footwear": 0.005},
-    "same_category": {"global": 0.22, "crop": 0.13, "region": 0.12, "category": 0.23, "cut": 0.09, "color": 0.04, "pattern": 0.045, "style": 0.045, "length": 0.025, "sleeves": 0.02, "neckline": 0.01, "fabric": 0.01, "accessory": 0.005, "footwear": 0.005},
-    "similar_style": {"global": 0.27, "crop": 0.15, "region": 0.12, "category": 0.07, "cut": 0.10, "color": 0.035, "pattern": 0.06, "style": 0.13, "length": 0.02, "sleeves": 0.01, "neckline": 0.01, "fabric": 0.01, "accessory": 0.005, "footwear": 0.005},
-    "same_color_palette": {"global": 0.22, "crop": 0.10, "region": 0.12, "category": 0.045, "cut": 0.02, "color": 0.40, "pattern": 0.04, "style": 0.035, "length": 0.01, "sleeves": 0.005, "neckline": 0.005, "fabric": 0.01, "accessory": 0.005, "footwear": 0.005},
-    "same_cut_different_color": {"global": 0.29, "crop": 0.17, "region": 0.15, "category": 0.15, "cut": 0.19, "color": 0.0, "pattern": 0.025, "style": 0.02, "length": 0.02, "sleeves": 0.015, "neckline": 0.015, "fabric": 0.005, "accessory": 0.005, "footwear": 0.005},
-    "garment_specific": {"global": 0.24, "crop": 0.25, "region": 0.16, "category": 0.17, "cut": 0.10, "color": 0.025, "pattern": 0.015, "style": 0.015, "length": 0.01, "sleeves": 0.005, "neckline": 0.005, "fabric": 0.005, "accessory": 0.005, "footwear": 0.005},
+# Each mode has its own complete score budget. Missing evidence contributes
+# zero and is never removed from the denominator.
+MODE_PROFILES: dict[str, dict[str, float]] = {
+    "exact_visual_match": {"global": 0.82, "crop": 0.18},
+    "same_outfit": {
+        "global": 0.22, "crop": 0.18, "category": 0.12, "cut": 0.13,
+        "color": 0.10, "pattern": 0.08, "style": 0.08, "length": 0.03,
+        "sleeves": 0.02, "neckline": 0.02, "fabric": 0.01,
+        "accessory": 0.005, "footwear": 0.005,
+    },
+    "same_category": {
+        "global": 0.12, "crop": 0.08, "category": 0.60, "cut": 0.06,
+        "length": 0.04, "sleeves": 0.03, "neckline": 0.03, "color": 0.01,
+        "pattern": 0.01, "style": 0.01, "fabric": 0.01,
+    },
+    "similar_style": {
+        "global": 0.15, "crop": 0.12, "style": 0.32, "pattern": 0.18,
+        "cut": 0.10, "color": 0.04, "category": 0.04, "fabric": 0.02,
+        "length": 0.01, "sleeves": 0.01, "neckline": 0.01,
+    },
+    "same_color_palette": {
+        "global": 0.12, "crop": 0.08, "color": 0.65, "pattern": 0.04,
+        "category": 0.04, "style": 0.02, "cut": 0.01, "length": 0.01,
+        "neckline": 0.005, "fabric": 0.005, "sleeves": 0.01,
+    },
+    "same_cut_different_color": {
+        "global": 0.10, "crop": 0.10, "cut": 0.48, "category": 0.14,
+        "neckline": 0.06, "length": 0.04, "sleeves": 0.03, "pattern": 0.02,
+        "style": 0.01, "fabric": 0.02,
+    },
+    "garment_specific": {
+        "global": 0.10, "crop": 0.18, "category": 0.20, "cut": 0.22,
+        "color": 0.08, "pattern": 0.06, "style": 0.03, "length": 0.04,
+        "sleeves": 0.03, "neckline": 0.03, "fabric": 0.02,
+        "accessory": 0.005, "footwear": 0.005,
+    },
 }
 
-ATTRIBUTE_FIELDS = {
-    "category": "garment_categories",
-    "cut": "cuts",
-    "color": "colors",
-    "pattern": "patterns",
-    "style": "style_tags",
-    "length": "lengths",
-    "sleeves": "sleeve_types",
-    "neckline": "neckline_and_construction",
-    "fabric": "fabric_appearance",
-    "accessory": "accessories",
-    "footwear": "footwear",
+MODE_LABELS = {
+    "exact_visual_match": "تطابق بصري دقيق",
+    "same_outfit": "نفس الطقم",
+    "same_category": "نفس فئة الملابس",
+    "similar_style": "ستايل مشابه",
+    "same_color_palette": "نفس لوحة الألوان",
+    "same_cut_different_color": "نفس القَصّة مع لون مختلف",
+    "garment_specific": "قطعة ملابس محددة",
 }
-REGION_FIELDS = ("garment_categories", "colors", "cuts", "patterns", "lengths", "sleeve_types", "neckline_and_construction", "fabric_appearance")
+
+FIELD_DIRECT_KEYS = {
+    "category": ("garment_categories",),
+    "cut": ("cuts",),
+    "color": ("colors",),
+    "pattern": ("patterns",),
+    "style": ("style_tags", "style"),
+    "length": ("lengths", "lengths_and_sleeves"),
+    "sleeves": ("sleeve_types", "lengths_and_sleeves"),
+    "neckline": ("neckline_and_construction",),
+    "fabric": ("fabric_appearance",),
+    "accessory": ("accessories", "accessories_and_footwear"),
+    "footwear": ("footwear", "accessories_and_footwear"),
+}
+FIELD_SCORE_KEYS = {
+    "category": ("garment_categories",),
+    "cut": ("fit_and_cut", "cuts),
+    "color": ("colors",),
+    "pattern": ("patterns_and_surface", "patterns"),
+    "style": ("style", "style_tags"),
+    "length": ("lengths_and_sleeves", "lengths"),
+    "sleeves": ("lengths_and_sleeves", "sleeve_types"),
+    "neckline": ("neckline_and_construction",),
+    "fabric": ("fabric_appearance",),
+    "accessory": ("accessories_and_footwear", "accessories"),
+    "footwear": ("accessories_and_footwear", "footwear"),
+}
 REGION_FIELD_WEIGHTS = {
-    "garment_categories": 0.22,
-    "colors": 0.12,
-    "cuts": 0.20,
-    "patterns": 0.13,
-    "lengths": 0.08,
-    "sleeve_types": 0.08,
-    "neckline_and_construction": 0.09,
-    "fabric_appearance": 0.08,
+    "category": 0.22, "color": 0.12, "cut": 0.20, "pattern": 0.13,
+    "length": 0.08, "sleeves": 0.08, "neckline": 0.09, "fabric": 0.08,
+}
+_COLOR_PATTERNS = {
+    "black": r"\bblack\b",
+    "white": r"\b(white|off[- ]white|ivory|cream)\b",
+    "gray": r"\b(gray|grey|charcoal|silver)\b",
+    "brown": r"\b(brown|chocolate|coffee|mocha)\b",
+    "earth_neutral": r"\b(beige|tan|camel|khaki|taupe|sand)\b",
+    "red": r"\b(red|burgundy|maroon|wine)\b",
+    "pink": r"\b(pink|blush|rose)\b",
+    "orange": r"\b(orange|rust|terracotta)\b",
+    "yellow": r"\b(yellow|mustard|gold)\b",
+    "green": r"\b(green|olive|sage|mint|emerald|teal)\b",
+    "blue": r"\b(blue|navy|cobalt|azure)\b",
+    "purple": r"\b(purple|violet|lavender|lilac)\b",
+    "multicolor": r"\b(multicolor|multi[- ]colou?r|color[- ]blocking)\b",
 }
 
 
-def _tokens(value: Any) -> set[str]:
+def _as_values(value: Any) -> list[str]:
     if value is None:
-        return set()
+        return []
     if isinstance(value, str):
-        return {part.strip().casefold() for part in value.split(",") if part.strip()}
+        return [part.strip() for part in value.split(",") if part.strip()]
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
-        return {str(part).strip().casefold() for part in value if str(part).strip()}
-    return {str(value).strip().casefold()} if str(value).strip() else set()
+        return [str(part).strip() for part in value if str(part).strip()]
+    return [str(value).strip()] if str(value).strip() else []
 
 
-def jaccard(left: Any, right: Any) -> float | None:
-    a, b = _tokens(left), _tokens(right)
-    if not a or not b:
+def _clean_label(value: Any) -> str:
+    label = str(value or "").casefold().replace("_", " ").replace("-", " ")
+    label = re.sub(r"\s+", " ", label).strip()
+    for prefix in ("a ", "an ", "the "):
+        if label.startswith(prefix):
+            label = label[len(prefix):]
+            break
+    return label
+
+
+def _canonical_label(field: str, value: Any) -> str | None:
+    label = _clean_label(value)
+    if not label:
         return None
-    return len(a & b) / len(a | b)
+    if field == "category":
+        patterns = (
+            ("dress", r"\bdress\b"), ("skirt", r"\bskirt\b"),
+            ("trousers", r"\b(trousers|pants)\b"), ("jeans", r"\bjeans\b"),
+            ("shorts", r"\bshorts\b"), ("blouse", r"\bblouse\b"),
+            ("shirt", r"\b(button[- ]down|long[- ]sleeve shirt|shirt)\b"),
+            ("t_shirt", r"\b(t[- ]?shirt|tee)\b"), ("polo", r"\bpolo\b"),
+            ("top", r"\b(crop top|top|tunic)\b"), ("sweater", r"\b(sweater|jumper)\b"),
+            ("cardigan", r"\bcardigan\b"), ("hoodie", r"\bhoodie\b"),
+            ("sweatshirt", r"\bsweatshirt\b"), ("blazer", r"\bblazer\b"),
+            ("jacket", r"\bjacket\b"), ("coat", r"\b(coat|trench coat)\b"),
+            ("vest", r"\bvest\b"), ("jumpsuit", r"\bjumpsuit\b"),
+            ("tracksuit", r"\btracksuit\b"), ("swimwear", r"\b(swimwear|swimsuit|bikini)\b"),
+            ("sari", r"\bsari\b"), ("headwear", r"\b(hijab|head wrap|head covering|turban|hat|cap)\b"),
+            ("bag", r"\b(handbag|backpack|bag)\b"),
+            ("footwear", r"\b(boots?|sneakers?|shoes?|sandals?|heels?)\b"),
+        )
+        for canonical, pattern in patterns:
+            if re.search(pattern, label):
+                return canonical
+    if field == "color":
+        for canonical, pattern in _COLOR_PATTERNS.items():
+            if re.search(pattern, label):
+                return canonical
+    if field == "cut":
+        patterns = (
+            ("bodycon", r"\b(bodycon|close fitting|tight fitting)\b"),
+            ("ruching", r"\b(ruched|ruching)\b"),
+            ("one_shoulder", r"\bone shoulder\b"), ("off_shoulder", r"\boff shoulder\b"),
+            ("wide_leg", r"\bwide leg\b"), ("straight_leg", r"\bstraight leg\b"),
+            ("a_line", r"\ba line\b"), ("oversized", r"\boversized\b"),
+            ("loose", r"\bloose fit\b"), ("slim", r"\bslim fit\b"),
+            ("flared", r"\bflared\b"), ("wrap", r"\bwrap\b"),
+            ("pleated", r"\bpleat(ed|s)?\b"), ("high_waisted", r"\bhigh waisted\b"),
+            ("low_waisted", r"\blow waisted\b"), ("asymmetric", r"\basymmetric\b"),
+        )
+        for canonical, pattern in patterns:
+            if re.search(pattern, label):
+                return canonical
+    if field == "pattern":
+        patterns = (
+            ("striped", r"\b(stripe|striped|stripes)\b"),
+            ("floral", r"\b(floral|flower print)\b"), ("plaid", r"\b(plaid|tartan|checkered)\b"),
+            ("polka_dot", r"\bpolka dots?\b"), ("animal_print", r"\b(animal print|leopard print|zebra print)\b"),
+            ("solid", r"\bsolid colou?r\b"), ("color_blocking", r"\bcolor blocking\b"),
+        )
+        for canonical, pattern in patterns:
+            if re.search(pattern, label):
+                return canonical
+    if field in {"length", "sleeves"}:
+        is_sleeve = bool(re.search(r"\b(sleeve|sleeveless|dropped shoulder)\b", label))
+        if field == "length" and is_sleeve:
+            return None
+        if field == "sleeves" and not is_sleeve:
+            return None
+        if field == "sleeves":
+            if "sleeveless" in label:
+                return "sleeveless"
+            if "long sleeve" in label:
+                return "long_sleeve"
+            if "short sleeve" in label:
+                return "short_sleeve"
+    if field == "footwear":
+        return label if re.search(r"\b(boots?|sneakers?|shoes?|sandals?|heels?)\b", label) else None
+    if field == "accessory" and re.search(r"\b(boots?|sneakers?|shoes?|sandals?|heels?)\b", label):
+        return None
+    return label
 
 
-def region_attribute_similarity(
-    query_regions: Any,
-    candidate_regions: Any,
-    *,
-    mode: str,
-) -> float | None:
-    """Best-match each query garment crop against candidate crops, then average.
+def merge_attribute_payloads(attributes: Any, annotation: Any = None) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    if isinstance(annotation, Mapping):
+        nested = annotation.get("attributes")
+        if isinstance(nested, Mapping):
+            result.update(nested)
+        for key in ("garment_categories", "colors", "cuts", "patterns", "style_tags",
+                    "lengths", "sleeve_types", "neckline_and_construction",
+                    "fabric_appearance", "accessories", "footwear", "region_attributes",
+                    "attribute_scores", "lengths_and_sleeves", "accessories_and_footwear"):
+            if key not in result and key in annotation:
+                result[key] = annotation[key]
+    if isinstance(attributes, Mapping):
+        result.update(attributes)
+    return result
 
-    Missing attributes are ignored. For `same_cut_different_color`, color is
-    deliberately excluded so a different palette does not reduce the score.
-    """
+
+def _attribute_sources(attributes: Mapping[str, Any], include_regions: bool = True) -> list[Mapping[str, Any]]:
+    sources: list[Mapping[str, Any]] = [attributes]
+    regions = attributes.get("region_attributes")
+    if include_regions and isinstance(regions, list):
+        for region in regions:
+            if not isinstance(region, Mapping):
+                continue
+            label = _clean_label(region.get("label"))
+            if re.search(r"\b(human face|face|woman|man|person|background|wall|floor|bed)\b", label):
+                score_map = region.get("attribute_scores")
+                category_scores = score_map.get("garment_categories", []) if isinstance(score_map, Mapping) else []
+                has_garment = bool(_as_values(region.get("garment_categories"))) or any(
+                    isinstance(entry, Mapping) and _canonical_label("category", entry.get("label"))
+                    for entry in category_scores
+                )
+                if not has_garment:
+                    continue
+            sources.append(region)
+    return sources
+
+
+def _attribute_distribution(attributes: Mapping[str, Any], field: str, include_regions: bool = True) -> dict[str, float] | None:
+    evidence: dict[str, float] = {}
+    for source_index, source in enumerate(_attribute_sources(attributes, include_regions)):
+        local: dict[str, float] = {}
+        for key in FIELD_DIRECT_KEYS[field]:
+            for label in _as_values(source.get(key)):
+                canonical = _canonical_label(field, label)
+                if canonical:
+                    local[canonical] = max(local.get(canonical, 0.0), 1.0)
+
+        score_map = source.get("attribute_scores")
+        if isinstance(score_map, Mapping):
+            scored: dict[str, float] = {}
+            for key in FIELD_SCORE_KEYS[field]:
+                entries = score_map.get(key)
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries[:8]:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    canonical = _canonical_label(field, entry.get("label"))
+                    try:
+                        score = float(entry.get("score"))
+                    except (TypeError, ValueError):
+                        continue
+                    if canonical and isfinite(score) and score > 0:
+                        scored[canonical] = max(scored.get(canonical, 0.0), score)
+            if scored:
+                maximum = max(scored.values())
+                for label, score in scored.items():
+                    relative = sqrt(score / maximum) if maximum > 0 else 0.0
+                    local[label] = max(local.get(label, 0.0), relative * 0.90)
+        source_weight = 1.0 if source_index == 0 else 0.85
+        for label, value in local.items():
+            evidence[label] = max(evidence.get(label, 0.0), value * source_weight)
+
+    if not evidence:
+        return None
+    total = sum(evidence.values())
+    return {label: value / total for label, value in evidence.items()} if total > 0 else None
+
+
+def attribute_similarity(query_attributes: Mapping[str, Any], candidate_attributes: Mapping[str, Any], field: str) -> float | None:
+    query = _attribute_distribution(query_attributes, field)
+    candidate = _attribute_distribution(candidate_attributes, field)
+    if not query or not candidate:
+        return None
+    overlap = sum(min(value, candidate.get(label, 0.0)) for label, value in query.items())
+    bhattacharyya = sum(sqrt(value * candidate.get(label, 0.0)) for label, value in query.items())
+    return round(max(0.0, min(1.0, 0.70 * bhattacharyya + 0.30 * overlap)), 6)
+
+
+def region_attribute_similarity(query_regions: Any, candidate_regions: Any, *, mode: str) -> float | None:
     if not isinstance(query_regions, list) or not isinstance(candidate_regions, list):
         return None
+    query_regions = [r for r in query_regions if isinstance(r, Mapping)]
+    candidate_regions = [r for r in candidate_regions if isinstance(r, Mapping)]
     if not query_regions or not candidate_regions:
         return None
-
     weights = dict(REGION_FIELD_WEIGHTS)
     if mode == "same_cut_different_color":
-        weights.pop("colors", None)
+        weights.pop("color", None)
     elif mode == "same_color_palette":
-        weights["colors"] = 0.30
-
-    best_per_query: list[float] = []
+        weights = {"color": 0.70, "category": 0.15, "pattern": 0.10, "cut": 0.05}
+    best_scores: list[float] = []
     for query_region in query_regions:
-        if not isinstance(query_region, Mapping):
-            continue
+        query_single = {"region_attributes": [query_region]}
         best = None
         for candidate_region in candidate_regions:
-            if not isinstance(candidate_region, Mapping):
-                continue
-            components: list[tuple[float, float]] = []
-            for field, weight in weights.items():
-                similarity = jaccard(query_region.get(field), candidate_region.get(field))
-                if similarity is not None:
-                    components.append((weight, similarity))
-            if components:
-                score = sum(weight * value for weight, value in components) / sum(weight for weight, _ in components)
+            candidate_single = {"region_attributes": [candidate_region]}
+            parts = [
+                (weight, value)
+                for field, weight in weights.items()
+                if (value := attribute_similarity(query_single, candidate_single, field)) is not None
+            ]
+            if parts:
+                score = sum(weight * value for weight, value in parts) / sum(w for w, _ in parts)
                 best = score if best is None else max(best, score)
         if best is not None:
-            best_per_query.append(best)
-    return sum(best_per_query) / len(best_per_query) if best_per_query else None
+            best_scores.append(best)
+    return round(sum(best_scores) / len(best_scores), 6) if best_scores else None
 
 
-def rerank_candidate(
-    global_similarity: float,
-    query_attributes: Mapping[str, Any],
-    candidate_attributes: Mapping[str, Any],
-    mode: str,
-    crop_similarity: float | None = None,
-) -> tuple[float, dict[str, float]]:
-    """Fuse global, garment-crop, region-attribute and observable attribute signals."""
-    weights = MODE_WEIGHTS.get(mode, MODE_WEIGHTS["same_outfit"])
-    signals: dict[str, float] = {"global": max(0.0, min(1.0, float(global_similarity)))}
-    if crop_similarity is not None:
-        signals["crop"] = max(0.0, min(1.0, float(crop_similarity)))
+def _mode_match(mode: str, similarities: Mapping[str, float | None], coverage: float) -> bool:
+    if mode == "exact_visual_match":
+        return True
+    if mode == "same_category":
+        return (similarities.get("category") or 0.0) >= 0.12
+    if mode == "same_color_palette":
+        return (similarities.get("color") or 0.0) >= 0.12
+    if mode == "same_cut_different_color":
+        return (similarities.get("cut") or 0.0) >= 0.12
+    if mode == "similar_style":
+        return max(similarities.get("style") or 0.0, similarities.get("pattern") or 0.0,
+                   similarities.get("cut") or 0.0) >= 0.12
+    if mode == "garment_specific":
+        best = max(similarities.get("category") or 0.0, similarities.get("cut") or 0.0,
+                   similarities.get("neckline") or 0.0, similarities.get("length") or 0.0,
+                   similarities.get("sleeves") or 0.0)
+        return coverage >= 0.12 and best >= 0.12
+    core = ("category", "cut", "color", "pattern", "style")
+    strong = [similarities.get(field) for field in core
+              if similarities.get(field) is not None and similarities.get(field) >= 0.10]
+    return coverage >= 0.12 and len(strong) >= 2
 
-    region_score = region_attribute_similarity(
-        query_attributes.get("region_attributes"),
-        candidate_attributes.get("region_attributes"),
-        mode=mode,
-    )
+
+def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, Any],
+                     candidate_attributes: Mapping[str, Any], mode: str,
+                     crop_similarity: float | None = None) -> tuple[float, dict[str, float]]:
+    profile = MODE_PROFILES.get(mode, MODE_PROFILES["same_outfit"])
+    global_score = max(0.0, min(1.0, float(global_similarity)))
+    crop_score = max(0.0, min(1.0, float(crop_similarity))) if crop_similarity is not None else 0.0
+    similarities: dict[str, float | None] = {
+        field: attribute_similarity(query_attributes, candidate_attributes, field)
+        for field in FIELD_DIRECT_KEYS
+    }
+    fields = [field for field in profile if field not in {"global", "crop"}]
+    total_attribute_weight = sum(profile[field] for field in fields)
+    available_weight = sum(profile[field] for field in fields if similarities.get(field) is not None)
+    coverage = available_weight / total_attribute_weight if total_attribute_weight else 0.0
+    attribute_score = sum(profile[field] * (similarities.get(field) or 0.0) for field in fields)
+    score = profile.get("global", 0.0) * global_score + profile.get("crop", 0.0) * crop_score + attribute_score
+    matched = _mode_match(mode, similarities, coverage)
+    details: dict[str, float] = {
+        "global_image_cosine": round(global_score, 6),
+        "region_crop_cosine": round(crop_score, 6),
+        "mode_attribute_score": round(attribute_score / total_attribute_weight, 6) if total_attribute_weight else 0.0,
+        "mode_attribute_coverage": round(coverage, 6),
+        "mode_match": 1.0 if matched else 0.0,
+        "available_signals": float(2 + sum(value is not None for value in similarities.values())),
+    }
+    region_score = region_attribute_similarity(query_attributes.get("region_attributes"),
+                                               candidate_attributes.get("region_attributes"), mode=mode)
     if region_score is not None:
-        signals["region"] = region_score
+        details["region_attribute_match"] = region_score
+    for field, value in similarities.items():
+        if value is not None:
+            details[f"attribute_{field}"] = value
+    return round(max(0.0, min(1.0, score)), 6), details
 
-    # Backward-compatible fallback for early v2 records which stored one combined field.
-    for component, field in ATTRIBUTE_FIELDS.items():
-        query_value = query_attributes.get(field)
-        candidate_value = candidate_attributes.get(field)
-        legacy_combined = query_attributes.get("lengths_and_sleeves")
-        legacy_candidate = candidate_attributes.get("lengths_and_sleeves")
-        if component in {"length", "sleeves"} and query_value is None:
-            query_value, candidate_value = legacy_combined, legacy_candidate
-        if component in {"accessory", "footwear"} and query_value is None:
-            query_value = query_attributes.get("accessories_and_footwear")
-            candidate_value = candidate_attributes.get("accessories_and_footwear")
-        score = jaccard(query_value, candidate_value)
-        if score is not None:
-            signals[component] = score
 
-    weight_sum = sum(weights.get(key, 0.0) for key in signals)
-    score = sum(weights.get(key, 0.0) * value for key, value in signals.items()) / weight_sum
-    detail = {"global_image_cosine": round(signals["global"], 6)}
-    if "crop" in signals:
-        detail["region_crop_cosine"] = round(signals["crop"], 6)
-    if "region" in signals:
-        detail["region_attribute_match"] = round(signals["region"], 6)
-    for key in ATTRIBUTE_FIELDS:
-        if key in signals:
-            detail[f"attribute_{key}"] = round(signals[key], 6)
-    detail["available_signals"] = float(len(signals))
-    return round(max(0.0, min(1.0, score)), 6), detail
+def rank_candidates(items: list[dict[str, Any]], query_attributes: Mapping[str, Any],
+                    mode: str, top_k: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    eligible: list[dict[str, Any]] = []
+    coverages: list[float] = []
+    filtered = 0
+    for original in items:
+        item = dict(original)
+        attributes = merge_attribute_payloads(item.get("attributes_json"), item.get("annotation_json"))
+        score, components = rerank_candidate(item.get("cosine_similarity", 0.0),
+                                              query_attributes, attributes, mode,
+                                              crop_similarity=item.get("crop_similarity"))
+        item["ranking_score"] = score
+        item["score_components"] = components
+        item["score_type"] = "mode_weighted_ranking_signal_not_probability"
+        coverages.append(components["mode_attribute_coverage"])
+        if components["mode_match"] == 1.0:
+            eligible.append(item)
+        else:
+            filtered += 1
+    eligible.sort(key=lambda item: item["ranking_score"], reverse=True)
+    result = eligible[:max(1, int(top_k))]
+    diagnostics = {
+        "mode": mode, "mode_label": MODE_LABELS.get(mode, MODE_LABELS["same_outfit"]),
+        "filter_applied": mode != "exact_visual_match",
+        "candidate_count": len(items), "eligible_count": len(eligible),
+        "filtered_count": filtered, "returned_count": len(result),
+        "average_attribute_coverage": round(sum(coverages) / len(coverages), 6) if coverages else 0.0,
+        "message_ar": (
+            "لا توجد صور اجتازت شرط هذا النمط. يلزم وجود سمات ملابس قابلة للمقارنة في الصور المرشحة."
+            if mode != "exact_visual_match" and not eligible
+            else "لا توجد صور مرشحة في نطاق البحث الحالي." if not items else ""
+        ),
+    }
+    return result, diagnostics
+
+
+def candidate_pool_size(top_k: int) -> int:
+    return min(3000, max(200, max(1, int(top_k)) * 8))
