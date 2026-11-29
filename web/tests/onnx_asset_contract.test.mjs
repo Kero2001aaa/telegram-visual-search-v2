@@ -157,10 +157,11 @@ test('analysis records per-stage durations and exposes per-reference runtime in 
 });
 
 
-test('strict WebGPU FashionCLIP diagnostics try every configured model source', () => {
-  assert.ok(runtime.includes("'/static/models/fashionclip/vision_model.onnx'"));
-  assert.ok(runtime.includes("'https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx'"));
-  assert.ok(runtime.includes('sourceErrors.push(candidateUrl'));
-  assert.ok(!runtime.includes('if (options.requireWebGPU) break'));
+test('FashionCLIP inference only loads the manifest-verified local artifact', () => {
+  assert.ok(runtime.includes('FASHIONCLIP_MODEL_PATH'));
+  assert.ok(runtime.includes('readCachedFashionClipManifest()'));
+  assert.ok(runtime.includes('activeModelManifest.model_revision'));
   assert.ok(runtime.includes('requireWebGPU: options.requireWebGPU === true'));
+  assert.ok(!runtime.includes('resolve/main'));
+  assert.ok(!runtime.includes('sourceErrors.push(candidateUrl'));
 });
