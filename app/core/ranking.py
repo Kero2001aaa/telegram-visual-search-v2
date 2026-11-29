@@ -68,7 +68,7 @@ FIELD_DIRECT_KEYS = {
 }
 FIELD_SCORE_KEYS = {
     "category": ("garment_categories",),
-    "cut": ("fit_and_cut", "cuts),
+    "cut": ("fit_and_cut", "cuts"),
     "color": ("colors",),
     "pattern": ("patterns_and_surface", "patterns"),
     "style": ("style", "style_tags"),
