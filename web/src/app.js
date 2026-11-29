@@ -2,6 +2,11 @@ import { MODA_MODEL_KEY } from './moda_contract.mjs';
 import { formatApiErrorDetail } from './api_error.mjs';
 import { createModelEmbeddings } from './embedding_payload.mjs';
 import { AnalysisCancelledError, throwIfCancelled } from './analysis_cancel.mjs';
+import {
+  getReferenceAnalysisTargets,
+  isReferenceAnalysisActive,
+  isStaleReferenceAnalysis,
+} from './reference_analysis_state.mjs';
 
 // Model runtimes are split into lazy chunks. The mobile control client never
 // imports ONNX Runtime or Transformers.js; only the laptop host asks for these.
@@ -261,15 +266,6 @@ async function refreshHostStatus() {
     pill.classList.add('offline');
     pill.querySelector('b').textContent = 'تعذر فحص اللابتوب';
   }
-}
-
-const REFERENCE_ANALYSIS_STALE_MS = 15 * 60 * 1000;
-
-function isStaleReferenceAnalysis(item, now = Date.now()) {
-  if (item?.analysis_status !== 'processing') return false;
-  const updatedAt = Date.parse(item.analysis_updated_at);
-  return Number.isFinite(updatedAt) && now >= updatedAt
-    && now - updatedAt >= REFERENCE_ANALYSIS_STALE_MS;
 }
 
 async function processPendingReferenceAnalyses() {
@@ -910,8 +906,7 @@ function renderReferences() {
     const analyze = document.createElement('button');
     analyze.className = 'secondary';
     analyze.textContent = isMobileAnalysisDevice() ? 'طلب تحليل الصورة' : 'تحليل هذه الصورة';
-    analyze.disabled = state.referenceAnalysisRunning
-      || (item.analysis_status === 'processing' && !staleAnalysis);
+    analyze.disabled = state.referenceAnalysisRunning || isReferenceAnalysisActive(item);
     analyze.addEventListener('click', () => analyzeReferences(item.id));
     const edit = document.createElement('button');
     edit.className = 'secondary';
@@ -948,14 +943,13 @@ function renderReferences() {
   if (state.references.some((item) => item.id === selected && referenceHasModel(item, selectedModelKey))) {
     select.value = selected;
   }
-  const hasPendingReferenceAnalysis = state.references.some((item) => (
-    item.analysis_status === 'failed'
-    || isStaleReferenceAnalysis(item)
-    || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
-    || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
-    || !item.target_audience_analysis
-    || (state.safetyAvailable && !item.safety_analysis)
-  ));
+  const hasPendingReferenceAnalysis = getReferenceAnalysisTargets(state.references, {
+    hasModel: referenceHasModel,
+    fashionClipModelKey: 'fashionclip2_vision_512_v1',
+    modaModelKey: MODA_MODEL_KEY,
+    modaEnabled: state.modaAvailable,
+    safetyEnabled: state.safetyAvailable,
+  }).length > 0;
   $('analyze-references').textContent = isMobileAnalysisDevice()
     ? 'طلب إعادة التحليل من اللابتوب'
     : 'تحليل الصور وإنشاء embeddings';
@@ -1035,9 +1029,16 @@ async function analyzeReferences(referenceId = null, automatic = false) {
 
   if (isMobileAnalysisDevice()) {
     try {
-      const targets = selectedReference ? [selectedReference] : state.references;
+      const requestedTargets = selectedReference ? [selectedReference] : state.references;
+      const targets = requestedTargets.filter((item) => !isReferenceAnalysisActive(item));
+      const skippedActive = requestedTargets.length - targets.length;
       if (!targets.length) {
-        notify('لا توجد صور مرجعية لإرسالها للتحليل.', 'error');
+        notify(
+          skippedActive
+            ? 'كل الصور المحددة قيد التحليل حاليًا؛ لم يتم إرسال طلبات مكررة.'
+            : 'لا توجد صور مرجعية لإرسالها للتحليل.',
+          skippedActive ? 'error' : 'error',
+        );
         return;
       }
       let queued = 0;
@@ -1053,10 +1054,12 @@ async function analyzeReferences(referenceId = null, automatic = false) {
           notify('تعذر إرسال ' + (item.name || item.id) + ' للتحليل: ' + error.message, 'error');
         }
       }
+      const skippedMessage = skippedActive ? ' تم تخطي ' + skippedActive + ' صورة قيد التحليل بالفعل.' : '';
       notify(
-        selectedReference
+        (selectedReference
           ? (queued ? 'تم إرسال ' + (selectedReference.name || selectedReference.id) + ' إلى قائمة تحليل اللابتوب.' : 'تعذر إرسال الصورة للتحليل.')
-          : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
+          : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.')
+          + skippedMessage,
         queued ? 'success' : 'error',
       );
     } finally {
@@ -1090,14 +1093,13 @@ async function analyzeReferences(referenceId = null, automatic = false) {
     notify('تعذر تجهيز نماذج التحليل: ' + (error?.message || String(error)), 'error');
     return;
   }
-  const pending = selectedReference ? [selectedReference] : state.references.filter((item) => (
-    item.analysis_status === 'pending'
-    || item.analysis_status === 'failed'
-    || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
-    || (state.modaReady && !referenceHasModel(item, MODA_MODEL_KEY))
-    || !item.target_audience_analysis
-    || (state.safetyReady && !item.safety_analysis)
-  ));
+  const pending = selectedReference ? [selectedReference] : getReferenceAnalysisTargets(state.references, {
+    hasModel: referenceHasModel,
+    fashionClipModelKey: 'fashionclip2_vision_512_v1',
+    modaModelKey: MODA_MODEL_KEY,
+    modaEnabled: state.modaReady,
+    safetyEnabled: state.safetyReady,
+  });
   if (!pending.length) {
     state.referenceAnalysisRunning = false;
     state.referenceAnalysisStopRequested = false;
