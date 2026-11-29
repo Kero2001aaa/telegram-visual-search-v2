@@ -50,6 +50,7 @@ def test_palette_similarity_distinguishes_exact_nearby_and_different_hues():
     assert color_label_similarity("olive_green", "sage_green") == 0.72
     assert color_label_similarity("olive_green", "burgundy") == 0.0
     assert color_label_similarity("black", "white") == 0.0
+    assert color_label_similarity("teal", "blue") == 0.55
 
 
 def test_multicolor_palette_similarity_is_one_for_the_same_palette():
