@@ -1807,6 +1807,8 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep', onPro
         ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
+      preserve_existing_enrichment: analysisDepth === 'fast'
+        || analysis?.attributes?.annotation_state === 'deep_analysis_failed',
       embeddings: createModelEmbeddings({
         embedding,
         modaEmbedding,
