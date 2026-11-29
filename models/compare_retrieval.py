@@ -13,8 +13,11 @@ JSONL row schema:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,27 +29,90 @@ MODEL_FIELDS = {
 METRICS = ("precision", "recall", "map", "ndcg")
 
 
+def candidate_pool_sha256(candidate_ids: list[str]) -> str:
+    """Stable digest: UTF-8 SHA-256 of newline-joined, lexically sorted unique IDs."""
+    normalized = [str(value) for value in candidate_ids]
+    if not normalized or len(normalized) != len(set(normalized)):
+        raise ValueError("Candidate pool IDs must be non-empty and unique.")
+    return hashlib.sha256("\n".join(sorted(normalized)).encode("utf-8")).hexdigest()
+
+
+def _is_revision(value: Any, *, allow_legacy: bool) -> bool:
+    if not isinstance(value, str):
+        return False
+    return (allow_legacy and value == "main") or bool(re.fullmatch(r"[0-9a-fA-F]{40}", value))
+
+
 def _validate_rows(rows: list[dict[str, Any]], minimum_queries: int) -> None:
+    if not isinstance(minimum_queries, int) or minimum_queries < 1:
+        raise ValueError("minimum_queries must be a positive integer.")
     if len(rows) < minimum_queries:
         raise ValueError(
             f"Need at least {minimum_queries} independent held-out queries; got {len(rows)}."
         )
-    seen: set[str] = set()
+
+    seen_query_ids: set[str] = set()
+    seen_query_families: set[str] = set()
+    expected_model_identity: tuple[str, ...] | None = None
+
     for index, row in enumerate(rows, start=1):
-        if row.get("split") != "test" or row.get("synthetic") is not False:
-            raise ValueError(
-                f"Row {index} must have split='test' and synthetic=false."
-            )
+        if row.get("split") != "test" or row.get("synthetic", False) is not False:
+            raise ValueError(f"Row {index} must have split='test' and synthetic=false.")
+
         query_id = str(row.get("query_id", "")).strip()
-        if not query_id or query_id in seen:
+        query_family_id = str(row.get("query_family_id", "")).strip()
+        if not query_id or query_id in seen_query_ids:
             raise ValueError(f"Row {index} has a missing or duplicate query_id.")
-        seen.add(query_id)
+        if not query_family_id or query_family_id in seen_query_families:
+            raise ValueError(
+                f"Row {index} has a missing or repeated query_family_id; "
+                "near-duplicate queries must share one family and cannot inflate the test count."
+            )
+        seen_query_ids.add(query_id)
+        seen_query_families.add(query_family_id)
+
+        if row.get("judgment_source") != "human":
+            raise ValueError(f"Row {index} must declare judgment_source='human'.")
+        reviewers = row.get("reviewer_ids")
+        if (not isinstance(reviewers, list) or not reviewers
+                or any(not isinstance(value, str) or not value.strip() for value in reviewers)
+                or len(set(reviewers)) != len(reviewers)):
+            raise ValueError(f"Row {index} must include unique, non-empty reviewer_ids.")
+        guideline = row.get("judgment_guideline_version")
+        if not isinstance(guideline, str) or not guideline.strip():
+            raise ValueError(f"Row {index} must include judgment_guideline_version.")
+        judged_at = row.get("judged_at")
+        if not isinstance(judged_at, str) or not judged_at.strip():
+            raise ValueError(f"Row {index} must include an offset-aware judged_at timestamp.")
+        try:
+            parsed_judged_at = datetime.fromisoformat(judged_at.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise ValueError(f"Row {index} has an invalid judged_at timestamp.") from error
+        if parsed_judged_at.tzinfo is None:
+            raise ValueError(f"Row {index} judged_at must include a timezone offset.")
+
+        candidate_pool = row.get("candidate_pool_candidate_ids")
+        if not isinstance(candidate_pool, list) or not candidate_pool:
+            raise ValueError(f"Row {index} must include candidate_pool_candidate_ids.")
+        pool_ids = [str(value) for value in candidate_pool]
+        if any(not value for value in pool_ids) or len(set(pool_ids)) != len(pool_ids):
+            raise ValueError(f"Row {index} has empty or duplicate candidate-pool IDs.")
+        supplied_digest = row.get("candidate_pool_sha256")
+        expected_digest = candidate_pool_sha256(pool_ids)
+        if not isinstance(supplied_digest, str) or supplied_digest.lower() != expected_digest:
+            raise ValueError(
+                f"Row {index} candidate_pool_sha256 does not match the canonical candidate pool."
+            )
+
         relevant = row.get("relevant_candidate_ids")
         if not isinstance(relevant, list) or not relevant:
             raise ValueError(f"Row {index} must include at least one human-judged relevant candidate.")
         relevant_ids = [str(value) for value in relevant]
         if len(set(relevant_ids)) != len(relevant_ids):
             raise ValueError(f"Row {index} contains duplicate relevance labels.")
+        if not set(relevant_ids).issubset(pool_ids):
+            raise ValueError(f"Row {index} has relevance labels outside its candidate pool.")
+
         for model, field in MODEL_FIELDS.items():
             ranked = row.get(field)
             if not isinstance(ranked, list) or not ranked:
@@ -54,6 +120,25 @@ def _validate_rows(rows: list[dict[str, Any]], minimum_queries: int) -> None:
             values = [str(value) for value in ranked]
             if len(set(values)) != len(values):
                 raise ValueError(f"Row {index} has duplicate {model} ranked candidates.")
+            if not set(values).issubset(pool_ids):
+                raise ValueError(f"Row {index} {model} ranking contains IDs outside its candidate pool.")
+
+        identity = (
+            str(row.get("fashionclip_model_revision", "")),
+            str(row.get("moda_model_revision", "")),
+            str(row.get("fashionclip_preprocessing_key", "")),
+            str(row.get("moda_preprocessing_key", "")),
+        )
+        if (not _is_revision(identity[0], allow_legacy=True)
+                or not _is_revision(identity[1], allow_legacy=False)
+                or not identity[2] or not identity[3]):
+            raise ValueError(f"Row {index} is missing valid model revisions or preprocessing identities.")
+        if expected_model_identity is None:
+            expected_model_identity = identity
+        elif identity != expected_model_identity:
+            raise ValueError(
+                "All paired rows must use the same two model revisions and preprocessing identities."
+            )
 
 
 def _query_metrics(ranked: list[str], relevant: set[str], k: int) -> dict[str, float]:
@@ -106,13 +191,23 @@ def compare_rows(
     bootstrap_samples: int = 2000,
 ) -> dict[str, Any]:
     _validate_rows(rows, minimum_queries)
+    if not isinstance(bootstrap_samples, int) or bootstrap_samples < 2:
+        raise ValueError("bootstrap_samples must be at least 2.")
     if not ks or any(not isinstance(k, int) or k < 1 for k in ks):
         raise ValueError("k values must be positive integers.")
     output: dict[str, Any] = {
         "queries": len(rows),
+        "independent_query_families": len({str(row["query_family_id"]) for row in rows}),
         "split": "test",
         "synthetic": False,
         "relevance_source": "human_judged_shared_candidate_labels",
+        "judgment_guideline_version": rows[0]["judgment_guideline_version"],
+        "model_identity": {
+            "fashionclip_revision": rows[0]["fashionclip_model_revision"],
+            "fashionclip_preprocessing_key": rows[0]["fashionclip_preprocessing_key"],
+            "moda_revision": rows[0]["moda_model_revision"],
+            "moda_preprocessing_key": rows[0]["moda_preprocessing_key"],
+        },
         "delta_direction": "MODA minus FashionCLIP; positive favors MODA",
         "metrics": {},
     }
