@@ -263,12 +263,32 @@ async function refreshHostStatus() {
   }
 }
 
+const REFERENCE_ANALYSIS_STALE_MS = 15 * 60 * 1000;
+
+function isStaleReferenceAnalysis(item, now = Date.now()) {
+  if (item?.analysis_status !== 'processing') return false;
+  const updatedAt = Date.parse(item.analysis_updated_at);
+  return Number.isFinite(updatedAt) && now >= updatedAt
+    && now - updatedAt >= REFERENCE_ANALYSIS_STALE_MS;
+}
+
 async function processPendingReferenceAnalyses() {
   if (state.referenceAnalysisRunning || state.referenceAnalysisAutoPaused || state.referencePollBusy || isMobileAnalysisDevice()) return;
   state.referencePollBusy = true;
   try {
     const result = await api('/api/references');
     const items = result.items || [];
+    for (const item of items.filter(isStaleReferenceAnalysis)) {
+      try {
+        await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+          method: 'PATCH', body: { status: 'pending', error: null },
+        });
+        item.analysis_status = 'pending';
+        item.analysis_error = null;
+      } catch (error) {
+        console.warn('Could not requeue stale reference analysis', item.id, error);
+      }
+    }
     if (!items.some((item) => item.analysis_status === 'pending')) return;
     state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
     renderReferences();
@@ -855,10 +875,13 @@ function renderReferences() {
     const name = document.createElement('b');
     name.textContent = item.name || item.id;
     const detail = document.createElement('small');
+    const staleAnalysis = isStaleReferenceAnalysis(item);
     if (item.analysis_status === 'failed' && item.embedding_ready) {
       detail.textContent = `متجه البحث جاهز · التحليل التفصيلي فشل: ${item.analysis_error || 'يمكن إعادة المحاولة'}`;
     } else if (item.analysis_status === 'failed') {
       detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
+    } else if (item.analysis_status === 'processing' && staleAnalysis) {
+      detail.textContent = 'انقطع التحليل السابق؛ إعادة المحاولة متاحة';
     } else if (item.analysis_status === 'processing') {
       detail.textContent = 'التحليل التفصيلي يعمل على اللابتوب…';
     } else if (item.embedding_ready) {
@@ -887,7 +910,8 @@ function renderReferences() {
     const analyze = document.createElement('button');
     analyze.className = 'secondary';
     analyze.textContent = isMobileAnalysisDevice() ? 'طلب تحليل الصورة' : 'تحليل هذه الصورة';
-    analyze.disabled = state.referenceAnalysisRunning || item.analysis_status === 'processing';
+    analyze.disabled = state.referenceAnalysisRunning
+      || (item.analysis_status === 'processing' && !staleAnalysis);
     analyze.addEventListener('click', () => analyzeReferences(item.id));
     const edit = document.createElement('button');
     edit.className = 'secondary';
@@ -926,6 +950,7 @@ function renderReferences() {
   }
   const hasPendingReferenceAnalysis = state.references.some((item) => (
     item.analysis_status === 'failed'
+    || isStaleReferenceAnalysis(item)
     || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
     || !item.target_audience_analysis
@@ -1002,35 +1027,69 @@ async function analyzeReferences(referenceId = null, automatic = false) {
     return;
   }
 
+  // Acquire the single-analysis lock before any model/storage/network await.
+  // This prevents repeated clicks and the background poll from starting parallel runs.
+  state.referenceAnalysisRunning = true;
+  state.referenceAnalysisStopRequested = false;
+  renderReferences();
+
   if (isMobileAnalysisDevice()) {
-    const targets = selectedReference ? [selectedReference] : state.references;
-    if (!targets.length) return;
-    let queued = 0;
-    for (const item of targets) {
-      try {
-        await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
-          method: 'PATCH', body: { status: 'pending', error: null },
-        });
-        item.analysis_status = 'pending';
-        item.analysis_error = null;
-        queued += 1;
-      } catch (error) {
-        notify('تعذر إرسال ' + (item.name || item.id) + ' للتحليل: ' + error.message, 'error');
+    try {
+      const targets = selectedReference ? [selectedReference] : state.references;
+      if (!targets.length) {
+        notify('لا توجد صور مرجعية لإرسالها للتحليل.', 'error');
+        return;
       }
+      let queued = 0;
+      for (const item of targets) {
+        try {
+          await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+            method: 'PATCH', body: { status: 'pending', error: null },
+          });
+          item.analysis_status = 'pending';
+          item.analysis_error = null;
+          queued += 1;
+        } catch (error) {
+          notify('تعذر إرسال ' + (item.name || item.id) + ' للتحليل: ' + error.message, 'error');
+        }
+      }
+      notify(
+        selectedReference
+          ? (queued ? 'تم إرسال ' + (selectedReference.name || selectedReference.id) + ' إلى قائمة تحليل اللابتوب.' : 'تعذر إرسال الصورة للتحليل.')
+          : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
+        queued ? 'success' : 'error',
+      );
+    } finally {
+      state.referenceAnalysisRunning = false;
+      state.referenceAnalysisStopRequested = false;
+      renderReferences();
     }
-    notify(
-      selectedReference
-        ? (queued ? 'تم إرسال ' + (selectedReference.name || selectedReference.id) + ' إلى قائمة تحليل اللابتوب.' : 'تعذر إرسال الصورة للتحليل.')
-        : 'تم إرسال ' + queued + ' من ' + targets.length + ' صورة إلى قائمة تحليل اللابتوب.',
-      queued ? 'success' : 'error',
-    );
-    renderReferences();
     return;
   }
 
   const button = $('analyze-references');
-  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
-  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  const stopButton = $('stop-reference-analysis');
+  busy(button, true, selectedReference ? 'تجهيز تحليل الصورة…' : 'تجهيز نماذج التحليل…');
+  stopButton.classList.remove('hidden');
+  stopButton.disabled = false;
+  $('reference-progress').classList.remove('hidden');
+  $('reference-progress-label').textContent = 'جارٍ التحقق من النماذج وتجهيز مسار التحليل…';
+  $('reference-progress-count').textContent = 'تجهيز…';
+  $('reference-progress-bar').style.width = '0%';
+
+  try {
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  } catch (error) {
+    state.referenceAnalysisRunning = false;
+    state.referenceAnalysisStopRequested = false;
+    busy(button, false);
+    stopButton.classList.add('hidden');
+    $('reference-progress').classList.add('hidden');
+    renderReferences();
+    notify('تعذر تجهيز نماذج التحليل: ' + (error?.message || String(error)), 'error');
+    return;
+  }
   const pending = selectedReference ? [selectedReference] : state.references.filter((item) => (
     item.analysis_status === 'pending'
     || item.analysis_status === 'failed'
@@ -1040,18 +1099,20 @@ async function analyzeReferences(referenceId = null, automatic = false) {
     || (state.safetyReady && !item.safety_analysis)
   ));
   if (!pending.length) {
+    state.referenceAnalysisRunning = false;
+    state.referenceAnalysisStopRequested = false;
+    busy(button, false);
+    stopButton.classList.add('hidden');
+    $('reference-progress').classList.add('hidden');
+    renderReferences();
     notify('لا توجد صور تحتاج إلى تحليل.', 'success');
     return;
   }
 
-  state.referenceAnalysisRunning = true;
-  state.referenceAnalysisStopRequested = false;
-  busy(button, true, selectedReference ? 'تحليل الصورة…' : 'تحليل الصور…');
-  const stopButton = $('stop-reference-analysis');
-  stopButton.classList.remove('hidden');
+  button.textContent = selectedReference ? 'تحليل الصورة…' : 'تحليل الصور…';
   stopButton.disabled = false;
   stopButton.textContent = 'إيقاف التحليل';
-  $('reference-progress').classList.remove('hidden');
+  $('reference-progress-label').textContent = 'جارٍ بدء تحليل الصور…';
   $('reference-progress-count').textContent = '0/' + pending.length;
   $('reference-progress-bar').style.width = '0%';
   let done = 0;
@@ -1664,11 +1725,11 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep') {
         ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
-      embeddings: [
-        { ...embedding, crop_index: -1 },
-        ...(modaEmbedding ? [modaEmbedding] : []),
-        ...(analysis?.crop_embeddings || []),
-      ].slice(0, 12),
+      embeddings: createModelEmbeddings({
+        embedding,
+        modaEmbedding,
+        analysis,
+      }),
     },
     thumbnailRecord: {
       blob: thumbnail,
