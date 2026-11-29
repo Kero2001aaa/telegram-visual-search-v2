@@ -3,6 +3,7 @@ import { formatApiErrorDetail } from './api_error.mjs';
 import { createModelEmbeddings } from './embedding_payload.mjs';
 import {
   getTelegramScanModelPolicy,
+  shouldPreserveExistingEnrichment,
   getTelegramScanPageLimit,
   getTelegramScanProgressPercent,
 } from './telegram_scan_policy.mjs';
@@ -1819,8 +1820,7 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep', onPro
         ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
-      preserve_existing_enrichment: analysisDepth === 'fast'
-        || analysis?.attributes?.annotation_state === 'deep_analysis_failed',
+      preserve_existing_enrichment: shouldPreserveExistingEnrichment(analysisDepth, analysis),
       embeddings: createModelEmbeddings({
         embedding,
         modaEmbedding,
