@@ -123,6 +123,13 @@ test('Florence reuses one processed image tensor set across all requested tasks'
   assert.ok(!analysis.includes('async function runFlorenceTask('));
 });
 
+
+test('SigLIP facet completion progress does not reference a UI-only label constant', () => {
+  assert.ok(analysis.includes("stage: 'facet_done'"));
+  assert.ok(analysis.includes("message: `اكتمل تصنيف ${facet}`"));
+  assert.ok(!analysis.includes('ANALYSIS_FACET_LABELS'));
+});
+
 test('SigLIP batches the full facet vocabulary into one image classification pass', () => {
   assert.ok(analysis.includes('const labels = [...new Set(entries.flatMap(([, candidates]) => candidates))]'));
   assert.ok(analysis.includes('SiglipModel.from_pretrained(SIGLIP_ID'));
