@@ -26,7 +26,7 @@ from PIL import Image, UnidentifiedImageError
 
 from . import db, object_storage
 from .config import get_settings
-from .core.ranking import candidate_pool_size, rank_candidates, rerank_candidate
+from .core.ranking import candidate_pool_size, rank_candidates
 from .core.security import constant_time_password_check, issue_access_cookie, verify_access_cookie
 
 logging.basicConfig(level=logging.INFO)
@@ -822,7 +822,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
     return {
         "ok": True, "models": results, "mode": body.search_mode,
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
-        "score_semantics": "ranking_signal_not_probability",
+        "score_semantics": "mode_weighted_ranking_signal_not_probability",
     }
 
 
