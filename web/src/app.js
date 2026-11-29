@@ -263,12 +263,32 @@ async function refreshHostStatus() {
   }
 }
 
+const REFERENCE_ANALYSIS_STALE_MS = 15 * 60 * 1000;
+
+function isStaleReferenceAnalysis(item, now = Date.now()) {
+  if (item?.analysis_status !== 'processing') return false;
+  const updatedAt = Date.parse(item.analysis_updated_at);
+  return Number.isFinite(updatedAt) && now >= updatedAt
+    && now - updatedAt >= REFERENCE_ANALYSIS_STALE_MS;
+}
+
 async function processPendingReferenceAnalyses() {
   if (state.referenceAnalysisRunning || state.referenceAnalysisAutoPaused || state.referencePollBusy || isMobileAnalysisDevice()) return;
   state.referencePollBusy = true;
   try {
     const result = await api('/api/references');
     const items = result.items || [];
+    for (const item of items.filter(isStaleReferenceAnalysis)) {
+      try {
+        await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+          method: 'PATCH', body: { status: 'pending', error: null },
+        });
+        item.analysis_status = 'pending';
+        item.analysis_error = null;
+      } catch (error) {
+        console.warn('Could not requeue stale reference analysis', item.id, error);
+      }
+    }
     if (!items.some((item) => item.analysis_status === 'pending')) return;
     state.references = items.map((item) => ({ ...item, analysis: null, embedding: null }));
     renderReferences();
@@ -855,10 +875,13 @@ function renderReferences() {
     const name = document.createElement('b');
     name.textContent = item.name || item.id;
     const detail = document.createElement('small');
+    const staleAnalysis = isStaleReferenceAnalysis(item);
     if (item.analysis_status === 'failed' && item.embedding_ready) {
       detail.textContent = `متجه البحث جاهز · التحليل التفصيلي فشل: ${item.analysis_error || 'يمكن إعادة المحاولة'}`;
     } else if (item.analysis_status === 'failed') {
       detail.textContent = `فشل التحليل · ${item.analysis_error || 'إعادة المحاولة متاحة'}`;
+    } else if (item.analysis_status === 'processing' && staleAnalysis) {
+      detail.textContent = 'انقطع التحليل السابق؛ إعادة المحاولة متاحة';
     } else if (item.analysis_status === 'processing') {
       detail.textContent = 'التحليل التفصيلي يعمل على اللابتوب…';
     } else if (item.embedding_ready) {
@@ -887,7 +910,8 @@ function renderReferences() {
     const analyze = document.createElement('button');
     analyze.className = 'secondary';
     analyze.textContent = isMobileAnalysisDevice() ? 'طلب تحليل الصورة' : 'تحليل هذه الصورة';
-    analyze.disabled = state.referenceAnalysisRunning || item.analysis_status === 'processing';
+    analyze.disabled = state.referenceAnalysisRunning
+      || (item.analysis_status === 'processing' && !staleAnalysis);
     analyze.addEventListener('click', () => analyzeReferences(item.id));
     const edit = document.createElement('button');
     edit.className = 'secondary';
@@ -926,6 +950,7 @@ function renderReferences() {
   }
   const hasPendingReferenceAnalysis = state.references.some((item) => (
     item.analysis_status === 'failed'
+    || isStaleReferenceAnalysis(item)
     || !referenceHasModel(item, 'fashionclip2_vision_512_v1')
     || (state.modaAvailable && !referenceHasModel(item, MODA_MODEL_KEY))
     || !item.target_audience_analysis
