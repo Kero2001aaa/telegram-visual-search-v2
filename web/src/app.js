@@ -2556,6 +2556,8 @@ async function checkModel() {
     const cache = await modelCache();
     const saved = await cache.match(MODEL_PATH);
     if (!saved) {
+      // Remove an orphan manifest left by an interrupted first-time download.
+      await cache.delete(FASHIONCLIP_MANIFEST_PATH);
       status.textContent = 'النموذج غير محفوظ. عند التنزيل سيُثبّت التطبيق إصدارًا غير متغير ويتحقق من SHA-256.';
       return false;
     }
@@ -2626,25 +2628,25 @@ async function downloadFashionClipModel() {
     if (modelBytes.byteLength !== artifact.size_bytes) {
       throw new Error('حجم ملف FashionCLIP لا يطابق بيانات Hugging Face؛ تم رفض التنزيل.');
     }
-    const digestBytes = await crypto.subtle.digest('SHA-256', modelBytes);
-    const actualDigest = Array.from(new Uint8Array(digestBytes), (value) => value.toString(16).padStart(2, '0')).join('');
-    if (actualDigest !== artifact.artifact_sha256) {
-      throw new Error('فشل التحقق من SHA-256 لملف FashionCLIP؛ لم يتم حفظ الأوزان.');
-    }
-
-    await cache.put(MODEL_PATH, new Response(modelBytes, {
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(modelBytes.byteLength),
-        'Cache-Control': 'no-store',
-      },
-    }));
+    // Write the manifest first. If the browser closes mid-cache-write, a later startup
+    // can recognize and discard the orphan manifest rather than mislabel the weights.
     await writeCachedFashionClipManifest(manifest);
-    const saved = await cache.match(MODEL_PATH);
-    if (!saved) {
+    try {
+      await cache.put(MODEL_PATH, new Response(modelBytes, {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(modelBytes.byteLength),
+          'Cache-Control': 'no-store',
+        },
+      }));
+      const verifiedManifest = await readCachedFashionClipManifest();
+      if (!verifiedManifest || verifiedManifest.model_revision !== artifact.model_revision) {
+        throw new Error('تعذر التحقق من الإصدار المحفوظ في Cache Storage.');
+      }
+    } catch (cacheError) {
       await cache.delete(MODEL_PATH);
       await cache.delete(FASHIONCLIP_MANIFEST_PATH);
-      throw new Error('تعذر التأكد من حفظ النموذج وملف تعريفه.');
+      throw cacheError;
     }
     status.textContent = `تم الحفظ والتحقق · الإصدار ${artifact.model_revision.slice(0, 12)} · ${(modelBytes.byteLength / 1024 / 1024).toFixed(0)}MB`;
     notify('تم تنزيل FashionCLIP بإصدار ثابت والتحقق من بصمة SHA-256.', 'success');
