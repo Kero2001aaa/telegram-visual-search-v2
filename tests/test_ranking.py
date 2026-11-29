@@ -1,5 +1,3 @@
-import pytest
-
 from app.core.ranking import (
     attribute_similarity, candidate_pool_size, merge_attribute_payloads,
     rank_candidates, region_attribute_similarity, rerank_candidate,
