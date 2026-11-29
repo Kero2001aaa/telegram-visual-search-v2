@@ -1,14 +1,20 @@
 import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
+import { FASHIONCLIP_MODEL_PATH, readCachedFashionClipManifest } from './fashionclip_versioning.mjs';
 
-const MODEL_URLS = ['/static/models/fashionclip/vision_model.onnx', 'https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx'];
+const MODEL_URLS = [FASHIONCLIP_MODEL_PATH];
 const SIZE = 224;
 const MEAN = [0.48145466, 0.4578275, 0.40821073];
 const STD = [0.26862954, 0.26130258, 0.27577711];
 let sessionPromise = null;
+let activeModelManifest = null;
 
 async function getSession(modelUrl = null, options = {}) {
   if (!sessionPromise) {
     sessionPromise = (async () => {
+      activeModelManifest = await readCachedFashionClipManifest();
+      if (!activeModelManifest) {
+        throw new Error('FashionCLIP manifest is missing. Open the laptop model panel and verify/download the model before scanning.');
+      }
       const modelUrls = modelUrl ? [modelUrl] : MODEL_URLS;
       const sourceErrors = [];
       for (const candidateUrl of modelUrls) {
@@ -116,7 +122,7 @@ export async function embedFashionImage(blob, options = {}) {
   }
   return {
     model_key: 'fashionclip2_vision_512_v1',
-    model_revision: 'main',
+    model_revision: activeModelManifest.model_revision,
     preprocessing_key: 'fashionclip224_center_v1',
     embedding_kind: options.cropBox ? 'garment_crop' : 'global',
     crop_index: options.cropIndex ?? -1,
@@ -132,4 +138,5 @@ export async function releaseFashionClip() {
     try { (await sessionPromise).session.release(); } catch { /* no-op */ }
   }
   sessionPromise = null;
+  activeModelManifest = null;
 }
