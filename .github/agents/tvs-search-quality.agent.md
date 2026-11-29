@@ -7,7 +7,7 @@ tools:
   - edit
   - execute
 user-invocable: true
-disable-model-invocation: true
+disable-model-invocation: false
 ---
 
 # TVS Search Quality Specialist
