@@ -49,6 +49,20 @@ def test_palette_similarity_distinguishes_exact_nearby_and_different_hues():
     assert color_label_similarity("olive_green", "olive_green") == 1.0
     assert color_label_similarity("olive_green", "sage_green") == 0.72
     assert color_label_similarity("olive_green", "burgundy") == 0.0
+    assert color_label_similarity("black", "white") == 0.0
+
+
+def test_multicolor_palette_similarity_is_one_for_the_same_palette():
+    from app.core.ranking import attribute_similarity
+
+    query = {"colors": ["olive green", "black"]}
+    exact = {"colors": ["olive green", "black"]}
+    nearby = {"colors": ["sage green", "black"]}
+    different = {"colors": ["burgundy", "white"]}
+
+    assert attribute_similarity(query, exact, "color") == 1.0
+    assert attribute_similarity(query, nearby, "color") == 0.86
+    assert attribute_similarity(query, different, "color") == 0.0
 
 
 def test_color_mode_excludes_candidates_without_color_evidence():
