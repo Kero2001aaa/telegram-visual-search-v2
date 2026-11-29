@@ -186,7 +186,7 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
                                  jsonb_strip_nulls(jsonb_build_object(
                                      'scan_pipeline_performance_ms', EXCLUDED.annotation_json->'scan_pipeline_performance_ms',
                                      'safety_analysis', EXCLUDED.annotation_json->'safety_analysis',
-                                     'last_partial_analysis_error', EXCLUDED.annotation_json->>'analysis_error'
+                                     'last_partial_analysis_error', COALESCE(EXCLUDED.annotation_json->>'analysis_error', EXCLUDED.annotation_json->'attributes'->>'analysis_error')
                                  ))
                                  ELSE (visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json END,
             attributes_json=CASE WHEN $18 THEN visual_assets.attributes_json ||
