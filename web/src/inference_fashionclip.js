@@ -1,7 +1,6 @@
 import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
 import { FASHIONCLIP_MODEL_PATH, readCachedFashionClipManifest } from './fashionclip_versioning.mjs';
 
-const MODEL_URLS = [FASHIONCLIP_MODEL_PATH];
 const SIZE = 224;
 const MEAN = [0.48145466, 0.4578275, 0.40821073];
 const STD = [0.26862954, 0.26130258, 0.27577711];
@@ -18,26 +17,12 @@ async function getSession(modelUrl = null, options = {}) {
       if (!activeModelManifest) {
         throw new Error('FashionCLIP manifest is missing. Open the laptop model panel and verify/download the model before scanning.');
       }
-      const modelUrls = modelUrl ? [modelUrl] : MODEL_URLS;
-      const sourceErrors = [];
-      for (const candidateUrl of modelUrls) {
-        try {
-          return await createOnnxSession('FashionCLIP', candidateUrl, {
-            requireWebGPU: options.requireWebGPU === true,
-            graphOptimizationLevel: 'all',
-            enableCpuMemArena: true,
-            enableMemPattern: true,
-          });
-        } catch (error) {
-          // Strict WebGPU mode restricts execution providers inside
-          // createOnnxSession; it must not disable trying the next model URL.
-          sourceErrors.push(candidateUrl + ': ' + (error?.message || 'unknown loading error'));
-        }
-      }
-      throw new Error(
-        'FashionCLIP ONNX session could not be loaded from any configured source: '
-        + (sourceErrors.join(' | ') || 'no model URLs configured'),
-      );
+      return createOnnxSession('FashionCLIP', FASHIONCLIP_MODEL_PATH, {
+        requireWebGPU: options.requireWebGPU === true,
+        graphOptimizationLevel: 'all',
+        enableCpuMemArena: true,
+        enableMemPattern: true,
+      });
     })();
   }
   try {
