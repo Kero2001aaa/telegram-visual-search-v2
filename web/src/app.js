@@ -2010,6 +2010,8 @@ async function runSearch() {
     state.comparisonMode = false;
     state.results = response.items || [];
     state.currentMode = response.mode;
+    $('results-model-badge').textContent = modelKey === 'moda_fashion_distilled_512d_v1'
+      ? 'MODA Fashion Distilled 512D' : 'FashionCLIP 512D';
     state.searchDiagnostics = response.diagnostics || null;
     const scope = response.scope === 'all_indexed_chats'
       ? 'كل المجموعات المفهرسة'
@@ -2041,6 +2043,7 @@ async function runCompareSearch() {
       },
     });
     state.comparisonMode = true;
+    $('results-model-badge').textContent = 'مقارنة FashionCLIP + MODA';
     state.searchDiagnostics = (response.models || []).map((model) => ({
       label: model.label, diagnostics: model.diagnostics || null,
     }));
