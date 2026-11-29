@@ -116,6 +116,8 @@ class IngestBody(BaseModel):
     perceptual_hash: str | None = Field(default=None, max_length=100)
     annotation: dict[str, Any] = Field(default_factory=dict)
     attributes: dict[str, Any] = Field(default_factory=dict)
+    # Fast or partial analysis may refresh the global embedding without replacing prior deep enrichment.
+    preserve_existing_enrichment: bool = False
     embeddings: list[EmbeddingItem] = Field(min_length=1, max_length=12)
 
     @field_validator("message_url")
@@ -131,6 +133,8 @@ class IngestBody(BaseModel):
     @model_validator(mode="after")
     def validate_source(self):
         if self.source_type == "reference":
+            if self.preserve_existing_enrichment:
+                raise ValueError("Enrichment preservation is only supported for Telegram message assets")
             if not self.reference_key or self.chat_id is not None or self.message_id is not None:
                 raise ValueError("Reference assets require reference_key and no Telegram IDs")
         else:
