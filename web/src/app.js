@@ -1,6 +1,11 @@
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
 import { formatApiErrorDetail } from './api_error.mjs';
 import { createModelEmbeddings } from './embedding_payload.mjs';
+import {
+  getTelegramScanModelPolicy,
+  getTelegramScanPageLimit,
+  getTelegramScanProgressPercent,
+} from './telegram_scan_policy.mjs';
 import { AnalysisCancelledError, throwIfCancelled } from './analysis_cancel.mjs';
 import {
   getReferenceAnalysisTargets,
@@ -1639,16 +1644,19 @@ async function downloadMessageBlob(message, mime) {
   return new Blob([bytes], { type: mime || 'image/jpeg' });
 }
 
-function updateScanProgress(counts, chatTitle, progressPercent = null) {
+function updateScanProgress(counts, chatTitle, progressPercent = null, statusText = null, stageText = null) {
   $('scan-progress').classList.remove('hidden');
   $('scan-scanned').textContent = String(counts.scanned);
   $('scan-images').textContent = String(counts.images);
   $('scan-indexed').textContent = String(counts.indexed);
   $('scan-skipped').textContent = String(counts.skipped);
   $('scan-current-chat').textContent = chatTitle ? `حاليًا: ${chatTitle}` : '';
-  if (progressPercent !== null) {
-    $('scan-percent').textContent = `${Math.min(100, Math.max(0, progressPercent))}%`;
-    $('scan-bar').style.width = `${Math.min(100, Math.max(0, progressPercent))}%`;
+  if (statusText) $('scan-label').textContent = statusText;
+  if (stageText) $('scan-stage').textContent = stageText;
+  if (progressPercent !== null && Number.isFinite(Number(progressPercent))) {
+    const safePercent = Math.min(100, Math.max(0, Number(progressPercent)));
+    $('scan-percent').textContent = `${Math.round(safePercent)}%`;
+    $('scan-bar').style.width = `${safePercent}%`;
   }
 }
 
@@ -1668,31 +1676,88 @@ async function checkpoint(jobId, chat, values) {
   });
 }
 
-async function processTelegramImage(message, chat, analysisDepth = 'deep') {
+async function processTelegramImage(message, chat, analysisDepth = 'deep', onProgress = null) {
+  const now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
+  const duration = (startedAt) => `${((now() - startedAt) / 1000).toFixed(1)} ث`;
+  const pipelineStartedAt = now();
+  const timings = {};
+  const report = (stage, messageText) => {
+    if (typeof onProgress !== 'function') return;
+    try { onProgress({ stage, message: messageText }); } catch { /* Progress UI must not interrupt scanning. */ }
+  };
   const mime = messageImageMime(message);
   if (!mime) return { kind: 'not-image' };
   const expectedSize = Number(message.document?.size || message.media?.document?.size || 0);
   if (expectedSize > 8 * 1024 * 1024) return { kind: 'skipped' };
+
+  report('media_download', 'تنزيل الصورة من Telegram');
+  const downloadStartedAt = now();
   let blob;
   try { blob = await downloadMessageBlob(message, mime); }
   catch (error) {
     console.warn('Media download skipped', chat.title, message.id, error?.message);
     return { kind: 'skipped' };
   }
+  timings.media_download_ms = Math.round(now() - downloadStartedAt);
   if (!blob) return { kind: 'skipped' };
-  // Telegram media is decoded and embedded locally; raw image bytes never leave this page.
+  report('media_download_done', `اكتمل تنزيل الصورة خلال ${duration(downloadStartedAt)}`);
+
+  const modelPolicy = getTelegramScanModelPolicy(analysisDepth, {
+    modaReady: state.modaReady,
+    safetyReady: state.safetyReady,
+  });
+
+  // The fast path deliberately runs FashionCLIP only; optional models are deep-mode enrichment.
+  report('fashionclip', 'إنشاء متجه FashionCLIP العام');
+  const fashionClipStartedAt = now();
   const embedding = await embedFashionImage(blob);
-  const modaEmbedding = state.modaReady ? await embedModaImage(blob) : null;
-  let safetyAnalysis = null;
-  if (state.safetyReady) {
-    try { safetyAnalysis = await analyzeImageSafety(blob); }
-    catch (error) { console.warn('Image-safety analysis failed; retaining the indexed image', error); }
+  timings.fashionclip_ms = Math.round(now() - fashionClipStartedAt);
+  report('fashionclip_done', `اكتمل FashionCLIP خلال ${duration(fashionClipStartedAt)}`);
+
+  let modaEmbedding = null;
+  if (modelPolicy.useModa) {
+    report('moda', 'إنشاء متجه MODA الإضافي');
+    const modaStartedAt = now();
+    modaEmbedding = await embedModaImage(blob);
+    timings.moda_ms = Math.round(now() - modaStartedAt);
+    report('moda_done', `اكتمل MODA خلال ${duration(modaStartedAt)}`);
   }
-  let analysis = null;
-  if (analysisDepth === 'deep') {
+
+  let safetyAnalysis = null;
+  if (modelPolicy.useSafety) {
+    report('safety', 'تشغيل مصنف سلامة الصورة');
+    const safetyStartedAt = now();
     try {
-      analysis = await analyzeFashionImage(blob, { deep: true, facets: true, makeCropEmbeddings: true });
+      safetyAnalysis = await analyzeImageSafety(blob);
+      timings.safety_ms = Math.round(now() - safetyStartedAt);
+      report('safety_done', `اكتمل مصنف السلامة خلال ${duration(safetyStartedAt)}`);
     } catch (error) {
+      console.warn('Image-safety analysis failed; retaining the indexed image', error);
+      report('safety_failed', 'تعذر تصنيف السلامة؛ سيستمر حفظ الصورة');
+    }
+  }
+
+  let analysis = null;
+  if (modelPolicy.runDeepAnalysis) {
+    report('deep_analysis', 'بدء Florence-2 وSigLIP وتحليل مناطق الملابس');
+    const deepStartedAt = now();
+    try {
+      analysis = await analyzeFashionImage(blob, {
+        deep: true,
+        facets: true,
+        makeCropEmbeddings: true,
+        onProgress: (event) => report(
+          event.stage || 'deep_analysis',
+          event.message || `${event.model || 'النموذج'} · ${event.stage || 'تحليل'}`,
+        ),
+      });
+      timings.deep_analysis_ms = Math.round(now() - deepStartedAt);
+      const detail = analysis.performance
+        ? `Florence ${(Number(analysis.performance.florence_ms || 0) / 1000).toFixed(1)} ث · SigLIP ${(Number(analysis.performance.siglip_ms || 0) / 1000).toFixed(1)} ث · القصاصات ${(Number(analysis.performance.region_analysis_and_crop_embeddings_ms || 0) / 1000).toFixed(1)} ث`
+        : `التحليل العميق ${duration(deepStartedAt)}`;
+      report('deep_analysis_done', `اكتمل التحليل العميق: ${detail}`);
+    } catch (error) {
+      timings.deep_analysis_ms = Math.round(now() - deepStartedAt);
       console.warn('Deep candidate analysis failed; retaining the global embedding', chat.title, message.id, error);
       analysis = {
         caption: '', detailed_description: '', florence: {}, dense_regions: [], detections: [], ocr: null,
@@ -1700,8 +1765,12 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep') {
         attributes: { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'deep_analysis_failed', analysis_error: error.message },
         provenance: { annotator_type: 'partial_model', human_approved: false, analysis_error: error.message },
       };
+      report('deep_analysis_failed', `فشل التحليل العميق بعد ${duration(deepStartedAt)}؛ سيُحفظ متجه FashionCLIP`);
     }
   }
+
+  report('asset_finalize', 'تجهيز بيانات الصورة والمعاينة المصغرة');
+  const finalizeStartedAt = now();
   const dimensions = await createImageBitmap(blob, { imageOrientation: 'from-image' }).then((image) => {
     const result = { width: image.width, height: image.height }; image.close?.(); return result;
   });
@@ -1710,6 +1779,15 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep') {
   const messageUrl = makeMessageLink(chat, message.id);
   const assetKey = `tg:${chat.id}:${message.id}`;
   const thumbnail = await makeThumbnail(blob);
+  timings.asset_finalize_ms = Math.round(now() - finalizeStartedAt);
+  timings.total_ms = Math.round(now() - pipelineStartedAt);
+  console.info('Telegram image scan timing', {
+    chat: chat.title,
+    messageId: message.id,
+    analysisDepth,
+    ...timings,
+  });
+  report('asset_ready', `اكتملت الصورة خلال ${duration(pipelineStartedAt)}؛ تنتظر الحفظ`);
   return {
     kind: 'indexed',
     assetKey,
@@ -1721,17 +1799,14 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep') {
       width: dimensions.width, height: dimensions.height, byte_size: blob.size, sha256: digest,
       annotation: {
         ...(analysis || { state: 'embedding_only', deep_analysis: 'not_requested', human_approved: false }),
+        scan_pipeline_performance_ms: timings,
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
       attributes: {
         ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
-      embeddings: createModelEmbeddings({
-        embedding,
-        modaEmbedding,
-        analysis,
-      }),
+      embeddings: createModelEmbeddings({ embedding, modaEmbedding, analysis }),
     },
     thumbnailRecord: {
       blob: thumbnail,
@@ -1747,7 +1822,8 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep') {
   };
 }
 
-async function scanOneChat(jobId, chat, checkpointData, job) {
+async function scanOneChat(jobId, chat, checkpointData, job, progressContext = {}) {
+  const now = () => (globalThis.performance?.now ? globalThis.performance.now() : Date.now());
   const entity = await state.client.getEntity(Number(chat.id));
   let cursor = Number(checkpointData?.last_message_id || 0);
   const requestedSince = job.requested_since ? new Date(job.requested_since) : null;
@@ -1758,21 +1834,50 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
     indexed: Number(checkpointData?.indexed_count || 0),
     skipped: Number(checkpointData?.skipped_count || 0),
   };
-  let processedInThisRun = 0;
+  const priorCounts = progressContext.completedCounts || { scanned: 0, images: 0, indexed: 0, skipped: 0 };
+  const totalChats = Math.max(1, Number(progressContext.totalChats || 1));
   let reachedBoundary = false;
   let lastDate = checkpointData?.last_message_date || null;
-  while (!state.pauseRequested && (maxMessages === 0 || processedInThisRun < maxMessages)) {
+
+  const publishProgress = (stageText, statusText = null) => {
+    const totals = {
+      scanned: priorCounts.scanned + counts.scanned,
+      images: priorCounts.images + counts.images,
+      indexed: priorCounts.indexed + counts.indexed,
+      skipped: priorCounts.skipped + counts.skipped,
+    };
+    const progressPercent = getTelegramScanProgressPercent({
+      completedMessages: priorCounts.scanned,
+      currentChatMessages: counts.scanned,
+      maxMessages,
+      totalChats,
+    });
+    const limitText = maxMessages > 0 ? ` من ${maxMessages}` : '';
+    updateScanProgress(
+      totals,
+      chat.title,
+      progressPercent,
+      statusText || `الرسائل المفحوصة: ${totals.scanned}${limitText}`,
+      stageText || 'فحص رسائل المجموعة',
+    );
+  };
+
+  while (!state.pauseRequested && (maxMessages === 0 || counts.scanned < maxMessages)) {
     const control = await api(`/api/jobs/${jobId}`);
     if (control.job.pause_requested || control.job.status === 'paused' || control.job.status === 'cancelled') {
       state.pauseRequested = true;
       break;
     }
-    const pageLimit = maxMessages === 0 ? 30 : Math.min(30, maxMessages - processedInThisRun);
+    const pageLimit = getTelegramScanPageLimit(maxMessages, counts.scanned);
+    if (pageLimit === 0) break;
     const params = { limit: pageLimit };
     if (cursor > 0) params.maxId = cursor;
+    publishProgress('طلب دفعة الرسائل من Telegram');
+    const telegramFetchStartedAt = now();
     const page = await state.client.getMessages(entity, params);
     const messages = Array.from(page || []).filter((message) => message && Number(message.id) > 0)
       .sort((a, b) => Number(b.id) - Number(a.id));
+    publishProgress(`استُلمت دفعة Telegram خلال ${((now() - telegramFetchStartedAt) / 1000).toFixed(1)} ث`);
     if (!messages.length) break;
 
     let lowestProcessedId = null;
@@ -1783,33 +1888,40 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
       const messageDate = message.date instanceof Date ? message.date : new Date(message.date);
       if (requestedSince && messageDate < requestedSince) { reachedBoundary = true; break; }
       counts.scanned += 1;
-      processedInThisRun += 1;
       const imageMime = messageImageMime(message);
       if (imageMime) {
         counts.images += 1;
-        const outcome = await processTelegramImage(message, chat, job.analysis_depth || 'deep');
+        publishProgress('تم اكتشاف صورة؛ بدء تجهيزها للتحليل');
+        const outcome = await processTelegramImage(message, chat, job.analysis_depth || 'deep', (event) => {
+          publishProgress(event.message || event.stage || 'تحليل الصورة');
+        });
         if (outcome.kind === 'indexed') pendingAssets.push(outcome);
         else counts.skipped += 1;
+      } else {
+        publishProgress('فحص رسالة لا تحتوي على صورة');
       }
       lowestProcessedId = lowestProcessedId === null ? Number(message.id) : Math.min(lowestProcessedId, Number(message.id));
       lowestProcessedDate = messageDate.toISOString();
-      updateScanProgress(counts, chat.title, null);
-      if (maxMessages !== 0 && processedInThisRun >= maxMessages) break;
+      publishProgress('اكتمل فحص الرسالة');
+      if (maxMessages !== 0 && counts.scanned >= maxMessages) break;
     }
 
-    // Persist index rows first, then store only bounded recompressed previews.
-    // The cursor advances only after every preview succeeds, so a failed upload
-    // causes the page to be retried safely (asset upserts and preview keys are idempotent).
+    // Persist the embedding rows and previews after each bounded ten-message page.
     if (pendingAssets.length) {
+      publishProgress(`حفظ متجهات ${pendingAssets.length} صورة في قاعدة البيانات`);
+      const ingestStartedAt = now();
       const ingestResult = await api('/api/assets/ingest-batch', {
         method: 'POST',
         body: { assets: pendingAssets.map((item) => item.assetPayload) },
       });
+      publishProgress(`اكتمل حفظ المتجهات خلال ${((now() - ingestStartedAt) / 1000).toFixed(1)} ث`);
       if (!Array.isArray(ingestResult.asset_ids) || ingestResult.asset_ids.length !== pendingAssets.length) {
         throw new Error('لم تُرجع قاعدة البيانات معرفات كل الصور المفهرسة');
       }
       for (let offset = 0; offset < pendingAssets.length; offset += 4) {
         const chunk = pendingAssets.slice(offset, offset + 4);
+        publishProgress(`رفع معاينات الصور ${Math.min(offset + chunk.length, pendingAssets.length)} / ${pendingAssets.length}`);
+        const previewStartedAt = now();
         await Promise.all(chunk.map(async (item, index) => {
           const assetId = ingestResult.asset_ids[offset + index];
           const form = new FormData();
@@ -1817,6 +1929,7 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
           await api(`/api/assets/${assetId}/preview`, { method: 'PUT', body: form });
           await localStore.putThumbnail(item.assetKey, item.thumbnailRecord);
         }));
+        publishProgress(`اكتمل رفع المعاينات خلال ${((now() - previewStartedAt) / 1000).toFixed(1)} ث`);
       }
       counts.indexed += pendingAssets.length;
     }
@@ -1824,6 +1937,8 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
     if (lowestProcessedId !== null) {
       cursor = lowestProcessedId;
       lastDate = lowestProcessedDate;
+      publishProgress('حفظ نقطة الاستئناف');
+      const checkpointStartedAt = now();
       await checkpoint(jobId, chat, {
         last_message_id: cursor,
         last_message_date: lastDate,
@@ -1831,9 +1946,9 @@ async function scanOneChat(jobId, chat, checkpointData, job) {
         indexed_count: counts.indexed, skipped_count: counts.skipped,
         status: state.pauseRequested ? 'paused' : 'running',
       });
+      publishProgress(`حُفظت الدفعة ونقطة الاستئناف خلال ${((now() - checkpointStartedAt) / 1000).toFixed(1)} ث`);
     }
-    updateScanProgress(counts, chat.title, null);
-    if (state.pauseRequested || reachedBoundary || messages.length < pageLimit || (maxMessages !== 0 && processedInThisRun >= maxMessages)) break;
+    if (state.pauseRequested || reachedBoundary || messages.length < pageLimit || (maxMessages !== 0 && counts.scanned >= maxMessages)) break;
   }
   return { counts, paused: state.pauseRequested, completed: !state.pauseRequested, cursor, lastDate };
 }
@@ -1872,14 +1987,14 @@ async function scanJob(jobId) {
           indexed: Number(existing.indexed_count || 0), skipped: Number(existing.skipped_count || 0),
         };
       } else {
-        const response = await scanOneChat(jobId, chat, existing, job);
+        const response = await scanOneChat(jobId, chat, existing, job, { completedCounts: aggregate, totalChats: chats.length });
         perChat = response.counts;
         if (response.paused) {
           Object.keys(aggregate).forEach((key) => { aggregate[key] += perChat[key]; });
           $('scan-label').textContent = 'توقف مؤقتًا — نقطة الاستئناف محفوظة';
           await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'paused' } });
           await localStore.putState('active-job', jobId);
-          updateScanProgress(aggregate, chat.title, Math.round(index / chats.length * 100));
+          updateScanProgress(aggregate, chat.title, getTelegramScanProgressPercent({ completedMessages: aggregate.scanned, maxMessages: Number(job.max_messages || 0), totalChats: chats.length }) ?? Math.round(index / chats.length * 100));
           $('resume-scan').classList.remove('hidden');
           return;
         }
@@ -1892,7 +2007,7 @@ async function scanJob(jobId) {
         });
       }
       Object.keys(aggregate).forEach((key) => { aggregate[key] += perChat[key]; });
-      updateScanProgress(aggregate, chat.title, Math.round((index + 1) / chats.length * 100));
+      updateScanProgress(aggregate, chat.title, getTelegramScanProgressPercent({ completedMessages: aggregate.scanned, maxMessages: Number(job.max_messages || 0), totalChats: chats.length }) ?? Math.round((index + 1) / chats.length * 100), `الرسائل المفحوصة: ${aggregate.scanned}`, 'اكتملت المجموعة الحالية');
       await localStore.putState('scan-totals', aggregate);
     }
     await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'completed' } });
@@ -1918,15 +2033,19 @@ async function scanJob(jobId) {
 }
 
 async function startNewScan() {
-  if (!isMobileAnalysisDevice()) {
-    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
-    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
-  }
-  if (state.modaAvailable && !state.modaReady) {
-    notify('تعذر تحميل MODA من التخزين المحلي؛ سيستمر الفحص باستخدام FashionCLIP فقط.', 'error');
-  }
   const selected = Array.from(state.selectedChats).map(Number);
   if (!selected.length) return notify('حدد مجموعة واحدة على الأقل.', 'error');
+  const analysisDepth = $('scan-analysis-depth').value;
+  if (!isMobileAnalysisDevice() && analysisDepth === 'deep') {
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+    if (state.modaAvailable && !state.modaReady) {
+      notify('تعذر تحميل MODA من التخزين المحلي؛ سيستمر الفحص دون متجه MODA.', 'error');
+    }
+  } else if (analysisDepth === 'fast') {
+    state.modaReady = false;
+    state.safetyReady = false;
+  }
   const requestedSince = $('scan-since').value ? new Date(`${$('scan-since').value}T00:00:00`).toISOString() : null;
   const response = await api('/api/jobs', {
     method: 'POST',
@@ -1937,7 +2056,7 @@ async function startNewScan() {
       requested_since: requestedSince,
       top_k: Number($('result-limit').value),
       max_messages: Number($('scan-limit').value),
-      analysis_depth: $('scan-analysis-depth').value,
+      analysis_depth: analysisDepth,
     },
   });
   state.activeJobId = response.job_id;
@@ -1983,8 +2102,13 @@ async function resumeSavedJob() {
   if (data.job.status === 'paused') {
     await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'queued' } });
   }
-  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
-  state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  if (data.job.analysis_depth === 'deep') {
+    state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+    state.safetyReady = state.safetyAvailable ? await checkImageSafetyModel() : false;
+  } else {
+    state.modaReady = false;
+    state.safetyReady = false;
+  }
   await scanJob(jobId);
 }
 

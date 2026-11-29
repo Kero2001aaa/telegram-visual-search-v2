@@ -10,3 +10,5 @@
 @media(max-width:620px){.analysis-progress-meta{flex-direction:column;gap:3px}}
 
 .analysis-model-card{flex-wrap:wrap}.analysis-model-card>.analysis-test-progress{flex:1 0 100%;width:100%;min-width:0}.analysis-model-card>.actions{margin-top:0}
+
+.scan-stage{min-height:1em;margin:7px 0 0;color:var(--accent2);font-size:11px;line-height:1.6}
