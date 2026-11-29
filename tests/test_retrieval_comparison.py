@@ -56,7 +56,7 @@ def test_paired_evaluation_requires_30_independent_families_per_mode():
 def test_evaluation_rejects_a_search_mode_with_fewer_than_30_families():
     rows = _rows()
     rows.remove(next(row for row in rows if row["search_mode"] == module.SEARCH_MODES[0]))
-    with pytest.raises(ValueError, match="per search mode"):
+    with pytest.raises(ValueError, match="for search mode"):
         module.compare_rows(rows)
 
 
