@@ -73,20 +73,29 @@ async def get_reference_search_data(
     pool: asyncpg.Pool,
     reference_key: str,
     model_key: str,
-    model_revision: str,
+    model_revision: str | None,
     preprocessing_key: str,
 ) -> dict[str, Any] | None:
-    """Load a reference's query vector/crops from its persisted model-specific index."""
+    """Load one reference revision; None selects its newest persisted global-vector revision."""
     async with pool.acquire() as connection:
         rows = await connection.fetch(
             """SELECT a.id AS asset_id, a.storage_key, a.analysis_status,
                       a.annotation_json, a.attributes_json,
-                      e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
+                      e.model_revision, e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
                FROM visual_assets a
                JOIN visual_asset_embeddings e ON e.asset_id=a.id
                WHERE a.source_type='reference' AND a.reference_key=$1
                  AND a.storage_key IS NOT NULL
-                 AND e.model_key=$2 AND e.model_revision=$3
+                 AND e.model_key=$2
+                 AND e.model_revision = COALESCE(
+                     $3::text,
+                     (SELECT latest.model_revision
+                      FROM visual_asset_embeddings latest
+                      WHERE latest.asset_id=a.id AND latest.model_key=$2
+                        AND latest.preprocessing_key=$4 AND latest.embedding_kind='global'
+                      ORDER BY latest.created_at DESC, latest.model_revision DESC
+                      LIMIT 1)
+                 )
                  AND e.preprocessing_key=$4
                ORDER BY CASE WHEN e.embedding_kind='global' THEN 0 ELSE 1 END,
                         e.crop_index
@@ -98,6 +107,7 @@ async def get_reference_search_data(
     global_vector = None
     crop_vectors: list[list[float]] = []
     asset_id = None
+    selected_revision = None
     attributes: dict[str, Any] = {}
     for row in rows:
         item = dict(row)
@@ -109,9 +119,10 @@ async def get_reference_search_data(
         vector = _parse_vector(item["vector_text"])
         if item["embedding_kind"] == "global":
             global_vector = vector
+            selected_revision = str(item["model_revision"])
         else:
             crop_vectors.append(vector)
-    if global_vector is None:
+    if global_vector is None or selected_revision is None:
         return None
     return {
         "asset_id": asset_id,
@@ -119,7 +130,7 @@ async def get_reference_search_data(
         "query_crop_embeddings": crop_vectors[:6],
         "query_attributes": attributes,
         "model_key": model_key,
-        "model_revision": model_revision,
+        "model_revision": selected_revision,
         "preprocessing_key": preprocessing_key,
     }
 
