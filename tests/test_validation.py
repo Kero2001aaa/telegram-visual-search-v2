@@ -225,7 +225,11 @@ def test_models_endpoint_lists_separate_modas_search_profile():
     response = client.get("/api/models")
     assert response.status_code == 200
     profiles = {item["key"]: item for item in response.json()["embedding_models"]}
-    assert profiles["fashionclip2_vision_512_v1"]["role"] == "fallback"
+    fashionclip = profiles["fashionclip2_vision_512_v1"]
+    assert fashionclip["role"] == "fallback"
+    assert fashionclip["revision_strategy"] == "immutable_huggingface_commit_sha_at_download"
+    assert fashionclip["legacy_revision"] == "main"
+    assert response.json()["embedding"]["revision_strategy"] == "immutable_huggingface_commit_sha_at_download"
     moda = profiles["moda_fashion_distilled_512d_v1"]
     assert moda["dimensions"] == 512
     assert moda["preprocessing_key"] == "moda_siglip224_squash_bicubic_v1"
