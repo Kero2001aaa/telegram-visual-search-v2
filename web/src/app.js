@@ -968,27 +968,6 @@ async function addReferenceFiles(files) {
   renderReferences();
 }
 
-function createModelEmbeddings(reference) {
-  const fashionEmbeddings = [reference.embedding, ...(reference.analysis?.crop_embeddings || [])]
-    .filter(Boolean).map((item) => ({
-      model_key: item.model_key,
-      model_revision: item.model_revision,
-      preprocessing_key: item.preprocessing_key,
-      embedding_kind: item.embedding_kind,
-      crop_index: item.crop_index ?? -1,
-      crop_label: item.crop_label ?? null,
-      vector: item.vector,
-      is_l2_normalized: true,
-    }));
-  if (reference.modaEmbedding) fashionEmbeddings.push({
-    ...reference.modaEmbedding,
-    embedding_kind: 'global',
-    crop_index: -1,
-    crop_label: null,
-  });
-  return fashionEmbeddings;
-}
-
 function stopReferenceAnalysis() {
   if (!state.referenceAnalysisRunning || state.referenceAnalysisStopRequested) return;
   state.referenceAnalysisStopRequested = true;
