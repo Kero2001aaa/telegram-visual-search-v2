@@ -26,3 +26,20 @@ test('stop request is wired through the deep image-analysis stages', async () =>
   assert.match(analysis, /throwIfCancelled\(shouldCancel\)/);
   assert.match(analysis, /AnalysisCancelledError/);
 });
+
+test('analysis lock is acquired before asynchronous model checks and is shared by batch ingestion', async () => {
+  const app = await readFile(appUrl, 'utf8');
+  const analysisStart = app.indexOf('async function analyzeReferences(');
+  const analysisEnd = app.indexOf('\nconst ANALYSIS_FACET_LABELS', analysisStart);
+  const analysis = app.slice(analysisStart, analysisEnd);
+  const lock = analysis.indexOf('state.referenceAnalysisRunning = true;');
+  const firstAwait = analysis.indexOf('await ');
+  assert.ok(lock >= 0, 'reference analysis must acquire its lock');
+  assert.ok(firstAwait < 0 || lock < firstAwait, 'the lock must be acquired before asynchronous preparation');
+
+  const ingestStart = app.indexOf('async function processTelegramImage(');
+  const ingestEnd = app.indexOf('\nasync function scanOneChat', ingestStart);
+  const ingest = app.slice(ingestStart, ingestEnd);
+  assert.match(ingest, /embeddings:\s*createModelEmbeddings\(\{\s*embedding,\s*modaEmbedding,\s*analysis,\s*\}\)/s);
+  assert.doesNotMatch(ingest, /embeddings:\s*\[\s*\{\s*\.\.\.embedding,/s);
+});
