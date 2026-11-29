@@ -149,14 +149,22 @@ export async function readCachedFashionClipManifest(cacheStorage = globalThis.ca
   }
 
   if (manifest.revision_kind === 'immutable_huggingface_commit') {
-    if (!globalThis.crypto?.subtle) throw new Error('Secure SHA-256 verification requires HTTPS.');
-    const modelBytes = await modelResponse.arrayBuffer();
-    const digestBytes = await crypto.subtle.digest('SHA-256', modelBytes);
-    const actualDigest = Array.from(new Uint8Array(digestBytes), (value) => value.toString(16).padStart(2, '0')).join('');
-    assertFashionClipArtifactIdentity(manifest, {
-      byteLength: modelBytes.byteLength,
-      sha256: actualDigest,
-    });
+    try {
+      if (!globalThis.crypto?.subtle) throw new Error('Secure SHA-256 verification requires HTTPS.');
+      const modelBytes = await modelResponse.arrayBuffer();
+      const digestBytes = await crypto.subtle.digest('SHA-256', modelBytes);
+      const actualDigest = Array.from(new Uint8Array(digestBytes), (value) => value.toString(16).padStart(2, '0')).join('');
+      assertFashionClipArtifactIdentity(manifest, {
+        byteLength: modelBytes.byteLength,
+        sha256: actualDigest,
+      });
+    } catch (error) {
+      await cache.delete(FASHIONCLIP_MODEL_PATH);
+      await cache.delete(FASHIONCLIP_MANIFEST_PATH);
+      verifiedManifestCacheStorage = null;
+      verifiedManifest = null;
+      throw error;
+    }
   }
 
   verifiedManifestCacheStorage = cacheStorage;
@@ -171,5 +179,7 @@ export async function writeCachedFashionClipManifest(manifest, cacheStorage = gl
   await cache.put(FASHIONCLIP_MANIFEST_PATH, new Response(JSON.stringify(manifest), {
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   }));
+  verifiedManifestCacheStorage = null;
+  verifiedManifest = null;
   return manifest;
 }
