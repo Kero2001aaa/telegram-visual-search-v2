@@ -97,6 +97,17 @@ export function createLegacyFashionClipManifest(resolvedAt = new Date().toISOStr
   };
 }
 
+export function assertFashionClipArtifactIdentity(manifest, { byteLength, sha256 }) {
+  if (manifest?.revision_kind === 'legacy_unpinned' && manifest.model_revision === LEGACY_FASHIONCLIP_REVISION) {
+    return true;
+  }
+  if (!Number.isSafeInteger(byteLength) || byteLength !== manifest.size_bytes
+      || !isSha256(sha256) || sha256.toLowerCase() !== manifest.artifact_sha256) {
+    throw new Error('Cached FashionCLIP bytes do not match the pinned size and SHA-256 in its manifest.');
+  }
+  return true;
+}
+
 export function validateFashionClipManifest(manifest, { allowLegacy = true } = {}) {
   if (!manifest || typeof manifest !== 'object'
       || manifest.schema_version !== 1
@@ -120,12 +131,37 @@ export function validateFashionClipManifest(manifest, { allowLegacy = true } = {
   return manifest;
 }
 
+let verifiedManifestCacheStorage = null;
+let verifiedManifest = null;
+
 export async function readCachedFashionClipManifest(cacheStorage = globalThis.caches) {
   if (!cacheStorage?.open) throw new Error('Cache Storage is unavailable in this browser.');
+  if (cacheStorage === verifiedManifestCacheStorage && verifiedManifest) return verifiedManifest;
+
   const cache = await cacheStorage.open(FASHIONCLIP_MODEL_CACHE);
   const response = await cache.match(FASHIONCLIP_MANIFEST_PATH);
   if (!response) return null;
-  return validateFashionClipManifest(await response.json());
+  const manifest = validateFashionClipManifest(await response.json());
+  const modelResponse = await cache.match(FASHIONCLIP_MODEL_PATH);
+  if (!modelResponse) {
+    await cache.delete(FASHIONCLIP_MANIFEST_PATH);
+    return null;
+  }
+
+  if (manifest.revision_kind === 'immutable_huggingface_commit') {
+    if (!globalThis.crypto?.subtle) throw new Error('Secure SHA-256 verification requires HTTPS.');
+    const modelBytes = await modelResponse.arrayBuffer();
+    const digestBytes = await crypto.subtle.digest('SHA-256', modelBytes);
+    const actualDigest = Array.from(new Uint8Array(digestBytes), (value) => value.toString(16).padStart(2, '0')).join('');
+    assertFashionClipArtifactIdentity(manifest, {
+      byteLength: modelBytes.byteLength,
+      sha256: actualDigest,
+    });
+  }
+
+  verifiedManifestCacheStorage = cacheStorage;
+  verifiedManifest = manifest;
+  return manifest;
 }
 
 export async function writeCachedFashionClipManifest(manifest, cacheStorage = globalThis.caches) {
