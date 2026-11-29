@@ -134,6 +134,33 @@ def test_fast_reingest_preserves_existing_annotations_attributes_and_crop_vector
     assert len(inserts) == 1
 
 
+def test_legacy_fast_payload_without_flag_preserves_previous_enrichment():
+    connection = _Connection()
+    payload = {
+        "asset_key": "tg:-100123:44",
+        "source_type": "telegram_message",
+        "chat_id": -100123,
+        "message_id": 44,
+        "annotation": {"state": "embedding_only", "crop_embeddings": []},
+        "attributes": {"annotation_state": "not_yet_analyzed", "colors": []},
+        "embeddings": [{
+            "model_key": "fashionclip2_vision_512_v1",
+            "model_revision": "main",
+            "preprocessing_key": "fashionclip224_center_v1",
+            "embedding_kind": "global",
+            "crop_index": -1,
+            "vector": [1.0] + [0.0] * 511,
+        }],
+    }
+
+    assert asyncio.run(db._upsert_asset_on_connection(connection, payload)) == 42
+    sql, args = connection.fetchrow_calls[0]
+    assert "CASE WHEN $18 THEN visual_assets.annotation_json" in sql
+    assert "CASE WHEN $18 THEN visual_assets.attributes_json" in sql
+    assert args[17] is True
+    assert not [query for query, _ in connection.execute_calls if "DELETE FROM visual_asset_embeddings" in query]
+
+
 def test_reference_embedding_remains_indexed_when_deep_analysis_fails():
     connection = _Connection()
     payload = {
