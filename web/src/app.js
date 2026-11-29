@@ -1806,7 +1806,11 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep', onPro
         ...(analysis?.attributes || { garment_categories: [], colors: [], cuts: [], patterns: [], style_tags: [], annotation_state: 'not_yet_analyzed' }),
         ...(safetyAnalysis ? { safety_analysis: safetyAnalysis } : {}),
       },
-      embeddings: createModelEmbeddings({ embedding, modaEmbedding, analysis }),
+      embeddings: createModelEmbeddings({
+        embedding,
+        modaEmbedding,
+        analysis,
+      }),
     },
     thumbnailRecord: {
       blob: thumbnail,
