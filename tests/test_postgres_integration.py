@@ -118,3 +118,213 @@ def test_postgres_schema_and_laptop_queue_round_trip():
             await pool.close()
 
     asyncio.run(exercise())
+
+def test_postgres_fast_reingest_preserves_deep_enrichment_and_deep_replacement_removes_stale_crops():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        message_id = int(uuid4().int % 2_000_000_000) + 1
+        asset_key = f"tg:{chat_id}:{message_id}"
+        model_key = "fashionclip2_vision_512_v1"
+        model_revision = "main"
+        preprocessing_key = "fashionclip224_center_v1"
+        unit_x = [1.0] + [0.0] * 511
+        unit_y = [0.0, 1.0] + [0.0] * 510
+        unit_z = [0.0, 0.0, 1.0] + [0.0] * 509
+
+        def embedding(kind, crop_index, vector):
+            return {
+                "model_key": model_key,
+                "model_revision": model_revision,
+                "preprocessing_key": preprocessing_key,
+                "embedding_kind": kind,
+                "crop_index": crop_index,
+                "crop_label": None,
+                "vector": vector,
+                "is_l2_normalized": True,
+            }
+
+        try:
+            await db.initialize(pool)
+            async with pool.acquire() as connection:
+                async with connection.transaction():
+                    deep_payload = {
+                        "asset_key": asset_key,
+                        "source_type": "telegram_message",
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "message_caption": "original Telegram caption",
+                        "annotation": {
+                            "caption": "blue midi dress",
+                            "detailed_description": "A blue midi dress with a defined waist",
+                            "scan_pipeline_performance_ms": {"total_ms": 250},
+                        },
+                        "attributes": {
+                            "garment_categories": ["dress"],
+                            "colors": ["blue"],
+                            "cuts": ["midi"],
+                            "patterns": ["solid"],
+                            "style_tags": ["minimal"],
+                            "annotation_state": "ready",
+                        },
+                        "embeddings": [
+                            embedding("global", -1, unit_x),
+                            embedding("region_crop", 0, unit_y),
+                        ],
+                    }
+                    asset_id = await db._upsert_asset_on_connection(connection, deep_payload)
+
+                    fast_payload = {
+                        "asset_key": asset_key,
+                        "source_type": "telegram_message",
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "message_caption": "updated Telegram caption",
+                        "annotation": {
+                            "state": "embedding_only",
+                            "deep_analysis": "not_requested",
+                            "scan_pipeline_performance_ms": {"total_ms": 40},
+                            "safety_analysis": {"status": "clear"},
+                        },
+                        "attributes": {
+                            "garment_categories": [],
+                            "colors": [],
+                            "cuts": [],
+                            "patterns": [],
+                            "style_tags": [],
+                            "annotation_state": "not_yet_analyzed",
+                            "safety_analysis": {"status": "clear"},
+                        },
+                        "preserve_existing_enrichment": True,
+                        "embeddings": [embedding("global", -1, unit_z)],
+                    }
+                    assert await db._upsert_asset_on_connection(connection, fast_payload) == asset_id
+
+                    saved = await connection.fetchrow(
+                        """SELECT annotation_json, attributes_json
+                           FROM visual_assets WHERE id=$1""",
+                        asset_id,
+                    )
+                    annotation = saved["annotation_json"]
+                    attributes = saved["attributes_json"]
+                    if isinstance(annotation, str):
+                        import json
+                        annotation = json.loads(annotation)
+                    if isinstance(attributes, str):
+                        import json
+                        attributes = json.loads(attributes)
+                    assert annotation["caption"] == "blue midi dress"
+                    assert annotation["detailed_description"].startswith("A blue midi dress")
+                    assert annotation["scan_pipeline_performance_ms"]["total_ms"] == 40
+                    assert annotation["safety_analysis"]["status"] == "clear"
+                    assert attributes["garment_categories"] == ["dress"]
+                    assert attributes["colors"] == ["blue"]
+                    assert attributes["cuts"] == ["midi"]
+
+                    vectors = await connection.fetch(
+                        """SELECT embedding_kind, crop_index, embedding::text AS vector_text
+                           FROM visual_asset_embeddings WHERE asset_id=$1
+                           ORDER BY embedding_kind, crop_index""",
+                        asset_id,
+                    )
+                    assert len(vectors) == 2
+                    assert [(row["embedding_kind"], row["crop_index"]) for row in vectors] == [
+                        ("global", -1), ("region_crop", 0)
+                    ]
+                    assert vectors[0]["vector_text"].startswith("[0,0,1")
+                    assert vectors[1]["vector_text"].startswith("[0,1,0")
+
+                    failed_deep_payload = {
+                        "asset_key": asset_key,
+                        "source_type": "telegram_message",
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "annotation": {
+                            "caption": "",
+                            "attributes": {
+                                "annotation_state": "deep_analysis_failed",
+                                "analysis_error": "SigLIP model failed to initialize",
+                            },
+                        },
+                        "attributes": {
+                            "annotation_state": "deep_analysis_failed",
+                            "garment_categories": [],
+                            "colors": [],
+                        },
+                        "embeddings": [embedding("global", -1, unit_z)],
+                    }
+                    assert await db._upsert_asset_on_connection(connection, failed_deep_payload) == asset_id
+                    saved_after_failure = await connection.fetchrow(
+                        """SELECT annotation_json, attributes_json
+                           FROM visual_assets WHERE id=$1""",
+                        asset_id,
+                    )
+                    failure_annotation = saved_after_failure["annotation_json"]
+                    if isinstance(failure_annotation, str):
+                        import json
+                        failure_annotation = json.loads(failure_annotation)
+                    assert failure_annotation["caption"] == "blue midi dress"
+                    assert failure_annotation["last_partial_analysis_error"] == "SigLIP model failed to initialize"
+                    failed_vectors = await connection.fetch(
+                        """SELECT embedding_kind, crop_index
+                           FROM visual_asset_embeddings WHERE asset_id=$1
+                           ORDER BY embedding_kind, crop_index""",
+                        asset_id,
+                    )
+                    assert len(failed_vectors) == 2
+                    assert any(row["embedding_kind"] == "region_crop" and row["crop_index"] == 0
+                               for row in failed_vectors)
+
+                    complete_deep_payload = {
+                        **deep_payload,
+                        "annotation": {
+                            "caption": "red wool coat",
+                            "detailed_description": "A red wool coat with a single-breasted front",
+                        },
+                        "attributes": {
+                            "garment_categories": ["coat"],
+                            "colors": ["red"],
+                            "cuts": ["long"],
+                            "patterns": ["solid"],
+                            "style_tags": ["classic"],
+                            "annotation_state": "ready",
+                        },
+                        "embeddings": [
+                            embedding("global", -1, unit_x),
+                            embedding("region_crop", 1, unit_z),
+                        ],
+                    }
+                    assert await db._upsert_asset_on_connection(connection, complete_deep_payload) == asset_id
+                    final_vectors = await connection.fetch(
+                        """SELECT embedding_kind, crop_index
+                           FROM visual_asset_embeddings WHERE asset_id=$1
+                           ORDER BY embedding_kind, crop_index""",
+                        asset_id,
+                    )
+                    assert len(final_vectors) == 2
+                    assert [(row["embedding_kind"], row["crop_index"]) for row in final_vectors] == [
+                        ("global", -1), ("region_crop", 1)
+                    ]
+                    final_asset = await connection.fetchrow(
+                        "SELECT attributes_json FROM visual_assets WHERE id=$1",
+                        asset_id,
+                    )
+                    final_attributes = final_asset["attributes_json"]
+                    if isinstance(final_attributes, str):
+                        import json
+                        final_attributes = json.loads(final_attributes)
+                    assert final_attributes["garment_categories"] == ["coat"]
+                    assert final_attributes["colors"] == ["red"]
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE asset_key=$1",
+                    asset_key,
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
