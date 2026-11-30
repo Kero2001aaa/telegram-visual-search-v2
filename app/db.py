@@ -34,14 +34,40 @@ async def open_pool(database_url: str) -> asyncpg.Pool:
 
 
 async def initialize(pool: asyncpg.Pool) -> None:
-    schema = SCHEMA_FILE.read_text(encoding="utf-8")
-    feedback_mode_migration = FEEDBACK_MODE_MIGRATION_FILE.read_text(encoding="utf-8")
-    blind_review_migration = BLIND_REVIEW_MIGRATION_FILE.read_text(encoding="utf-8")
+    migrations = (
+        (1, SCHEMA_FILE),
+        (2, FEEDBACK_MODE_MIGRATION_FILE),
+        (3, BLIND_REVIEW_MIGRATION_FILE),
+    )
     async with pool.acquire() as connection:
         async with connection.transaction():
-            await connection.execute(schema)
-            await connection.execute(feedback_mode_migration)
-            await connection.execute(blind_review_migration)
+            await connection.execute(
+                """CREATE TABLE IF NOT EXISTS schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     schema_sha256 CHAR(64) NOT NULL,
+                     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                   )"""
+            )
+            for version, migration_path in migrations:
+                source = migration_path.read_text(encoding="utf-8")
+                digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+                applied_digest = await connection.fetchval(
+                    "SELECT schema_sha256 FROM schema_migrations WHERE version=$1",
+                    version,
+                )
+                if applied_digest is not None:
+                    if str(applied_digest).strip() != digest:
+                        raise RuntimeError(
+                            f"Schema migration {version} changed after it was applied. "
+                            "Create a new numbered migration instead of editing history."
+                        )
+                    continue
+                await connection.execute(source)
+                await connection.execute(
+                    """INSERT INTO schema_migrations(version,schema_sha256)
+                       VALUES($1,$2)""",
+                    version, digest,
+                )
 
 
 def vector_literal(values: list[float]) -> str:
