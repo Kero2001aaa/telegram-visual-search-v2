@@ -4,7 +4,8 @@
 param(
     [string]$RootPath = 'G:\Visual Search',
     [string]$AppUrl = 'https://telegram-visual-search-v2.onrender.com',
-    [switch]$PrepareOnly
+    [switch]$PrepareOnly,
+    [switch]$KeepAwake
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,6 +94,38 @@ $arguments = @(
 Write-Host "Browser:   $browser"
 Write-Host 'Telegram session, model cache, and site data will be stored in BrowserProfile on drive G:.'
 Write-Host 'Keep this host browser window open while indexing and analysis are running.'
+if ($KeepAwake) {
+    Write-Host 'KeepAwake: Windows system sleep is temporarily suppressed while this host browser process is running.'
+}
 Write-Host ''
 
-Start-Process -FilePath $browser -ArgumentList $arguments
+$browserProcess = Start-Process -FilePath $browser -ArgumentList $arguments -PassThru
+if ($KeepAwake) {
+    # ES_CONTINUOUS | ES_SYSTEM_REQUIRED. Display sleep remains allowed.
+    # This is a process-scoped request; it does not modify the user's power plan.
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class TVSPowerManagement {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint SetThreadExecutionState(uint esFlags);
+}
+"@
+    $executionStateContinuous = [uint32]2147483648
+    $executionStateSystemRequired = [uint32]1
+    $flags = $executionStateContinuous -bor $executionStateSystemRequired
+    $result = [TVSPowerManagement]::SetThreadExecutionState($flags)
+    if ($result -eq 0) {
+        throw 'Windows could not enable the temporary KeepAwake request.'
+    }
+    try {
+        while (-not $browserProcess.HasExited) {
+            [void]$browserProcess.WaitForExit(5000)
+            $browserProcess.Refresh()
+        }
+    }
+    finally {
+        # ES_CONTINUOUS alone clears this process's execution-state request.
+        [void][TVSPowerManagement]::SetThreadExecutionState($executionStateContinuous)
+    }
+}
