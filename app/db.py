@@ -751,7 +751,8 @@ async def save_feedback(
     async with pool.acquire() as connection:
         if review_session_id is not None:
             session = await connection.fetchrow(
-                """SELECT reference_key,search_mode,candidate_pool_candidate_ids,candidate_pool_sha256
+                """SELECT reference_key,search_mode,candidate_pool_candidate_ids,candidate_pool_sha256,
+                      review_candidate_order_ids
                    FROM search_evaluation_sessions WHERE id=$1""",
                 review_session_id,
             )
@@ -761,6 +762,9 @@ async def save_feedback(
                 raise ValueError("Feedback reference or search mode does not match the review session.")
             if candidate_asset_id not in set(session["candidate_pool_candidate_ids"]):
                 raise ValueError("Feedback candidate is outside the blind review candidate pool.")
+            expected_order = list(session["review_candidate_order_ids"]).index(candidate_asset_id)
+            if reviewed_candidate_order is None or reviewed_candidate_order != expected_order:
+                raise ValueError("Feedback review order does not match the persisted blind-review order.")
             if candidate_pool_sha256 and str(session["candidate_pool_sha256"]).strip() != candidate_pool_sha256:
                 raise ValueError("Feedback candidate pool digest does not match the review session.")
         await connection.execute(
