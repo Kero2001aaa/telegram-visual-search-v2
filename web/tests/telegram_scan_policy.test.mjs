@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   TELEGRAM_SCAN_BATCH_SIZE,
   getTelegramScanModelPolicy,
+  shouldPreserveExistingEnrichment,
   getTelegramScanPageLimit,
   getTelegramScanProgressPercent,
 } from '../src/telegram_scan_policy.mjs';
@@ -23,6 +24,16 @@ test('Fast mode enables only FashionCLIP and skips optional model inference', ()
     getTelegramScanModelPolicy('fast', { modaReady: true, safetyReady: true }),
     { runDeepAnalysis: false, useModa: false, useSafety: false },
   );
+});
+
+test('Fast and failed Deep analysis preserve previously indexed enrichment', () => {
+  assert.equal(shouldPreserveExistingEnrichment('fast', null), true);
+  assert.equal(shouldPreserveExistingEnrichment('deep', {
+    attributes: { annotation_state: 'deep_analysis_failed' },
+  }), true);
+  assert.equal(shouldPreserveExistingEnrichment('deep', {
+    attributes: { annotation_state: 'ready' },
+  }), false);
 });
 
 test('Deep mode enables optional models only when they are locally ready', () => {

@@ -1,34 +1,28 @@
 import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
+import { FASHIONCLIP_MODEL_PATH, readCachedFashionClipManifest } from './fashionclip_versioning.mjs';
 
-const MODEL_URLS = ['/static/models/fashionclip/vision_model.onnx', 'https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx'];
 const SIZE = 224;
 const MEAN = [0.48145466, 0.4578275, 0.40821073];
 const STD = [0.26862954, 0.26130258, 0.27577711];
 let sessionPromise = null;
+let activeModelManifest = null;
 
 async function getSession(modelUrl = null, options = {}) {
+  if (modelUrl && modelUrl !== FASHIONCLIP_MODEL_PATH) {
+    throw new Error('Unmanifested FashionCLIP URLs are not supported; use the verified local model cache.');
+  }
   if (!sessionPromise) {
     sessionPromise = (async () => {
-      const modelUrls = modelUrl ? [modelUrl] : MODEL_URLS;
-      const sourceErrors = [];
-      for (const candidateUrl of modelUrls) {
-        try {
-          return await createOnnxSession('FashionCLIP', candidateUrl, {
-            requireWebGPU: options.requireWebGPU === true,
-            graphOptimizationLevel: 'all',
-            enableCpuMemArena: true,
-            enableMemPattern: true,
-          });
-        } catch (error) {
-          // Strict WebGPU mode restricts execution providers inside
-          // createOnnxSession; it must not disable trying the next model URL.
-          sourceErrors.push(candidateUrl + ': ' + (error?.message || 'unknown loading error'));
-        }
+      activeModelManifest = await readCachedFashionClipManifest();
+      if (!activeModelManifest) {
+        throw new Error('FashionCLIP manifest is missing. Open the laptop model panel and verify/download the model before scanning.');
       }
-      throw new Error(
-        'FashionCLIP ONNX session could not be loaded from any configured source: '
-        + (sourceErrors.join(' | ') || 'no model URLs configured'),
-      );
+      return createOnnxSession('FashionCLIP', FASHIONCLIP_MODEL_PATH, {
+        requireWebGPU: options.requireWebGPU === true,
+        graphOptimizationLevel: 'all',
+        enableCpuMemArena: true,
+        enableMemPattern: true,
+      });
     })();
   }
   try {
@@ -116,7 +110,7 @@ export async function embedFashionImage(blob, options = {}) {
   }
   return {
     model_key: 'fashionclip2_vision_512_v1',
-    model_revision: 'main',
+    model_revision: activeModelManifest.model_revision,
     preprocessing_key: 'fashionclip224_center_v1',
     embedding_kind: options.cropBox ? 'garment_crop' : 'global',
     crop_index: options.cropIndex ?? -1,
@@ -132,4 +126,5 @@ export async function releaseFashionClip() {
     try { (await sessionPromise).session.release(); } catch { /* no-op */ }
   }
   sessionPromise = null;
+  activeModelManifest = null;
 }

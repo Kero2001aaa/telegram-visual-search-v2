@@ -116,6 +116,8 @@ class IngestBody(BaseModel):
     perceptual_hash: str | None = Field(default=None, max_length=100)
     annotation: dict[str, Any] = Field(default_factory=dict)
     attributes: dict[str, Any] = Field(default_factory=dict)
+    # Fast or partial analysis may refresh the global embedding without replacing prior deep enrichment.
+    preserve_existing_enrichment: bool = False
     embeddings: list[EmbeddingItem] = Field(min_length=1, max_length=12)
 
     @field_validator("message_url")
@@ -131,6 +133,8 @@ class IngestBody(BaseModel):
     @model_validator(mode="after")
     def validate_source(self):
         if self.source_type == "reference":
+            if self.preserve_existing_enrichment:
+                raise ValueError("Enrichment preservation is only supported for Telegram message assets")
             if not self.reference_key or self.chat_id is not None or self.message_id is not None:
                 raise ValueError("Reference assets require reference_key and no Telegram IDs")
         else:
@@ -733,7 +737,8 @@ async def ingest_assets_batch(body: BatchIngestBody, pool: Pool, token_hash: Hos
 EMBEDDING_MODEL_PROFILES = {
     "fashionclip2_vision_512_v1": {
         "model_key": "fashionclip2_vision_512_v1",
-        "model_revision": "main",
+        # Resolve the exact revision stored with this reference; do not assume all devices use main.
+        "model_revision": None,
         "preprocessing_key": "fashionclip224_center_v1",
     },
     "moda_fashion_distilled_512d_v1": {
@@ -812,7 +817,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
                 candidates, query["query_attributes"], body.search_mode, body.top_k,
             )
             results.append({
-                "model_key": model_key, "model_revision": profile["model_revision"],
+                "model_key": model_key, "model_revision": query["model_revision"],
                 "label": label, "available": True, "items": ranked, "count": len(ranked),
                 "diagnostics": diagnostics,
             })
@@ -997,13 +1002,15 @@ async def feedback(body: FeedbackBody, pool: Pool):
 async def models():
     return {
         # Keep the legacy key for older frontends; new clients use embedding_models.
-        "embedding": {"key": "fashionclip2_vision_512_v1", "revision": "main",
-                      "dimensions": 512, "file": "https://huggingface.co/Frapic/fashion-clip-onnx/resolve/main/vision_model.onnx",
+        "embedding": {"key": "fashionclip2_vision_512_v1",
+                      "revision_strategy": "immutable_huggingface_commit_sha_at_download",
+                      "legacy_revision": "main", "dimensions": 512,
                       "download_required": True},
         "embedding_models": [
             {
                 "key": "fashionclip2_vision_512_v1",
-                "revision": "main",
+                "revision_strategy": "immutable_huggingface_commit_sha_at_download",
+                "legacy_revision": "main",
                 "preprocessing_key": "fashionclip224_center_v1",
                 "dimensions": 512,
                 "label": "FashionCLIP 2.0",

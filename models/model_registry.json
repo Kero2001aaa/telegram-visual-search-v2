@@ -4,6 +4,13 @@
     "model_key": "fashionclip2_vision_512_v1",
     "source_model": "patrickjohncyh/fashion-clip",
     "onnx_source": "Frapic/fashion-clip-onnx",
+    "revision_policy": {
+      "new_download": "resolve_huggingface_main_to_immutable_commit_sha",
+      "artifact_integrity": "verify_lfs_sha256_and_size_before_cache",
+      "legacy_revision": "main",
+      "legacy_cache_policy": "preserve_existing_weights_and_revision_without_relabeling",
+      "search_policy": "select_reference_persisted_revision_and_match_candidates_exactly"
+    },
     "task": "fashion_image_retrieval",
     "model_family": "CLIP ViT-B/32 fine-tuned for fashion domain",
     "license": "MIT (verify upstream model card and comply with upstream terms)",
@@ -44,7 +51,7 @@
       ]
     },
     "weights": {
-      "download_command": "hf download Frapic/fashion-clip-onnx vision_model.onnx --local-dir weights/fashionclip",
+      "download_command": "hf download Frapic/fashion-clip-onnx vision_model.onnx --revision <immutable-commit-sha> --local-dir weights/fashionclip",
       "file": "weights/fashionclip/vision_model.onnx",
       "bundled": false,
       "reason": "Large upstream model file; binary download unavailable in generation environment",

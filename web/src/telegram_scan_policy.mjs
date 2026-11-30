@@ -7,6 +7,11 @@ export function getTelegramScanPageLimit(maxMessages, alreadyScanned = 0) {
   return Math.max(0, Math.min(TELEGRAM_SCAN_BATCH_SIZE, limit - scanned));
 }
 
+export function shouldPreserveExistingEnrichment(analysisDepth, analysis) {
+  return analysisDepth === 'fast'
+    || analysis?.attributes?.annotation_state === 'deep_analysis_failed';
+}
+
 export function getTelegramScanModelPolicy(analysisDepth, readiness = {}) {
   const runDeepAnalysis = analysisDepth === 'deep';
   return {

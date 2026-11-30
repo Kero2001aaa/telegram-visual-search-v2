@@ -73,20 +73,29 @@ async def get_reference_search_data(
     pool: asyncpg.Pool,
     reference_key: str,
     model_key: str,
-    model_revision: str,
+    model_revision: str | None,
     preprocessing_key: str,
 ) -> dict[str, Any] | None:
-    """Load a reference's query vector/crops from its persisted model-specific index."""
+    """Load one reference revision; None selects its newest persisted global-vector revision."""
     async with pool.acquire() as connection:
         rows = await connection.fetch(
             """SELECT a.id AS asset_id, a.storage_key, a.analysis_status,
                       a.annotation_json, a.attributes_json,
-                      e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
+                      e.model_revision, e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
                FROM visual_assets a
                JOIN visual_asset_embeddings e ON e.asset_id=a.id
                WHERE a.source_type='reference' AND a.reference_key=$1
                  AND a.storage_key IS NOT NULL
-                 AND e.model_key=$2 AND e.model_revision=$3
+                 AND e.model_key=$2
+                 AND e.model_revision = COALESCE(
+                     $3::text,
+                     (SELECT latest.model_revision
+                      FROM visual_asset_embeddings latest
+                      WHERE latest.asset_id=a.id AND latest.model_key=$2
+                        AND latest.preprocessing_key=$4 AND latest.embedding_kind='global'
+                      ORDER BY latest.created_at DESC, latest.model_revision DESC
+                      LIMIT 1)
+                 )
                  AND e.preprocessing_key=$4
                ORDER BY CASE WHEN e.embedding_kind='global' THEN 0 ELSE 1 END,
                         e.crop_index
@@ -98,6 +107,7 @@ async def get_reference_search_data(
     global_vector = None
     crop_vectors: list[list[float]] = []
     asset_id = None
+    selected_revision = None
     attributes: dict[str, Any] = {}
     for row in rows:
         item = dict(row)
@@ -109,9 +119,10 @@ async def get_reference_search_data(
         vector = _parse_vector(item["vector_text"])
         if item["embedding_kind"] == "global":
             global_vector = vector
+            selected_revision = str(item["model_revision"])
         else:
             crop_vectors.append(vector)
-    if global_vector is None:
+    if global_vector is None or selected_revision is None:
         return None
     return {
         "asset_id": asset_id,
@@ -119,12 +130,38 @@ async def get_reference_search_data(
         "query_crop_embeddings": crop_vectors[:6],
         "query_attributes": attributes,
         "model_key": model_key,
-        "model_revision": model_revision,
+        "model_revision": selected_revision,
         "preprocessing_key": preprocessing_key,
     }
 
 
+def _should_preserve_existing_enrichment(payload: dict[str, Any]) -> bool:
+    if payload.get("preserve_existing_enrichment") is True:
+        return True
+    if payload.get("source_type") != "telegram_message":
+        return False
+
+    annotation = payload.get("annotation")
+    attributes = payload.get("attributes")
+    if not isinstance(annotation, dict):
+        annotation = {}
+    if not isinstance(attributes, dict):
+        attributes = {}
+    annotation_attributes = annotation.get("attributes")
+    if not isinstance(annotation_attributes, dict):
+        annotation_attributes = {}
+
+    # Older cached clients do not send the explicit preserve flag. Recognize only
+    # the scanner's established partial states, not arbitrary empty payloads.
+    return (
+        annotation.get("state") == "embedding_only"
+        or attributes.get("annotation_state") == "deep_analysis_failed"
+        or annotation_attributes.get("annotation_state") == "deep_analysis_failed"
+    )
+
+
 async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) -> int:
+    preserve_existing_enrichment = _should_preserve_existing_enrichment(payload)
     asset_key = payload["asset_key"]
     row = await connection.fetchrow(
         """INSERT INTO visual_assets (
@@ -145,8 +182,18 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
             byte_size=COALESCE(EXCLUDED.byte_size, visual_assets.byte_size),
             sha256=COALESCE(EXCLUDED.sha256, visual_assets.sha256),
             perceptual_hash=COALESCE(EXCLUDED.perceptual_hash, visual_assets.perceptual_hash),
-            annotation_json=(visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json,
-            attributes_json=visual_assets.attributes_json || EXCLUDED.attributes_json,
+            annotation_json=CASE WHEN $18 THEN visual_assets.annotation_json ||
+                                 jsonb_strip_nulls(jsonb_build_object(
+                                     'scan_pipeline_performance_ms', EXCLUDED.annotation_json->'scan_pipeline_performance_ms',
+                                     'safety_analysis', EXCLUDED.annotation_json->'safety_analysis',
+                                     'last_partial_analysis_error', COALESCE(EXCLUDED.annotation_json->>'analysis_error', EXCLUDED.annotation_json->'attributes'->>'analysis_error')
+                                 ))
+                                 ELSE (visual_assets.annotation_json - 'analysis_error') || EXCLUDED.annotation_json END,
+            attributes_json=CASE WHEN $18 THEN visual_assets.attributes_json ||
+                                 jsonb_strip_nulls(jsonb_build_object(
+                                     'safety_analysis', EXCLUDED.attributes_json->'safety_analysis'
+                                 ))
+                                 ELSE visual_assets.attributes_json || EXCLUDED.attributes_json END,
             analysis_status=CASE
                 WHEN EXCLUDED.source_type='reference'
                   AND NULLIF(EXCLUDED.annotation_json->>'analysis_error','') IS NOT NULL THEN 'failed'
@@ -172,6 +219,7 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
         payload.get("sha256"), payload.get("perceptual_hash"),
         json.dumps(payload.get("annotation", {}), ensure_ascii=False),
         json.dumps(payload.get("attributes", {}), ensure_ascii=False),
+        preserve_existing_enrichment,
     )
     if row is None:
         raise ValueError("asset_key already belongs to a different source identity")
@@ -180,14 +228,15 @@ async def _upsert_asset_on_connection(connection: Any, payload: dict[str, Any]) 
         (item["model_key"], item["model_revision"], item["preprocessing_key"])
         for item in payload["embeddings"]
     }
-    # Replace the complete vector set for each represented model/preprocessing identity.
-    # This removes stale region crops when a later analysis detects fewer regions.
-    for model_key, model_revision, preprocessing_key in model_identities:
-        await connection.execute(
-            """DELETE FROM visual_asset_embeddings
-               WHERE asset_id=$1 AND model_key=$2 AND model_revision=$3 AND preprocessing_key=$4""",
-            asset_id, model_key, model_revision, preprocessing_key,
-        )
+    # A complete Deep analysis replaces the whole vector set to remove stale crops.
+    # A Fast/partial analysis only upserts its supplied global vectors and must retain prior crops.
+    if not preserve_existing_enrichment:
+        for model_key, model_revision, preprocessing_key in model_identities:
+            await connection.execute(
+                """DELETE FROM visual_asset_embeddings
+                   WHERE asset_id=$1 AND model_key=$2 AND model_revision=$3 AND preprocessing_key=$4""",
+                asset_id, model_key, model_revision, preprocessing_key,
+            )
     for item in payload["embeddings"]:
         await connection.execute(
             """INSERT INTO visual_asset_embeddings (
