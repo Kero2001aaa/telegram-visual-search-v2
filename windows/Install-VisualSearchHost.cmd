@@ -27,7 +27,7 @@ if errorlevel 1 (
 )
 
 echo Starting Telegram Visual Search laptop host...
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" -RootPath "%ROOT%"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" -RootPath "%ROOT%" -KeepAwake
 if errorlevel 1 (
     echo ERROR: The host launcher failed.
     pause
