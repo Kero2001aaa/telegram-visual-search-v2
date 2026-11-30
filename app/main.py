@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import math
 import secrets
@@ -19,7 +20,7 @@ try:
 except ImportError:  # API and validation tests do not require a live PostgreSQL driver.
     asyncpg = None  # type: ignore[assignment]
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from PIL import Image, UnidentifiedImageError
@@ -28,6 +29,13 @@ from . import db, object_storage
 from .config import get_settings
 from .core.ranking import candidate_pool_size, rank_candidates
 from .core.security import constant_time_password_check, issue_access_cookie, verify_access_cookie
+from .model_assets import (
+    MAX_ONNX_BYTES as MAX_MODA_ONNX_BYTES,
+    ModelAssetInvalid,
+    ModelAssetUnavailable,
+    fetch_moda_release_manifest,
+    open_moda_release_onnx,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("telegram-visual-search-v2")
@@ -1047,6 +1055,8 @@ async def feedback(body: FeedbackBody, pool: Pool):
 
 @app.get("/api/models")
 async def models():
+    registry = json.loads((BASE_DIR.parent / "models" / "model_registry.json").read_text(encoding="utf-8"))
+    analysis = registry["analysis_model_manifest"]
     return {
         # Keep the legacy key for older frontends; new clients use embedding_models.
         "embedding": {"key": "fashionclip2_vision_512_v1",
@@ -1061,7 +1071,7 @@ async def models():
                 "preprocessing_key": "fashionclip224_center_v1",
                 "dimensions": 512,
                 "label": "FashionCLIP 2.0",
-                "role": "fallback",
+                "role": "active_fallback",
                 "search_enabled": True,
                 "local_onnx_import_required": False,
             },
@@ -1070,18 +1080,88 @@ async def models():
                 "revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
                 "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
                 "dimensions": 512,
-                "label": "MODA Fashion Distilled 512D",
-                "role": "primary_candidate",
+                "label": "MODA Fashion Distilled 512D (experimental)",
+                "role": "experimental_candidate",
+                "activation_status": registry["moda_distribution"]["activation_status"],
+                "quality_accepted": False,
                 "search_enabled": True,
                 "local_onnx_import_required": True,
                 "onnx_import_only": True,
             },
         ],
         "analysis": [
-            {"key": "florence-2-base-ft", "provider": "onnx-community/Florence-2-base-ft",
-             "tasks": ["MORE_DETAILED_CAPTION", "DENSE_REGION_CAPTION", "OCR_WITH_REGION", "OD"]},
-            {"key": "siglip-base-patch16-224", "provider": "Xenova/siglip-base-patch16-224",
-             "tasks": ["zero-shot-image-classification"]},
+            {
+                "key": "florence-2-base-ft",
+                "provider": analysis["models"]["florence"]["model_id"],
+                "revision": analysis["models"]["florence"]["revision"],
+                "preprocessing_key": analysis["models"]["florence"]["preprocessing_key"],
+                "tasks": analysis["models"]["florence"]["tasks"],
+            },
+            {
+                "key": "siglip-base-patch16-224",
+                "provider": analysis["models"]["siglip"]["model_id"],
+                "revision": analysis["models"]["siglip"]["revision"],
+                "preprocessing_key": analysis["models"]["siglip"]["preprocessing_key"],
+                "score_semantics": analysis["models"]["siglip"]["score_semantics"],
+            },
         ],
+        "analysis_model_manifest": analysis,
+        "runtime_policy": registry["model_runtime_policy"],
+        "moda_distribution": registry["moda_distribution"],
         "custom_finetuning": {"status": "NOT_TRAINED", "reason": "Insufficient human-judged real image pairs"},
     }
+
+
+@app.get("/api/models/moda/manifest", dependencies=[Depends(require_access)])
+async def moda_model_manifest():
+    try:
+        return await asyncio.to_thread(fetch_moda_release_manifest)
+    except ModelAssetUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except ModelAssetInvalid as error:
+        logger.exception("Pinned MODA release manifest failed validation")
+        raise HTTPException(status_code=502, detail=str(error))
+    except Exception:
+        logger.exception("Pinned MODA release manifest could not be retrieved")
+        raise HTTPException(status_code=502, detail="تعذر استرجاع Manifest نموذج MODA")
+
+
+@app.get("/api/models/moda/onnx", dependencies=[Depends(require_access)])
+async def moda_model_onnx():
+    try:
+        upstream, content_length = await asyncio.to_thread(open_moda_release_onnx)
+    except ModelAssetUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except ModelAssetInvalid as error:
+        logger.exception("Pinned MODA ONNX metadata failed validation")
+        raise HTTPException(status_code=502, detail=str(error))
+    except Exception:
+        logger.exception("Pinned MODA ONNX asset could not be opened")
+        raise HTTPException(status_code=502, detail="تعذر استرجاع ملف MODA ONNX")
+
+    def stream_model():
+        total = 0
+        try:
+            while True:
+                chunk = upstream.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_MODA_ONNX_BYTES:
+                    raise RuntimeError("MODA ONNX release exceeded the 1.5GB stream limit.")
+                yield chunk
+            if content_length is not None and total != content_length:
+                raise RuntimeError(
+                    f"MODA ONNX stream ended at {total} bytes; expected {content_length}."
+                )
+        finally:
+            upstream.close()
+
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Model-Release": "moda-fashion-512d-onnx-v1.0.0",
+    }
+    if content_length is not None:
+        headers["Content-Length"] = str(content_length)
+    return StreamingResponse(stream_model(), media_type="application/octet-stream", headers=headers)
