@@ -536,10 +536,14 @@ def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, An
 
 
 def rank_candidates(items: list[dict[str, Any]], query_attributes: Mapping[str, Any],
-                    mode: str, top_k: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                    mode: str, top_k: int, min_score: float = 0.0) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not isfinite(float(min_score)) or not 0.0 <= float(min_score) <= 1.0:
+        raise ValueError("min_score must be a finite ranking-signal threshold between 0 and 1.")
+    min_score = float(min_score)
     eligible: list[dict[str, Any]] = []
     coverages: list[float] = []
     filtered = 0
+    threshold_filtered = 0
     for original in items:
         item = dict(original)
         attributes = merge_attribute_payloads(item.get("attributes_json"), item.get("annotation_json"))
@@ -550,10 +554,13 @@ def rank_candidates(items: list[dict[str, Any]], query_attributes: Mapping[str, 
         item["score_components"] = components
         item["score_type"] = "mode_weighted_ranking_signal_not_probability"
         coverages.append(components["mode_attribute_coverage"])
-        if components["mode_match"] == 1.0:
-            eligible.append(item)
-        else:
+        if components["mode_match"] != 1.0:
             filtered += 1
+            continue
+        if score < min_score:
+            threshold_filtered += 1
+            continue
+        eligible.append(item)
     eligible.sort(key=lambda item: item["ranking_score"], reverse=True)
 
     # Collapse byte-identical Telegram reposts into one visual result while
@@ -590,7 +597,8 @@ def rank_candidates(items: list[dict[str, Any]], query_attributes: Mapping[str, 
         "candidate_count": len(items), "eligible_count": len(eligible),
         "unique_visual_candidates": len(grouped_results),
         "duplicate_occurrences_collapsed": len(eligible) - len(grouped_results),
-        "filtered_count": filtered, "returned_count": len(result),
+        "filtered_count": filtered, "threshold_filtered_count": threshold_filtered,
+        "min_score_threshold": min_score, "returned_count": len(result),
         "average_attribute_coverage": round(sum(coverages) / len(coverages), 6) if coverages else 0.0,
         "message_ar": (
             "لا توجد صور اجتازت شرط هذا النمط. يلزم وجود سمات ملابس قابلة للمقارنة في الصور المرشحة."
