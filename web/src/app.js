@@ -2417,7 +2417,6 @@ function shuffleReviewCandidates(items) {
 }
 
 async function restoreBlindReviewSession() {
-  if (isMobileAnalysisDevice()) return false;
   const saved = await localStore.getState('blind-review-session');
   if (!saved?.session_id) return false;
   try {
@@ -2996,9 +2995,7 @@ async function restoreWorkspace(legacyPassphrase = '') {
     }
   }
   updateSelectionCount();
-  if (!isMobileAnalysisDevice()) {
-    await restoreBlindReviewSession().catch((error) => console.warn('Blind review restoration failed', error));
-  }
+  await restoreBlindReviewSession().catch((error) => console.warn('Blind review restoration failed', error));
   if (isMobileAnalysisDevice()) {
     await refreshHostStatus();
     if (!state.hostStatusTimer) state.hostStatusTimer = window.setInterval(refreshHostStatus, 10000);
