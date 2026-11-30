@@ -150,7 +150,7 @@ def _validate_rows(
 
         for model, field in MODEL_FIELDS.items():
             ranked = row.get(field)
-            if not isinstance(ranked, list) or not ranked:
+            if not isinstance(ranked, list):
                 raise ValueError(f"Row {index} is missing {model} ranked candidates.")
             values = [str(value) for value in ranked]
             if len(set(values)) != len(values):
@@ -159,7 +159,7 @@ def _validate_rows(
                 raise ValueError(f"Row {index} {model} ranking contains IDs outside its candidate pool.")
 
             retrieved = row.get(f"{model}_retrieved_candidate_ids")
-            if not isinstance(retrieved, list) or not retrieved:
+            if not isinstance(retrieved, list):
                 raise ValueError(f"Row {index} is missing {model} pre-reranking retrieval candidates.")
             retrieved_values = [str(value) for value in retrieved]
             if len(set(retrieved_values)) != len(retrieved_values):
