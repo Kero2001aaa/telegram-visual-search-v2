@@ -11,9 +11,12 @@ import { normalizeTargetAudience } from './clothing_audience.mjs';
 import { probeWebGPU } from './webgpu_runtime.mjs';
 import { getSiglipDtype, rankSiglipFacetEntries, scoresFromSiglipLogits } from './siglip_scoring.mjs';
 import { throwIfCancelled } from './analysis_cancel.mjs';
+import { ANALYSIS_MODEL_MANIFEST } from './analysis_model_manifest.mjs';
 
-const FLORENCE_ID = 'onnx-community/Florence-2-base-ft';
-const SIGLIP_ID = 'Xenova/siglip-base-patch16-224';
+const FLORENCE_ID = ANALYSIS_MODEL_MANIFEST.models.florence.modelId;
+const FLORENCE_REVISION = ANALYSIS_MODEL_MANIFEST.models.florence.revision;
+const SIGLIP_ID = ANALYSIS_MODEL_MANIFEST.models.siglip.modelId;
+const SIGLIP_REVISION = ANALYSIS_MODEL_MANIFEST.models.siglip.revision;
 const FACET_GROUPS = {
   garment_categories: [
     'a t-shirt', 'a long-sleeve shirt', 'a formal button-down shirt', 'a blouse', 'a polo shirt',
@@ -221,16 +224,16 @@ async function loadFlorence(device, onProgress) {
     });
     florencePromise = Promise.all([
       Florence2ForConditionalGeneration.from_pretrained(FLORENCE_ID, {
-        dtype: device === 'webgpu' ? {
-          embed_tokens: 'fp16',
-          vision_encoder: 'fp16',
-          encoder_model: 'q4',
-          decoder_model_merged: 'q4',
-        } : 'q4',
-        device, progress_callback,
+        dtype: device === 'webgpu' ? ANALYSIS_MODEL_MANIFEST.models.florence.webgpuDtype
+          : ANALYSIS_MODEL_MANIFEST.models.florence.wasmDtype,
+        device, revision: FLORENCE_REVISION, progress_callback,
       }),
-      AutoProcessor.from_pretrained(FLORENCE_ID, { progress_callback }),
-      AutoTokenizer.from_pretrained(FLORENCE_ID, { progress_callback }),
+      AutoProcessor.from_pretrained(FLORENCE_ID, {
+        revision: ANALYSIS_MODEL_MANIFEST.models.florence.processorRevision, progress_callback,
+      }),
+      AutoTokenizer.from_pretrained(FLORENCE_ID, {
+        revision: ANALYSIS_MODEL_MANIFEST.models.florence.tokenizerRevision, progress_callback,
+      }),
     ]).then(([model, processor, tokenizer]) => {
       activeModelProviders.florence = {
         provider: device,
@@ -263,9 +266,13 @@ async function loadSiglip(device, onProgress) {
       message: `تحميل أوزان SigLIP (${dtype})؛ قد تُقرأ الملفات من Cache المحلي`,
     });
     siglipPromise = Promise.all([
-      SiglipModel.from_pretrained(SIGLIP_ID, { device, dtype, progress_callback }),
-      AutoProcessor.from_pretrained(SIGLIP_ID, { progress_callback }),
-      AutoTokenizer.from_pretrained(SIGLIP_ID, { progress_callback }),
+      SiglipModel.from_pretrained(SIGLIP_ID, { device, dtype, revision: SIGLIP_REVISION, progress_callback }),
+      AutoProcessor.from_pretrained(SIGLIP_ID, {
+        revision: ANALYSIS_MODEL_MANIFEST.models.siglip.processorRevision, progress_callback,
+      }),
+      AutoTokenizer.from_pretrained(SIGLIP_ID, {
+        revision: ANALYSIS_MODEL_MANIFEST.models.siglip.tokenizerRevision, progress_callback,
+      }),
     ]).then(([model, processor, tokenizer]) => {
       activeModelProviders.siglip = { provider: device, dtype };
       reportAnalysisProgress(onProgress, {
@@ -711,7 +718,8 @@ export async function analyzeFashionImage(blob, options = {}) {
     provenance: {
       annotator_type: 'model',
       model_ids: [FLORENCE_ID, ...(options.facets === false ? [] : [SIGLIP_ID])],
-      model_versions: ['onnx-community/Florence-2-base-ft@main', 'Xenova/siglip-base-patch16-224@main'],
+      model_versions: [FLORENCE_ID + '@' + FLORENCE_REVISION, SIGLIP_ID + '@' + SIGLIP_REVISION],
+      model_manifest_version: ANALYSIS_MODEL_MANIFEST.manifestVersion,
       human_approved: false,
       confidence_note: 'Model scores are ranking signals; ambiguous values require human review.',
       non_inferences: ['identity', 'person_gender_identity', 'religion', 'age', 'body_measurements', 'actual_fiber_composition'],
