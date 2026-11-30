@@ -93,9 +93,8 @@ FIELD_SCORE_KEYS = {
     "footwear": ("accessories_and_footwear", "footwear"),
 }
 REGION_FIELD_WEIGHTS = {
-    "category": 0.20, "color": 0.10, "cut": 0.18, "pattern": 0.12,
-    "style": 0.08, "length": 0.08, "sleeves": 0.08, "neckline": 0.09,
-    "fabric": 0.07,
+    "category": 0.22, "color": 0.12, "cut": 0.20, "pattern": 0.13,
+    "length": 0.08, "sleeves": 0.08, "neckline": 0.09, "fabric": 0.08,
 }
 _COLOR_PATTERNS = {
     # Preserve meaningful shades for palette ranking; similar shades remain related.

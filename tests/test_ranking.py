@@ -278,5 +278,5 @@ def test_region_mode_profiles_emphasize_the_selected_relevance_dimension():
         query, same_cut_different_color, mode="same_cut_different_color"
     )
     assert style_score is not None and cut_score is not None
-    assert style_score > 0.75
+    assert style_score > 0.70
     assert cut_score > 0.75

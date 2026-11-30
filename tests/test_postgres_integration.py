@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -357,7 +358,7 @@ def test_postgres_model_index_coverage_is_exact_revision_and_chat_scoped():
                             "source_type": "telegram_message",
                             "chat_id": chat_id,
                             "message_id": index + 1,
-                            "message_date": "2026-11-29T12:00:00Z",
+                            "message_date": datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
                             "attributes": {
                                 "garment_categories": ["dress"] if index == 0 else [],
                                 "colors": ["blue"] if index == 0 else [],

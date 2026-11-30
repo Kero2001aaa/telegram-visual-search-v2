@@ -58,6 +58,8 @@ After collecting and reviewing the real JSONL labels, run:
       --minimum-queries 30 \
       --minimum-queries-per-mode 30 \
       --bootstrap-samples 2000 \
+      --target-precision-at-5 0.85 \
+      --minimum-quality-queries-per-mode 100 \
       --output dataset/model-comparison.json
 
 Do not add made-up or synthetic rows to satisfy the 30-family gate. Unit tests use fixtures only to verify validation and metric calculations; they are not a product-quality result.
