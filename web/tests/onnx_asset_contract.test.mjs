@@ -223,3 +223,27 @@ test('full deep reindex refreshes Telegram candidates and queues all references 
   assert.ok(body.includes('for (const item of state.references.slice())'));
   assert.ok(body.includes('if (referencesQueued) await analyzeReferences()'));
 });
+
+test('MODA ONNX and manifest are auto-imported from the same-origin static bundle on startup', () => {
+  assert.ok(app.includes('async function importModaBundleFromUrls'));
+  assert.ok(app.includes('async function autoImportModaModelAtStartup'));
+  assert.ok(app.includes('await importModaBundleFromUrls()'));
+  assert.ok(app.includes('runAutomaticModelStartupChecks()'));
+  assert.ok(moda.includes("const MODEL_PATH = '/static/models/moda/moda-fashion-512d.onnx'"));
+  assert.ok(moda.includes('export async function importModaBundleFromUrls'));
+  assert.ok(moda.includes("credentials: 'same-origin'"));
+  assert.ok(moda.includes("cache: 'no-store'"));
+  assert.ok(moda.includes('validateModaManifest(manifest, fileName, byteLength)'));
+  assert.ok(moda.includes('actualHash.toLowerCase() !== manifest.onnx_sha256.toLowerCase()'));
+});
+
+test('Florence-2 and SigLIP receive an automatic startup WebGPU smoke test without user images', () => {
+  assert.ok(app.includes('async function createAnalysisStartupSmokeImage()'));
+  assert.ok(app.includes('async function testAnalysisModels({ automatic = false } = {})'));
+  assert.ok(app.includes('testAnalysisModels({ automatic: true })'));
+  assert.ok(app.includes('if (!automatic) {'));
+  assert.ok(app.includes('requireWebGPU: true'));
+  assert.ok(app.includes('await startLaptopHost()'));
+  assert.ok(app.includes('state.modelStartupCheckRunning'));
+  assert.ok(html.includes('عينة محلية اصطناعية'));
+});

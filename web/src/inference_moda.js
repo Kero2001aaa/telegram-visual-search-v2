@@ -12,6 +12,8 @@ import {
 
 const MODEL_CACHE = 'tvs-models-v2.0.1';
 const MODEL_PATH = '/static/models/moda/moda-fashion-512d.onnx';
+export const MODA_MODEL_ASSET_URL = MODEL_PATH;
+export const MODA_MANIFEST_ASSET_URL = MANIFEST_PATH;
 const MANIFEST_PATH = MODEL_PATH + '.manifest.json';
 let sessionPromise = null;
 
@@ -109,6 +111,66 @@ export async function hasModaBundle() {
   }
 }
 
+async function persistVerifiedModaBundle({ fileName, buffer, manifest }) {
+  const modelBytes = buffer instanceof ArrayBuffer ? buffer : buffer.buffer;
+  const byteLength = modelBytes.byteLength;
+  if (!byteLength || byteLength > 1500 * 1024 * 1024) {
+    throw new Error('The MODA ONNX file is empty or exceeds the 1.5GB import limit.');
+  }
+  validateModaManifest(manifest, fileName, byteLength);
+  const actualHash = await sha256Hex(modelBytes);
+  if (actualHash.toLowerCase() !== manifest.onnx_sha256.toLowerCase()) {
+    throw new Error('The MODA ONNX file does not match the manifest SHA-256.');
+  }
+  const estimate = await navigator.storage?.estimate?.();
+  if (estimate?.quota && estimate.usage !== undefined) {
+    const free = estimate.quota - estimate.usage;
+    if (free < byteLength * 1.15) {
+      throw new Error('Insufficient browser storage for MODA. Free space: ' + (free / 1024 / 1024).toFixed(0) + 'MB.');
+    }
+  }
+
+  const cache = await modelCache();
+  const modelRequest = cacheRequest(MODEL_PATH);
+  const manifestRequest = cacheRequest(MANIFEST_PATH);
+  const previousModel = await cache.match(modelRequest);
+  const previousManifest = await cache.match(manifestRequest);
+  await releaseModaModel();
+  await cache.put(modelRequest, new Response(modelBytes, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(byteLength),
+      'Cache-Control': 'no-store',
+    },
+  }));
+  const serializedManifest = JSON.stringify(manifest);
+  await cache.put(manifestRequest, new Response(serializedManifest, {
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': String(new TextEncoder().encode(serializedManifest).byteLength),
+      'Cache-Control': 'no-store',
+    },
+  }));
+  sessionPromise = null;
+  try {
+    // Loading the ONNX session proves the imported file has a usable runtime contract.
+    await getSession();
+  } catch (error) {
+    await Promise.all([
+      previousModel ? cache.put(modelRequest, previousModel.clone()) : cache.delete(modelRequest),
+      previousManifest ? cache.put(manifestRequest, previousManifest.clone()) : cache.delete(manifestRequest),
+    ]);
+    sessionPromise = null;
+    throw error;
+  }
+  return {
+    model_key: MODA_MODEL_KEY,
+    model_revision: MODA_MODEL_REVISION,
+    preprocessing_key: MODA_PREPROCESSING_KEY,
+    bytes: byteLength,
+  };
+}
+
 export async function importModaBundle(fileList) {
   const files = Array.from(fileList || []);
   const onnxFile = files.find((file) => file.name.toLowerCase().endsWith('.onnx'));
@@ -120,45 +182,43 @@ export async function importModaBundle(fileList) {
     throw new Error('The MODA ONNX file is empty or exceeds the 1.5GB import limit.');
   }
   const manifest = JSON.parse(await manifestFile.text());
-  validateModaManifest(manifest, onnxFile.name, onnxFile.size);
-  const buffer = await onnxFile.arrayBuffer();
-  const actualHash = await sha256Hex(buffer);
-  if (actualHash.toLowerCase() !== manifest.onnx_sha256.toLowerCase()) {
-    throw new Error('The selected ONNX file does not match the manifest SHA-256.');
-  }
-  const estimate = await navigator.storage?.estimate?.();
-  if (estimate?.quota && estimate.usage !== undefined) {
-    const free = estimate.quota - estimate.usage;
-    if (free < onnxFile.size * 1.15) {
-      throw new Error('Insufficient browser storage for MODA. Free space: ' + (free / 1024 / 1024).toFixed(0) + 'MB.');
-    }
-  }
-  const cache = await modelCache();
-  await cache.put(
-    cacheRequest(MODEL_PATH),
-    new Response(onnxFile, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(onnxFile.size) } }),
-  );
-  await cache.put(
-    cacheRequest(MANIFEST_PATH),
-    new Response(manifestFile, { headers: { 'Content-Type': 'application/json', 'Content-Length': String(manifestFile.size) } }),
-  );
-  sessionPromise = null;
-  try {
-    await getSession();
-  } catch (error) {
-    await Promise.all([
-      cache.delete(cacheRequest(MODEL_PATH)),
-      cache.delete(cacheRequest(MANIFEST_PATH)),
-    ]);
-    sessionPromise = null;
-    throw error;
-  }
-  return {
-    model_key: MODA_MODEL_KEY,
-    model_revision: MODA_MODEL_REVISION,
-    preprocessing_key: MODA_PREPROCESSING_KEY,
-    bytes: onnxFile.size,
+  return persistVerifiedModaBundle({
+    fileName: onnxFile.name,
+    buffer: await onnxFile.arrayBuffer(),
+    manifest,
+  });
+}
+
+export async function importModaBundleFromUrls({
+  fetchImpl = globalThis.fetch,
+  modelUrl = MODEL_PATH,
+  manifestUrl = MANIFEST_PATH,
+} = {}) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable for automatic MODA import.');
+  const options = {
+    method: 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { Accept: 'application/octet-stream, application/json' },
   };
+  const [modelResponse, manifestResponse] = await Promise.all([
+    fetchImpl(modelUrl, options),
+    fetchImpl(manifestUrl, options),
+  ]);
+  if (!modelResponse.ok || !manifestResponse.ok) {
+    const failed = !modelResponse.ok ? modelResponse : manifestResponse;
+    throw new Error(
+      'Automatic MODA import could not find the ONNX + manifest bundle on this server '
+      + '(HTTP ' + failed.status + '). Place both verified files under app/static/models/moda/ '
+      + 'or use the manual import control.',
+    );
+  }
+  const [buffer, manifest] = await Promise.all([
+    modelResponse.arrayBuffer(),
+    manifestResponse.json(),
+  ]);
+  const fileName = MODEL_PATH.split('/').pop();
+  return persistVerifiedModaBundle({ fileName, buffer, manifest });
 }
 
 async function imageToTensor(blob, ort) {

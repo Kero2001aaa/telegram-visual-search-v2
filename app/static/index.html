@@ -120,11 +120,12 @@
           <div>
             <strong>MODA Fashion Distilled 512D</strong>
             <small>Local ONNX · 512D · model input is not uploaded to the server</small>
-            <small id="moda-status" class="model-status">جارٍ فحص التخزين المحلي…</small>
+            <small id="moda-status" class="model-status">سيتم التحقق والاستيراد تلقائيًا عند بدء مساحة العمل على اللابتوب.</small>
+            <small>المصدر التلقائي: /static/models/moda/moda-fashion-512d.onnx + manifest المطابق. يحتفظ المتصفح بنسخة محلية بعد التحقق؛ ويمكن الاستيراد يدويًا عند غياب الملفات من الخادم.</small>
           </div>
           <div class="actions">
             <input id="moda-model-files" type="file" accept=".onnx,.json" multiple hidden>
-            <button id="import-moda" class="secondary" type="button">استيراد ONNX + manifest</button>
+            <button id="import-moda" class="secondary" type="button">استيراد يدوي / إعادة محاولة</button>
           </div>
         </div>
         <div class="model-card analysis-model-card">
@@ -132,9 +133,9 @@
             <strong>Florence-2-base-ft + SigLIP base patch16 224</strong>
             <small>تحليل تفصيلي · وصف ومناطق وOCR واكتشاف عناصر · تصنيف فئات الملابس والألوان والخصائص</small>
             <small id="analysis-runtime-status" class="model-status">لم يتم تشغيل اختبار استدلال فعلي بعد.</small>
-            <small>يختبر الزر النموذجين على صورة مرجعية محفوظة، دون تعديلها أو إنشاء Embeddings جديدة.</small>
+            <small>يُنفذ اختبار تلقائي عند فتح مساحة العمل على اللابتوب باستخدام عينة محلية اصطناعية، دون قراءة صور Telegram أو رفع أي صورة. ويمكن إعادة الاختبار يدويًا.</small>
           </div>
-          <div class="actions"><button id="test-analysis-models" class="secondary" type="button">اختبار Florence-2 وSigLIP</button></div>
+          <div class="actions"><button id="test-analysis-models" class="secondary" type="button">إعادة اختبار Florence-2 وSigLIP</button></div>
           <div id="analysis-test-progress" class="analysis-test-progress hidden" role="status" aria-live="polite">
             <div class="progress-meta"><span id="analysis-test-stage">لم يبدأ الاختبار</span><b id="analysis-test-percent">0%</b></div>
             <small class="analysis-progress-caption">تقدم مراحل الاختبار</small>
