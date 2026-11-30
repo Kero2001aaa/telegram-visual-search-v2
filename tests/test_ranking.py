@@ -333,3 +333,49 @@ def test_low_region_coverage_does_not_qualify_as_a_garment_specific_match():
     _score, details = rerank_candidate(0.99, query, candidate, "same_outfit")
     assert details["region_attribute_coverage"] == 0.5
     assert details["mode_match"] == 0.0
+
+
+def test_minimum_ranking_threshold_filters_only_after_mode_match():
+    candidates = [
+        {
+            "asset_id": 1,
+            "cosine_similarity": 0.95,
+            "attributes_json": {
+                "garment_categories": ["midi dress"],
+                "colors": ["olive green"],
+                "cuts": ["ruched construction"],
+            },
+        },
+        {
+            "asset_id": 2,
+            "cosine_similarity": 0.30,
+            "attributes_json": {
+                "garment_categories": ["midi dress"],
+                "colors": ["olive green"],
+                "cuts": ["ruched construction"],
+            },
+        },
+    ]
+    query = {
+        "garment_categories": ["midi dress"],
+        "colors": ["olive green"],
+        "cuts": ["ruched construction"],
+    }
+    without_threshold, _baseline = rank_candidates(candidates, query, "exact_visual_match", 10)
+    with_threshold, diagnostics = rank_candidates(candidates, query, "exact_visual_match", 10, min_score=0.50)
+    assert len(without_threshold) == 2
+    assert [item["asset_id"] for item in with_threshold] == [1]
+    assert diagnostics["min_score_threshold"] == 0.50
+    assert diagnostics["threshold_filtered_count"] == 1
+    assert diagnostics["filtered_count"] == 0
+    assert all(item["score_type"] == "mode_weighted_ranking_signal_not_probability" for item in without_threshold)
+
+
+def test_minimum_ranking_threshold_rejects_invalid_values():
+    import pytest
+
+    candidates = [{"asset_id": 1, "cosine_similarity": 0.8, "attributes_json": {}}]
+    with pytest.raises(ValueError):
+        rank_candidates(candidates, {}, "exact_visual_match", 10, min_score=-0.1)
+    with pytest.raises(ValueError):
+        rank_candidates(candidates, {}, "exact_visual_match", 10, min_score=1.1)
