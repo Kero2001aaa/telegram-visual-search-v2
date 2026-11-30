@@ -22,6 +22,12 @@ def valid_manifest():
             "layout": "NCHW",
             "dtype": "float32",
             "range": [-1, 1],
+            "rgb": True,
+            "resize": "squash",
+            "interpolation": "bicubic",
+            "rescale": 1 / 255,
+            "mean": [0.5, 0.5, 0.5],
+            "std": [0.5, 0.5, 0.5],
         },
         "output": {
             "name": "image_embeds",
