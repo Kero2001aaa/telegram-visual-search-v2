@@ -167,6 +167,7 @@ const state = {
   safetyReady: false,
   hostToken: null,
   hostTimersStarted: false,
+  hostStopping: false,
   workerBusy: false,
   hostHeartbeatTimer: null,
   hostPollTimer: null,
@@ -322,7 +323,7 @@ async function processPendingReferenceAnalyses() {
 
 async function pollLaptopQueue() {
   if (!state.hostToken || state.workerBusy || state.referenceAnalysisRunning
-      || state.referencePollBusy || state.modelStartupCheckRunning) return;
+      || state.referencePollBusy || state.modelStartupCheckRunning || state.hostStopping) return;
   try {
     await processPendingReferenceAnalyses();
     if (!state.client || !(await state.client.checkAuthorization().catch(() => false))) return;
@@ -2773,7 +2774,48 @@ async function disconnectTelegram() {
   notify('تم قطع اتصال التطبيق. بيانات الجلسة المشفّرة ما زالت محفوظة على هذا الجهاز.', 'success');
 }
 
+async function stopLaptopHostSafely() {
+  if (isMobileAnalysisDevice() || !state.hostTimersStarted) return true;
+  state.hostStopping = true;
+  const startedAt = Date.now();
+  const maxWaitMs = 10 * 60 * 1000;
+
+  if (state.workerBusy && state.activeJobId) {
+    state.pauseRequested = true;
+    $('scan-label').textContent = 'طلب القفل — ينتظر إنهاء الصورة الحالية وحفظ نقطة الاستئناف…';
+    notify('لن يُفصل Telegram قبل حفظ نقطة الاستئناف للدفعة الحالية.');
+    await api(`/api/jobs/${state.activeJobId}/pause-request`, { method: 'POST', body: {} })
+      .catch((error) => console.warn('Could not request a checkpoint before app lock', error));
+  }
+  if (state.referenceAnalysisRunning) {
+    state.referenceAnalysisStopRequested = true;
+    notify('جارٍ إيقاف تحليل المراجع عند الحد الآمن التالي قبل قفل التطبيق.');
+  }
+
+  while (state.workerBusy || state.referenceAnalysisRunning) {
+    if (Date.now() - startedAt > maxWaitMs) {
+      state.hostStopping = false;
+      notify('لم تتوقف المعالجة بأمان خلال المهلة المحددة. لم يتم قفل التطبيق أو قطع Telegram. أوقف المهمة يدويًا ثم أعد المحاولة.', 'error');
+      return false;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+  }
+
+  if (state.hostPollTimer) window.clearInterval(state.hostPollTimer);
+  if (state.hostHeartbeatTimer) window.clearInterval(state.hostHeartbeatTimer);
+  if (state.hostStatusTimer) window.clearInterval(state.hostStatusTimer);
+  state.hostPollTimer = null;
+  state.hostHeartbeatTimer = null;
+  state.hostStatusTimer = null;
+  state.hostTimersStarted = false;
+  state.hostToken = null;
+  state.hostStopping = false;
+  return true;
+}
+
 async function lockApp() {
+  const stopped = await stopLaptopHostSafely();
+  if (!stopped) return;
   state.pauseRequested = true;
   if (state.client) await state.client.disconnect().catch(() => {});
   await api('/api/auth/lock', { method: 'POST', body: {} }).catch(() => {});
@@ -3048,6 +3090,28 @@ function bindEvents() {
 
 async function initialize() {
   bindEvents();
+  window.addEventListener('offline', () => {
+    setConnection(false, 'لا يوجد اتصال بالإنترنت');
+  });
+  window.addEventListener('online', () => {
+    fetch('/health', { cache: 'no-store' }).then((response) => response.json()).then((health) => {
+      setConnection(Boolean(health.ok), health.database_connected ? 'الخادم جاهز' : 'قاعدة البيانات غير متصلة');
+    }).catch(() => setConnection(false, 'الخادم غير متصل'));
+    if (state.hostToken && state.hostTimersStarted && !state.hostStopping) {
+      hostApi('/api/host/heartbeat', { method: 'POST', body: { active_job_id: state.activeJobId || null } })
+        .then(() => pollLaptopQueue())
+        .catch((error) => console.warn('Laptop host recovery after network reconnect failed', error));
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    refreshHostStatus().catch(() => {});
+    if (state.hostToken && state.hostTimersStarted && !state.hostStopping && navigator.onLine) {
+      hostApi('/api/host/heartbeat', { method: 'POST', body: { active_job_id: state.activeJobId || null } })
+        .then(() => pollLaptopQueue())
+        .catch((error) => console.warn('Laptop host recovery after foregrounding failed', error));
+    }
+  });
   updateSearchModeDescription();
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA service worker unavailable', error)));
