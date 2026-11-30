@@ -29,6 +29,8 @@ def _rows(count=30):
                 "candidate_pool_candidate_ids": pool,
                 "candidate_pool_sha256": digest,
                 "relevant_candidate_ids": ["asset-a", "asset-c"],
+                "fashionclip_retrieved_candidate_ids": ["asset-a", "asset-b"],
+                "moda_retrieved_candidate_ids": ["asset-a", "asset-c"],
                 "fashionclip_ranked_candidate_ids": ["asset-b", "asset-a", "asset-c"],
                 "moda_ranked_candidate_ids": ["asset-a", "asset-c", "asset-b"],
                 "fashionclip_model_revision": "main",
@@ -132,6 +134,8 @@ def _perfect_rows(count=100):
         row["candidate_pool_candidate_ids"] = pool
         row["candidate_pool_sha256"] = digest
         row["relevant_candidate_ids"] = pool
+        row["fashionclip_retrieved_candidate_ids"] = pool
+        row["moda_retrieved_candidate_ids"] = pool
         row["fashionclip_ranked_candidate_ids"] = pool
         row["moda_ranked_candidate_ids"] = pool
     return rows
@@ -163,6 +167,8 @@ def test_85_percent_quality_gate_fails_when_one_model_is_below_target():
         row["fashionclip_ranked_candidate_ids"] = [pool[0], pool[1], pool[2], pool[3], "irrelevant"]
         row["candidate_pool_candidate_ids"] = pool + ["irrelevant"]
         row["candidate_pool_sha256"] = module.candidate_pool_sha256(row["candidate_pool_candidate_ids"])
+        row["fashionclip_retrieved_candidate_ids"] = row["candidate_pool_candidate_ids"]
+        row["moda_retrieved_candidate_ids"] = row["candidate_pool_candidate_ids"]
     result = module.compare_rows(rows, ks=(5,), bootstrap_samples=100)
     gate = result["quality_gate"]
     assert gate["status"] == "failed"
@@ -187,3 +193,56 @@ def test_quality_gate_rejects_invalid_precision_thresholds_and_sample_sizes():
         module.compare_rows(_rows(30), target_precision_at_5=0)
     with pytest.raises(ValueError, match="minimum_quality_queries_per_mode"):
         module.compare_rows(_rows(30), minimum_quality_queries_per_mode=1)
+
+
+def test_candidate_recall_is_reported_before_reranking_for_each_model():
+    result = module.compare_rows(_rows(), ks=(5,), bootstrap_samples=50)
+    first_mode = result["by_search_mode"][module.SEARCH_MODES[0]]
+    assert first_mode["candidate_recall_before_reranking"]["fashionclip"]["candidate_recall_before_reranking"] == 0.5
+    assert first_mode["candidate_recall_before_reranking"]["moda"]["candidate_recall_before_reranking"] == 0.5
+
+
+def test_evaluator_accepts_a_fully_judged_negative_query():
+    rows = _rows()
+    rows[0]["relevant_candidate_ids"] = []
+    rows[0]["fully_judged_negative"] = True
+    result = module.compare_rows(rows, ks=(1,), bootstrap_samples=20)
+    first_mode = result["by_search_mode"][module.SEARCH_MODES[0]]
+    assert first_mode["metrics"]["1"]["precision"]["fashionclip"] == 0.0
+
+
+def test_graded_relevance_changes_ndcg_but_keeps_binary_precision_semantics():
+    rows = _rows()
+    rows[0]["relevance_grades"] = {"asset-a": 2, "asset-b": 0, "asset-c": 1, "asset-d": 0}
+    rows[0]["relevant_candidate_ids"] = ["asset-a", "asset-c"]
+    ranked = rows[0]["fashionclip_ranked_candidate_ids"]
+    graded = module._query_metrics(ranked, {"asset-a", "asset-c"}, 3, rows[0]["relevance_grades"])
+    binary = module._query_metrics(ranked, {"asset-a", "asset-c"}, 3)
+    assert graded["precision"] == binary["precision"]
+    assert graded["ndcg"] != binary["ndcg"]
+
+
+def test_reviewer_agreement_is_not_claimed_for_a_single_reviewer():
+    result = module.compare_rows(_rows(), ks=(1,), bootstrap_samples=20)
+    assert result["reviewer_agreement"]["status"] == "not_estimable_single_or_missing_reviewer"
+
+
+def test_fleiss_kappa_reports_perfect_agreement_for_two_reviewers():
+    row = _rows()[0]
+    row["reviewer_ids"] = ["reviewer-01", "reviewer-02"]
+    row["reviewer_judgments"] = [
+        {"reviewer_id": "reviewer-01", "relevance_grades": {"asset-a": 2, "asset-b": 0, "asset-c": 1, "asset-d": 0}},
+        {"reviewer_id": "reviewer-02", "relevance_grades": {"asset-a": 2, "asset-b": 0, "asset-c": 1, "asset-d": 0}},
+    ]
+    # Apply the same reviewer set and complete judgments to all query rows.
+    rows = _rows()
+    for row in rows:
+        row["reviewer_ids"] = ["reviewer-01", "reviewer-02"]
+        row["reviewer_judgments"] = [
+            {"reviewer_id": "reviewer-01", "relevance_grades": {"asset-a": 2, "asset-b": 0, "asset-c": 1, "asset-d": 0}},
+            {"reviewer_id": "reviewer-02", "relevance_grades": {"asset-a": 2, "asset-b": 0, "asset-c": 1, "asset-d": 0}},
+        ]
+        row["relevance_grades"] = {"asset-a": 2, "asset-b": 0, "asset-c": 1, "asset-d": 0}
+    report = module.compare_rows(rows, ks=(1,), bootstrap_samples=20)["reviewer_agreement"]
+    assert report["status"] == "estimated"
+    assert report["mean_kappa"] == 1.0
