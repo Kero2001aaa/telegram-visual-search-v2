@@ -685,73 +685,101 @@ async def save_feedback(
 
 
 async def export_evaluation_rows(pool: asyncpg.Pool) -> list[dict[str, Any]]:
-    """Export only complete blind-review sessions, grouped by pseudonymous reviewer."""
+    """Export complete blind-review sessions, preserving all independent reviewers."""
     async with pool.acquire() as connection:
-        sessions = await connection.fetch(
-            """SELECT s.*, f.reviewer_id,
-                      COUNT(DISTINCT f.candidate_asset_id)::int AS reviewed_count,
-                      MAX(f.reviewed_at) AS judged_at
+        rows = await connection.fetch(
+            """SELECT s.*,f.reviewer_id,f.candidate_asset_id,f.rating,f.reviewed_at
                FROM search_evaluation_sessions s
                JOIN relevance_feedback f ON f.review_session_id=s.id
-               GROUP BY s.id,f.reviewer_id
-               HAVING COUNT(DISTINCT f.candidate_asset_id)=CARDINALITY(s.candidate_pool_candidate_ids)
-               ORDER BY s.created_at,f.reviewer_id"""
+               ORDER BY s.created_at,f.reviewer_id,f.candidate_asset_id"""
         )
-        output: list[dict[str, Any]] = []
-        for session in sessions:
-            feedback_rows = await connection.fetch(
-                """SELECT candidate_asset_id,rating,reviewed_at
-                   FROM relevance_feedback
-                   WHERE review_session_id=$1 AND reviewer_id=$2
-                   ORDER BY candidate_asset_id""",
-                session["id"], session["reviewer_id"],
-            )
-            grades = {
-                str(int(row["candidate_asset_id"])): (
-                    2 if row["rating"] == "relevant" else
-                    1 if row["rating"] == "somewhat_relevant" else 0
-                )
-                for row in feedback_rows
+    sessions: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        session_id = str(row["id"])
+        session = sessions.setdefault(session_id, {
+            "record": row,
+            "reviewers": {},
+        })
+        reviewer_id = str(row["reviewer_id"])
+        reviewer = session["reviewers"].setdefault(reviewer_id, {
+            "grades": {},
+            "judged_at": row["reviewed_at"],
+        })
+        reviewer["grades"][str(int(row["candidate_asset_id"]))] = (
+            2 if row["rating"] == "relevant" else
+            1 if row["rating"] == "somewhat_relevant" else 0
+        )
+        if row["reviewed_at"] > reviewer["judged_at"]:
+            reviewer["judged_at"] = row["reviewed_at"]
+
+    output: list[dict[str, Any]] = []
+    for session_id, session in sessions.items():
+        record = session["record"]
+        pool_ids = [str(int(value)) for value in record["candidate_pool_candidate_ids"]]
+        pool_set = set(pool_ids)
+        complete_reviewers = {
+            reviewer_id: reviewer
+            for reviewer_id, reviewer in session["reviewers"].items()
+            if set(reviewer["grades"]) == pool_set
+        }
+        # Incomplete reviewers are omitted rather than treating missing judgments
+        # as irrelevant. A single complete reviewer remains useful, but agreement
+        # is reported as non-estimable by the evaluator.
+        if not complete_reviewers:
+            continue
+
+        reviewer_ids = sorted(complete_reviewers)
+        reviewer_judgments = [
+            {
+                "reviewer_id": reviewer_id,
+                "relevance_grades": complete_reviewers[reviewer_id]["grades"],
             }
-            relevant = [candidate_id for candidate_id, grade in grades.items() if grade > 0]
-            reviewer_id = str(session["reviewer_id"])
-            pool_ids = [str(int(value)) for value in session["candidate_pool_candidate_ids"]]
-            output.append({
-                "query_id": str(session["id"]),
-                "query_family_id": str(session["query_family_id"]),
-                "search_mode": session["search_mode"],
-                "split": session["split"],
-                "synthetic": False,
-                "fully_judged_negative": not relevant,
-                "judgment_source": "human",
-                "reviewer_ids": [reviewer_id],
-                "reviewer_judgments": [{
-                    "reviewer_id": reviewer_id,
-                    "relevance_grades": grades,
-                }],
-                "judgment_guideline_version": session["judgment_guideline_version"],
-                "judged_at": session["judged_at"].isoformat(),
-                "candidate_pool_candidate_ids": pool_ids,
-                "candidate_pool_sha256": str(session["candidate_pool_sha256"]).strip(),
-                "relevant_candidate_ids": relevant,
-                "relevance_grades": grades,
-                "fashionclip_retrieved_candidate_ids": [
-                    str(int(value)) for value in session["fashionclip_retrieved_candidate_ids"]
-                ],
-                "moda_retrieved_candidate_ids": [
-                    str(int(value)) for value in session["moda_retrieved_candidate_ids"]
-                ],
-                "fashionclip_ranked_candidate_ids": [
-                    str(int(value)) for value in session["fashionclip_ranked_candidate_ids"]
-                ],
-                "moda_ranked_candidate_ids": [
-                    str(int(value)) for value in session["moda_ranked_candidate_ids"]
-                ],
-                "fashionclip_model_revision": session["fashionclip_model_revision"],
-                "fashionclip_preprocessing_key": session["fashionclip_preprocessing_key"],
-                "moda_model_revision": session["moda_model_revision"],
-                "moda_preprocessing_key": session["moda_preprocessing_key"],
-            })
+            for reviewer_id in reviewer_ids
+        ]
+        consensus_grades: dict[str, int] = {}
+        for candidate_id in pool_ids:
+            votes = [reviewer["grades"][candidate_id] for reviewer in complete_reviewers.values()]
+            counts = {grade: votes.count(grade) for grade in (0, 1, 2)}
+            highest = max(counts.values())
+            # Conservative tie-break: lower relevance grade wins.
+            consensus_grades[candidate_id] = min(
+                grade for grade, count in counts.items() if count == highest
+            )
+        relevant = [candidate_id for candidate_id, grade in consensus_grades.items() if grade > 0]
+        judged_at = max(reviewer["judged_at"] for reviewer in complete_reviewers.values())
+        output.append({
+            "query_id": session_id,
+            "query_family_id": str(record["query_family_id"]),
+            "search_mode": record["search_mode"],
+            "split": record["split"],
+            "synthetic": False,
+            "fully_judged_negative": not relevant,
+            "judgment_source": "human",
+            "reviewer_ids": reviewer_ids,
+            "reviewer_judgments": reviewer_judgments,
+            "judgment_guideline_version": record["judgment_guideline_version"],
+            "judged_at": judged_at.isoformat(),
+            "candidate_pool_candidate_ids": pool_ids,
+            "candidate_pool_sha256": str(record["candidate_pool_sha256"]).strip(),
+            "relevant_candidate_ids": relevant,
+            "relevance_grades": consensus_grades,
+            "fashionclip_retrieved_candidate_ids": [
+                str(int(value)) for value in record["fashionclip_retrieved_candidate_ids"]
+            ],
+            "moda_retrieved_candidate_ids": [
+                str(int(value)) for value in record["moda_retrieved_candidate_ids"]
+            ],
+            "fashionclip_ranked_candidate_ids": [
+                str(int(value)) for value in record["fashionclip_ranked_candidate_ids"]
+            ],
+            "moda_ranked_candidate_ids": [
+                str(int(value)) for value in record["moda_ranked_candidate_ids"]
+            ],
+            "fashionclip_model_revision": record["fashionclip_model_revision"],
+            "fashionclip_preprocessing_key": record["fashionclip_preprocessing_key"],
+            "moda_model_revision": record["moda_model_revision"],
+            "moda_preprocessing_key": record["moda_preprocessing_key"],
+        })
     return output
 
 
