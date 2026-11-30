@@ -1,5 +1,5 @@
 import { createOnnxSession, getOnnxRuntimeStatus } from './webgpu_runtime.mjs';
-import { FASHIONCLIP_MODEL_PATH, readCachedFashionClipManifest } from './fashionclip_versioning.mjs';
+import { FASHIONCLIP_MODEL_PATH, readCachedFashionClipBundle } from './fashionclip_versioning.mjs';
 
 const SIZE = 224;
 const MEAN = [0.48145466, 0.4578275, 0.40821073];
@@ -13,11 +13,12 @@ async function getSession(modelUrl = null, options = {}) {
   }
   if (!sessionPromise) {
     sessionPromise = (async () => {
-      activeModelManifest = await readCachedFashionClipManifest();
-      if (!activeModelManifest) {
-        throw new Error('FashionCLIP manifest is missing. Open the laptop model panel and verify/download the model before scanning.');
+      const bundle = await readCachedFashionClipBundle();
+      if (!bundle) {
+        throw new Error('FashionCLIP manifest or cached model is missing. Open the laptop model panel and verify/download the model before scanning.');
       }
-      return createOnnxSession('FashionCLIP', FASHIONCLIP_MODEL_PATH, {
+      activeModelManifest = bundle.manifest;
+      return createOnnxSession('FashionCLIP', bundle.modelBytes, {
         requireWebGPU: options.requireWebGPU === true,
         graphOptimizationLevel: 'all',
         enableCpuMemArena: true,

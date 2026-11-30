@@ -159,9 +159,18 @@ test('analysis records per-stage durations and exposes per-reference runtime in 
 
 test('FashionCLIP inference only loads the manifest-verified local artifact', () => {
   assert.ok(runtime.includes('FASHIONCLIP_MODEL_PATH'));
-  assert.ok(runtime.includes('readCachedFashionClipManifest()'));
+  assert.ok(runtime.includes('readCachedFashionClipBundle()'));
+  assert.ok(runtime.includes('bundle.modelBytes'));
+  assert.ok(runtime.includes("createOnnxSession('FashionCLIP', bundle.modelBytes"));
   assert.ok(runtime.includes('activeModelManifest.model_revision'));
   assert.ok(runtime.includes('requireWebGPU: options.requireWebGPU === true'));
   assert.ok(!runtime.includes('resolve/main'));
   assert.ok(!runtime.includes('sourceErrors.push(candidateUrl'));
+});
+
+
+test('FashionCLIP session does not depend on a Service Worker URL fetch for cached model bytes', () => {
+  assert.ok(runtime.includes('createOnnxSession(\'FashionCLIP\', bundle.modelBytes'));
+  assert.ok(!runtime.includes("createOnnxSession('FashionCLIP', FASHIONCLIP_MODEL_PATH"));
+  assert.ok(webpack.includes('public/models'));
 });
