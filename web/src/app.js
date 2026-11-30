@@ -2473,6 +2473,9 @@ async function toggleBlindReview() {
     const complete = state.blindReviewedCandidateIds.size === state.blindReviewOrder.length;
     if (complete) {
       await localStore.deleteState('blind-review-session');
+      state.reviewSessionPayload = null;
+      button.disabled = true;
+      button.textContent = 'اكتملت المراجعة';
       notify('اكتملت المراجعة. الأحكام محفوظة وأصبحت الجلسة مؤهلة للتصدير.', 'success');
     } else {
       notify('أوقفت العرض مؤقتًا. الجلسة وترتيب المرشحين والأحكام السابقة محفوظة ويمكن استكمالها بعد إعادة فتح التطبيق.');
@@ -2852,6 +2855,9 @@ async function sendFeedback(referenceKey, item, rating, blindOrder = null) {
       $('results-meta').textContent = `مراجعة معماة: ${completed}/${total} مرشحًا تم تقييمهم.`;
       if (completed === total) {
         await localStore.deleteState('blind-review-session');
+        state.reviewSessionPayload = null;
+        $('blind-review-start').disabled = true;
+        $('blind-review-start').textContent = 'اكتملت المراجعة';
         notify('اكتملت مراجعة كل المرشحين. الجلسة أصبحت قابلة للتصدير.', 'success');
       }
       const reference = state.references.find((entry) => entry.id === referenceKey);
