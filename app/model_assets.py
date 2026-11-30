@@ -89,8 +89,19 @@ def validate_moda_release_manifest(manifest: Any) -> dict[str, Any]:
     output_meta = manifest.get("output") or {}
     if input_meta.get("name") != "pixel_values" or input_meta.get("shape") != [None, 3, 224, 224]:
         raise ModelAssetInvalid("MODA input contract differs from the pinned registry.")
+    if manifest.get("source_repository") != "HopitAI/moda-fashion-distilled-512d":
+        raise ModelAssetInvalid("MODA source repository differs from the pinned registry.")
     if input_meta.get("layout") != "NCHW" or input_meta.get("dtype") != "float32" or input_meta.get("range") != [-1, 1]:
         raise ModelAssetInvalid("MODA input tensor format differs from the pinned registry.")
+    if (
+        input_meta.get("rgb") is not True
+        or input_meta.get("resize") != "squash"
+        or input_meta.get("interpolation") != "bicubic"
+        or input_meta.get("rescale") != 1 / 255
+        or input_meta.get("mean") != [0.5, 0.5, 0.5]
+        or input_meta.get("std") != [0.5, 0.5, 0.5]
+    ):
+        raise ModelAssetInvalid("MODA preprocessing metadata differs from the pinned browser contract.")
     if output_meta.get("name") != "image_embeds" or output_meta.get("shape") != [None, 512] or output_meta.get("normalization") != "L2":
         raise ModelAssetInvalid("MODA output contract differs from the pinned registry.")
     if manifest.get("license") != "MIT":
