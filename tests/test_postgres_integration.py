@@ -501,6 +501,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 split="test",
                 judgment_guideline_version="fashion-relevance-v1",
                 candidate_pool_candidate_ids=candidate_ids,
+                review_candidate_order_ids=candidate_ids[::-1],
                 candidate_pool_sha256=digest,
                 fashionclip_retrieved_candidate_ids=candidate_ids,
                 moda_retrieved_candidate_ids=candidate_ids[::-1],
@@ -539,6 +540,33 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert row["candidate_pool_sha256"] == digest
             assert row["min_score_threshold"] == 0.25
             assert row["reviewer_ids"] == ["owner"]
+            restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
+            assert restored is not None
+            assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
+            assert restored["reviewed_candidate_asset_ids"] == candidate_ids
+            assert [item["asset_id"] for item in restored["review_candidate_items"]] == candidate_ids[::-1]
+            with pytest.raises(ValueError, match="already been reviewed"):
+                await db.create_evaluation_session(
+                    pool,
+                    session_id=uuid4(),
+                    reference_key=reference_key,
+                    query_family_id=reference_key,
+                    search_mode="same_outfit",
+                    split="test",
+                    judgment_guideline_version="fashion-relevance-v1",
+                    candidate_pool_candidate_ids=candidate_ids,
+                    review_candidate_order_ids=candidate_ids,
+                    candidate_pool_sha256=digest,
+                    fashionclip_retrieved_candidate_ids=candidate_ids,
+                    moda_retrieved_candidate_ids=candidate_ids,
+                    fashionclip_ranked_candidate_ids=candidate_ids,
+                    moda_ranked_candidate_ids=candidate_ids,
+                    fashionclip_model_revision="main",
+                    fashionclip_preprocessing_key="fashionclip224_center_v1",
+                    moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
+                    moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+                    min_score_threshold=0.25,
+                )
         finally:
             async with pool.acquire() as connection:
                 await connection.execute("DELETE FROM relevance_feedback WHERE review_session_id=$1", session_id)
