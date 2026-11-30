@@ -555,11 +555,41 @@ def rank_candidates(items: list[dict[str, Any]], query_attributes: Mapping[str, 
         else:
             filtered += 1
     eligible.sort(key=lambda item: item["ranking_score"], reverse=True)
-    result = eligible[:max(1, int(top_k))]
+
+    # Collapse byte-identical Telegram reposts into one visual result while
+    # retaining every message link so the user can still open each occurrence.
+    duplicate_groups: dict[str, list[dict[str, Any]]] = {}
+    for item in eligible:
+        digest = str(item.get("sha256") or "").strip().lower()
+        identity = f"sha256:{digest}" if re.fullmatch(r"[a-f0-9]{64}", digest) else f"asset:{item.get('asset_id')}"
+        duplicate_groups.setdefault(identity, []).append(item)
+
+    grouped_results: list[dict[str, Any]] = []
+    for identity, members in duplicate_groups.items():
+        primary = dict(members[0])
+        sources = []
+        for member in members:
+            sources.append({
+                "asset_id": member.get("asset_id"),
+                "chat_id": member.get("chat_id"),
+                "message_id": member.get("message_id"),
+                "chat_title": member.get("chat_title"),
+                "message_date": member.get("message_date"),
+                "message_url": member.get("message_url"),
+            })
+        primary["duplicate_family_key"] = identity
+        primary["duplicate_count"] = len(members)
+        primary["duplicate_sources"] = sources
+        grouped_results.append(primary)
+
+    grouped_results.sort(key=lambda item: item["ranking_score"], reverse=True)
+    result = grouped_results[:max(1, int(top_k))]
     diagnostics = {
         "mode": mode, "mode_label": MODE_LABELS.get(mode, MODE_LABELS["same_outfit"]),
         "filter_applied": mode != "exact_visual_match",
         "candidate_count": len(items), "eligible_count": len(eligible),
+        "unique_visual_candidates": len(grouped_results),
+        "duplicate_occurrences_collapsed": len(eligible) - len(grouped_results),
         "filtered_count": filtered, "returned_count": len(result),
         "average_attribute_coverage": round(sum(coverages) / len(coverages), 6) if coverages else 0.0,
         "message_ar": (
