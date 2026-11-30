@@ -155,6 +155,13 @@ const state = {
   referenceAnalysisAutoPaused: false,
   activeReferenceAnalysisId: null,
   results: [],
+  reviewCandidates: [],
+  reviewSessionPayload: null,
+  reviewSessionId: null,
+  reviewPoolSha256: null,
+  blindReviewMode: false,
+  blindReviewOrder: [],
+  blindReviewedCandidateIds: new Set(),
   searchDiagnostics: null,
   activeJobId: null,
   pauseRequested: false,
@@ -2305,6 +2312,11 @@ function formatModelIndexCoverage(modelKey, coverage) {
 }
 
 async function runSearch() {
+  state.blindReviewMode = false;
+  state.reviewSessionPayload = null;
+  state.reviewSessionId = null;
+  $('blind-review-start').disabled = true;
+  $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   const modelKey = $('search-model').value;
   if (!referenceHasModel(reference, modelKey)) {
@@ -2351,11 +2363,71 @@ async function runSearch() {
   } finally { busy(button, false); }
 }
 
+function shuffleReviewCandidates(items) {
+  const shuffled = items.slice();
+  for (let index = shuffled.length - 1; index > 0; index -= 1) {
+    const random = new Uint32Array(1);
+    crypto.getRandomValues(random);
+    const swap = random[0] % (index + 1);
+    [shuffled[index], shuffled[swap]] = [shuffled[swap], shuffled[index]];
+  }
+  return shuffled;
+}
+
+async function toggleBlindReview() {
+  const button = $('blind-review-start');
+  if (state.blindReviewMode) {
+    state.blindReviewMode = false;
+    button.textContent = 'بدء المراجعة البشرية المعماة';
+    const complete = state.blindReviewedCandidateIds.size === state.blindReviewOrder.length;
+    notify(complete
+      ? 'انتهى عرض المراجعة. الأحكام مكتملة ويمكن تصديرها من واجهة التقييم.'
+      : 'أوقفت المراجعة قبل تقييم كل المرشحين؛ هذه الجلسة لن تدخل في التصدير حتى تُستكمل.', complete ? 'success' : 'error');
+    const reference = state.references.find((entry) => entry.id === $('query-reference').value);
+    if (reference) await renderResults(reference);
+    return;
+  }
+  if (!state.reviewSessionPayload || !state.reviewCandidates.length) {
+    return notify('نفّذ مقارنة FashionCLIP وMODA أولًا، وتأكد من توفر متجهات المرجع للنموذجين.', 'error');
+  }
+  busy(button, true, 'إنشاء جلسة المراجعة…');
+  try {
+    const session = await api('/api/evaluation/sessions', {
+      method: 'POST',
+      body: state.reviewSessionPayload,
+    });
+    state.reviewSessionId = session.session_id;
+    state.reviewPoolSha256 = session.candidate_pool_sha256;
+    state.blindReviewOrder = shuffleReviewCandidates(
+      state.reviewCandidates.map((item) => Number(item.asset_id)),
+    );
+    state.blindReviewedCandidateIds = new Set();
+    state.currentMode = state.reviewSessionPayload.search_mode;
+    state.blindReviewMode = true;
+    button.textContent = 'إنهاء المراجعة المعماة';
+    $('results-model-badge').textContent = 'مراجعة بشرية معماة';
+    $('results-meta').textContent = `مراجعة معماة بدأت · ${session.candidate_count} مرشحًا · قيّم جميع المرشحين حتى تُحتسب الجلسة.`;
+    const reference = state.references.find((entry) => entry.id === state.reviewSessionPayload.reference_key);
+    if (reference) await renderResults(reference);
+  } catch (error) {
+    notify(error.message || 'تعذر إنشاء جلسة المراجعة المعماة', 'error');
+  } finally {
+    busy(button, false);
+  }
+}
+
 async function runCompareSearch() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   if (!reference) return notify('اختر صورة مرجعية أولًا.', 'error');
   const button = $('run-compare');
   busy(button, true, 'مقارنة FashionCLIP وMODA…');
+  state.blindReviewMode = false;
+  state.reviewSessionId = null;
+  state.reviewPoolSha256 = null;
+  state.reviewSessionPayload = null;
+  state.blindReviewedCandidateIds = new Set();
+  $('blind-review-start').disabled = true;
+  $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
   try {
     const selectedChatIds = Array.from(state.selectedChats).map(Number);
     const [response, coverageResponse] = await Promise.all([
@@ -2373,6 +2445,10 @@ async function runCompareSearch() {
       }).catch(() => null),
     ]);
     const coverageByModel = new Map((coverageResponse?.models || []).map((model) => [model.model_key, model.coverage]));
+    state.reviewCandidates = response.review_candidate_items || [];
+    const byModelKey = new Map((response.models || []).map((model) => [model.model_key, model]));
+    const fashionclip = byModelKey.get('fashionclip2_vision_512_v1');
+    const moda = byModelKey.get('moda_fashion_distilled_512d_v1');
     state.comparisonMode = true;
     $('results-model-badge').textContent = 'مقارنة FashionCLIP + MODA';
     state.searchDiagnostics = (response.models || []).map((model) => ({
@@ -2395,6 +2471,24 @@ async function runCompareSearch() {
         comparison_model_key: model.model_key,
         comparison_model_label: model.label,
       })));
+    }
+    if (fashionclip?.available && moda?.available && state.reviewCandidates.length) {
+      const candidateIds = state.reviewCandidates.map((item) => Number(item.asset_id)).sort((left, right) => left - right);
+      state.reviewSessionPayload = {
+        reference_key: reference.id,
+        search_mode: $('search-mode').value,
+        candidate_pool_candidate_ids: candidateIds,
+        fashionclip_retrieved_candidate_ids: fashionclip.retrieved_candidate_asset_ids || [],
+        moda_retrieved_candidate_ids: moda.retrieved_candidate_asset_ids || [],
+        fashionclip_ranked_candidate_ids: fashionclip.ranked_candidate_ids || [],
+        moda_ranked_candidate_ids: moda.ranked_candidate_ids || [],
+        fashionclip_model_revision: fashionclip.model_revision,
+        fashionclip_preprocessing_key: fashionclip.preprocessing_key,
+        moda_model_revision: moda.model_revision,
+        moda_preprocessing_key: moda.preprocessing_key,
+      };
+      $('blind-review-start').disabled = false;
+      $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
     }
     const scope = response.scope === 'all_indexed_chats'
       ? 'كل المجموعات المفهرسة'
@@ -2461,30 +2555,52 @@ function renderAnalysisDetails(parent, analysis) {
 async function renderResults(reference) {
   const target = $('results-grid');
   target.replaceChildren();
-  if (!state.results.length) {
+  const blind = state.blindReviewMode;
+  const orderedBlindItems = blind
+    ? state.blindReviewOrder.map((assetId, order) => ({
+        item: state.reviewCandidates.find((candidate) => Number(candidate.asset_id) === Number(assetId)),
+        order,
+      })).filter(({ item }) => item && !state.blindReviewedCandidateIds.has(Number(item.asset_id)))
+    : [];
+  const renderItems = blind ? orderedBlindItems : state.results.map((item, order) => ({ item, order }));
+  if (!renderItems.length) {
     const empty = document.createElement('p');
     empty.className = 'empty-state';
-    const diagnostic = Array.isArray(state.searchDiagnostics)
-      ? state.searchDiagnostics.find((item) => item.diagnostics?.message_ar)?.diagnostics?.message_ar
-      : state.searchDiagnostics?.message_ar;
-    empty.textContent = diagnostic || 'لا توجد نتائج اجتازت نمط البحث الحالي. راجع اكتمال بيانات الملابس أو وسّع نطاق الفهرس.';
+    if (blind && state.blindReviewOrder.length
+        && state.blindReviewedCandidateIds.size === state.blindReviewOrder.length) {
+      empty.textContent = 'اكتملت المراجعة البشرية لكل المرشحين. هذه الجلسة أصبحت مؤهلة للتصدير إلى مجموعة التقييم.';
+    } else {
+      const diagnostic = Array.isArray(state.searchDiagnostics)
+        ? state.searchDiagnostics.find((item) => item.diagnostics?.message_ar)?.diagnostics?.message_ar
+        : state.searchDiagnostics?.message_ar;
+      empty.textContent = diagnostic || 'لا توجد نتائج اجتازت نمط البحث الحالي. راجع اكتمال بيانات الملابس أو وسّع نطاق الفهرس.';
+    }
     target.append(empty);
     return;
   }
+  if (blind) {
+    const progress = appendText(
+      target, 'p',
+      `مراجعة معماة · ${state.blindReviewedCandidateIds.size}/${state.blindReviewOrder.length} تم تقييمهم · ترتيب الصور عشوائي ولا يعرض ترتيب أو درجات أي نموذج.`,
+      'fine-print',
+    );
+  }
   let lastComparisonModel = null;
-  for (const item of state.results) {
-    if (item.comparison_model_key && item.comparison_model_key !== lastComparisonModel) {
+  for (const { item, order } of renderItems) {
+    if (!blind && item.comparison_model_key && item.comparison_model_key !== lastComparisonModel) {
       lastComparisonModel = item.comparison_model_key;
-      const heading = appendText(target, 'h3', item.comparison_model_label, 'results-group-title');
+      appendText(target, 'h3', item.comparison_model_label, 'results-group-title');
     }
-    const card = document.createElement('article'); card.className = 'result-card'; card.dataset.assetKey = item.asset_key;
-    const image = document.createElement('img'); image.alt = `Telegram result ${item.chat_title || ''}`; image.loading = 'lazy';
+    const card = document.createElement('article');
+    card.className = 'result-card';
+    card.dataset.assetKey = item.asset_key;
+    const image = document.createElement('img');
+    image.alt = blind ? `Blind review candidate ${order + 1}` : `Telegram result ${item.chat_title || ''}`;
+    image.loading = 'lazy';
     const thumbnailData = await localStore.getThumbnail(item.asset_key);
     if (isFreshThumbnailCache(thumbnailData, item.sha256)) {
       image.src = URL.createObjectURL(thumbnailData.blob);
     } else {
-      // Cache entries are keyed by Telegram message, not by message-media revision.
-      // An edited Telegram message can therefore leave an old thumbnail under the same key.
       if (thumbnailData) await localStore.deleteThumbnail(item.asset_key).catch(() => {});
       image.onerror = () => {
         image.onerror = null;
@@ -2492,41 +2608,116 @@ async function renderResults(reference) {
       };
       image.src = buildVersionedPreviewUrl(item.asset_id, item.sha256);
     }
-    const copy = document.createElement('div'); copy.className = 'result-copy';
-    appendText(copy, 'h3', item.chat_title || 'Telegram message');
-    appendText(copy, 'p', item.message_caption || 'لا يوجد نص مصاحب.');
-    appendText(copy, 'p', item.message_date ? new Date(item.message_date).toLocaleString('ar-EG') : `Message ${item.message_id}`);
-    renderAnalysisDetails(copy, item.annotation_json);
-    appendText(copy, 'span', `Ranking ${Number(item.ranking_score).toFixed(3)}`, 'score');
-    const fit = item.score_components || {};
-    const fitParts = [
-      ['الفئة', fit.attribute_category], ['اللون', fit.attribute_color],
-      ['القَصّة', fit.attribute_cut], ['الستايل', fit.attribute_style],
-      ['النقشة', fit.attribute_pattern],
-    ].filter(([, value]) => Number.isFinite(Number(value)));
-    if (fitParts.length) {
-      appendText(copy, 'p', 'ملاءمة النمط: ' + fitParts.map(([label, value]) =>
-        `${label} ${(Number(value) * 100).toFixed(0)}%`).join(' · '));
+    const copy = document.createElement('div');
+    copy.className = 'result-copy';
+    if (blind) {
+      appendText(copy, 'h3', `مرشح ${order + 1}`);
+      appendText(copy, 'p', 'قيّم التشابه مع صورة المرجع فقط. لا تظهر هنا أسماء المحركات أو درجات الترتيب.');
+    } else {
+      appendText(copy, 'h3', item.chat_title || 'Telegram message');
+      appendText(copy, 'p', item.message_caption || 'لا يوجد نص مصاحب.');
+      appendText(copy, 'p', item.message_date ? new Date(item.message_date).toLocaleString('ar-EG') : `Message ${item.message_id}`);
+      renderAnalysisDetails(copy, item.annotation_json);
+      appendText(copy, 'span', `Ranking ${Number(item.ranking_score).toFixed(3)}`, 'score');
+      const fit = item.score_components || {};
+      const fitParts = [
+        ['الفئة', fit.attribute_category], ['اللون', fit.attribute_color],
+        ['القَصّة', fit.attribute_cut], ['الستايل', fit.attribute_style],
+        ['النقشة', fit.attribute_pattern],
+      ].filter(([, value]) => Number.isFinite(Number(value)));
+      if (fitParts.length) {
+        appendText(copy, 'p', 'ملاءمة النمط: ' + fitParts.map(([label, value]) =>
+          `${label} ${(Number(value) * 100).toFixed(0)}%`).join(' · '));
+      }
+      if (Number(item.duplicate_count || 1) > 1) {
+        appendText(copy, 'p', `تم تجميع ${item.duplicate_count} نسخ مطابقة بالبايت من صور Telegram.`);
+      }
     }
-    const actions = document.createElement('div'); actions.className = 'result-actions';
-    const open = document.createElement('a'); open.href = item.message_url; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.textContent = 'فتح الرسالة'; open.className = 'link-button';
-    const inspect = document.createElement('button'); inspect.className = 'secondary'; inspect.textContent = 'تحليل عميق'; inspect.disabled = !state.client; inspect.title = state.client ? '' : 'التحليل العميق يحتاج اتصال Telegram على هذا الجهاز'; inspect.addEventListener('click', () => deepInspect(item, reference));
-    const relevant = document.createElement('button'); relevant.className = 'secondary'; relevant.textContent = 'مطابق'; relevant.addEventListener('click', () => sendFeedback(reference.id, item, 'relevant'));
-    const irrelevant = document.createElement('button'); irrelevant.className = 'danger-ghost'; irrelevant.textContent = 'غير مطابق'; irrelevant.addEventListener('click', () => sendFeedback(reference.id, item, 'irrelevant'));
-    actions.append(open);
-    if (!isMobileAnalysisDevice()) actions.append(inspect);
-    actions.append(relevant, irrelevant);
-    card.append(image, copy, actions); target.append(card);
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+    if (blind) {
+      const relevant = document.createElement('button');
+      relevant.className = 'primary';
+      relevant.textContent = 'مطابق';
+      relevant.addEventListener('click', () => sendFeedback(reference.id, item, 'relevant', order));
+      const partial = document.createElement('button');
+      partial.className = 'secondary';
+      partial.textContent = 'مطابق جزئيًا';
+      partial.addEventListener('click', () => sendFeedback(reference.id, item, 'somewhat_relevant', order));
+      const irrelevant = document.createElement('button');
+      irrelevant.className = 'danger-ghost';
+      irrelevant.textContent = 'غير مطابق';
+      irrelevant.addEventListener('click', () => sendFeedback(reference.id, item, 'irrelevant', order));
+      actions.append(relevant, partial, irrelevant);
+    } else {
+      const open = document.createElement('a');
+      open.href = item.message_url;
+      open.target = '_blank';
+      open.rel = 'noopener noreferrer';
+      open.textContent = 'فتح الرسالة';
+      open.className = 'link-button';
+      const inspect = document.createElement('button');
+      inspect.className = 'secondary';
+      inspect.textContent = 'تحليل عميق';
+      inspect.disabled = !state.client;
+      inspect.title = state.client ? '' : 'التحليل العميق يحتاج اتصال Telegram على هذا الجهاز';
+      inspect.addEventListener('click', () => deepInspect(item, reference));
+      const relevant = document.createElement('button');
+      relevant.className = 'secondary';
+      relevant.textContent = 'مطابق';
+      relevant.addEventListener('click', () => sendFeedback(reference.id, item, 'relevant'));
+      const irrelevant = document.createElement('button');
+      irrelevant.className = 'danger-ghost';
+      irrelevant.textContent = 'غير مطابق';
+      irrelevant.addEventListener('click', () => sendFeedback(reference.id, item, 'irrelevant'));
+      actions.append(open);
+      if (!isMobileAnalysisDevice()) actions.append(inspect);
+      actions.append(relevant, irrelevant);
+      for (const source of (item.duplicate_sources || []).slice(1)) {
+        if (!source.message_url) continue;
+        const extra = document.createElement('a');
+        extra.href = source.message_url;
+        extra.target = '_blank';
+        extra.rel = 'noopener noreferrer';
+        extra.className = 'link-button';
+        extra.textContent = `رسالة أخرى في ${source.chat_title || 'Telegram'}`;
+        actions.append(extra);
+      }
+    }
+    card.append(image, copy, actions);
+    target.append(card);
   }
 }
 
-async function sendFeedback(referenceKey, item, rating) {
+async function sendFeedback(referenceKey, item, rating, blindOrder = null) {
   try {
-    await api('/api/feedback', {
-      method: 'POST',
-      body: { reference_key: referenceKey, candidate_asset_id: item.asset_id, rating, reason: null, search_mode: state.currentMode },
-    });
-    notify(rating === 'relevant' ? 'تم حفظ نتيجة مطابقة. ستدخل في بيانات التقييم البشرية.' : 'تم حفظ نتيجة غير مطابقة.', 'success');
+    const body = {
+      reference_key: referenceKey,
+      candidate_asset_id: item.asset_id,
+      rating,
+      reason: null,
+      search_mode: state.currentMode,
+      reviewer_id: 'owner',
+    };
+    if (state.blindReviewMode) {
+      body.review_session_id = state.reviewSessionId;
+      body.reviewed_candidate_order = blindOrder;
+      body.candidate_pool_sha256 = state.reviewPoolSha256;
+    }
+    await api('/api/feedback', { method: 'POST', body });
+    if (state.blindReviewMode) {
+      state.blindReviewedCandidateIds.add(Number(item.asset_id));
+      const total = state.blindReviewOrder.length;
+      const completed = state.blindReviewedCandidateIds.size;
+      $('results-meta').textContent = `مراجعة معماة: ${completed}/${total} مرشحًا تم تقييمهم.`;
+      if (completed === total) {
+        notify('اكتملت مراجعة كل المرشحين. الجلسة أصبحت قابلة للتصدير.', 'success');
+      }
+      const reference = state.references.find((entry) => entry.id === referenceKey);
+      if (reference) await renderResults(reference);
+    } else {
+      notify(rating === 'relevant' ? 'تم حفظ نتيجة مطابقة.' : 'تم حفظ التقييم البشري.', 'success');
+    }
   } catch (error) { notify(error.message, 'error'); }
 }
 
@@ -3060,6 +3251,7 @@ function bindEvents() {
   });
   $('run-search').addEventListener('click', runSearch);
   $('run-compare').addEventListener('click', runCompareSearch);
+  $('blind-review-start').addEventListener('click', toggleBlindReview);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
   $('rebuild-deep-index').addEventListener('click', () => startFullDeepReindex().catch((error) => notify(error.message, 'error')));
   $('pause-scan').addEventListener('click', async () => {
