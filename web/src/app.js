@@ -2157,6 +2157,20 @@ async function resumeSavedJob() {
   await scanJob(jobId);
 }
 
+function formatModelIndexCoverage(modelKey, coverage) {
+  if (!coverage) return 'تغطية فهرس النموذج غير متاحة';
+  const label = modelKey === MODA_MODEL_KEY ? 'MODA' : 'FashionCLIP';
+  const indexed = Number(coverage.global_indexed_assets || 0);
+  const total = Number(coverage.candidate_asset_count || 0);
+  const percent = Number(coverage.global_coverage_percent || 0).toFixed(1);
+  const attributes = Number(coverage.deep_attribute_coverage_percent || 0).toFixed(1);
+  const newest = coverage.newest_message_date
+    ? new Date(coverage.newest_message_date).toLocaleDateString('ar-EG')
+    : 'غير معروف';
+  const partial = total > indexed ? ' · الفهرس جزئي؛ توجد صور لم تُفهرس بهذا النموذج' : '';
+  return `${label}: ${indexed}/${total} صورة (${percent}%) · تغطية السمات العميقة ${attributes}% · أحدث صورة مفهرسة ${newest}${partial}`;
+}
+
 async function runSearch() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   const modelKey = $('search-model').value;
@@ -2166,21 +2180,29 @@ async function runSearch() {
   const button = $('run-search');
   busy(button, true, 'جارٍ البحث البصري…');
   try {
-    const response = await api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
-      method: 'POST',
-      body: {
-        model_key: modelKey,
-        selected_chat_ids: Array.from(state.selectedChats).map(Number),
-        search_mode: $('search-mode').value,
-        top_k: Number($('result-limit').value),
-      },
-    });
+    const selectedChatIds = Array.from(state.selectedChats).map(Number);
+    const [response, coverageResponse] = await Promise.all([
+      api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
+        method: 'POST',
+        body: {
+          model_key: modelKey,
+          selected_chat_ids: selectedChatIds,
+          search_mode: $('search-mode').value,
+          top_k: Number($('result-limit').value),
+        },
+      }),
+      api(`/api/references/${encodeURIComponent(reference.id)}/coverage`, {
+        method: 'POST',
+        body: { selected_chat_ids: selectedChatIds },
+      }).catch(() => null),
+    ]);
+    const modelCoverage = coverageResponse?.models?.find((model) => model.model_key === modelKey)?.coverage || null;
     state.comparisonMode = false;
     state.results = response.items || [];
     state.currentMode = response.mode;
     $('results-model-badge').textContent = modelKey === 'moda_fashion_distilled_512d_v1'
       ? 'MODA Fashion Distilled 512D' : 'FashionCLIP 512D';
-    state.searchDiagnostics = response.diagnostics || null;
+    state.searchDiagnostics = { ...(response.diagnostics || {}), index_coverage: modelCoverage };
     const scope = response.scope === 'all_indexed_chats'
       ? 'كل المجموعات المفهرسة'
       : `${state.selectedChats.size} مجموعة محددة`;
@@ -2188,7 +2210,7 @@ async function runSearch() {
     const filterSummary = diagnostics.filter_applied
       ? `اجتاز شرط النمط ${diagnostics.eligible_count} من ${diagnostics.candidate_count} مرشحًا`
       : `تطابق بصري من ${diagnostics.candidate_count} مرشحًا`;
-    $('results-meta').textContent = `${response.count} نتيجة · ${filterSummary} · ${scope} · ${response.model_key} · الدرجة إشارة ترتيب وليست احتمالًا.`;
+    $('results-meta').textContent = `${response.count} نتيجة · ${filterSummary} · ${scope} · ${formatModelIndexCoverage(modelKey, modelCoverage)} · ${response.model_key} · الدرجة إشارة ترتيب وليست احتمالًا.`;
     await renderResults(reference);
     showTab('results');
   } catch (error) {
@@ -2202,18 +2224,27 @@ async function runCompareSearch() {
   const button = $('run-compare');
   busy(button, true, 'مقارنة FashionCLIP وMODA…');
   try {
-    const response = await api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
-      method: 'POST',
-      body: {
-        selected_chat_ids: Array.from(state.selectedChats).map(Number),
-        search_mode: $('search-mode').value,
-        top_k: Number($('result-limit').value),
-      },
-    });
+    const selectedChatIds = Array.from(state.selectedChats).map(Number);
+    const [response, coverageResponse] = await Promise.all([
+      api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
+        method: 'POST',
+        body: {
+          selected_chat_ids: selectedChatIds,
+          search_mode: $('search-mode').value,
+          top_k: Number($('result-limit').value),
+        },
+      }),
+      api('/api/references/' + encodeURIComponent(reference.id) + '/coverage', {
+        method: 'POST',
+        body: { selected_chat_ids: selectedChatIds },
+      }).catch(() => null),
+    ]);
+    const coverageByModel = new Map((coverageResponse?.models || []).map((model) => [model.model_key, model.coverage]));
     state.comparisonMode = true;
     $('results-model-badge').textContent = 'مقارنة FashionCLIP + MODA';
     state.searchDiagnostics = (response.models || []).map((model) => ({
-      label: model.label, diagnostics: model.diagnostics || null,
+      label: model.label,
+      diagnostics: { ...(model.diagnostics || {}), index_coverage: coverageByModel.get(model.model_key) || null },
     }));
     state.results = [];
     const lines = [];
@@ -2224,7 +2255,8 @@ async function runCompareSearch() {
       }
       const diagnostics = model.diagnostics || {};
       lines.push(model.label + ': ' + model.count + ' نتيجة (' + (diagnostics.eligible_count ?? model.count)
-        + '/' + (diagnostics.candidate_count ?? '?') + ' اجتازوا النمط)');
+        + '/' + (diagnostics.candidate_count ?? '?') + ' اجتازوا النمط) · '
+        + formatModelIndexCoverage(model.model_key, coverageByModel.get(model.model_key) || null));
       state.results.push(...(model.items || []).map((item) => ({
         ...item,
         comparison_model_key: model.model_key,

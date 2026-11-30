@@ -181,6 +181,19 @@ class ReferenceCompareBody(BaseModel):
         return value
 
 
+class ReferenceCoverageBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
+
+    @field_validator("selected_chat_ids")
+    @classmethod
+    def unique_optional_chat_ids(cls, values: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(values))
+        if any(value == 0 for value in deduped):
+            raise ValueError("Invalid chat ID")
+        return deduped
+
+
 class ReferenceSearchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
@@ -828,6 +841,40 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
         "ok": True, "models": results, "mode": body.search_mode,
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
         "score_semantics": "mode_weighted_ranking_signal_not_probability",
+    }
+
+
+@app.post("/api/references/{reference_key}/coverage", dependencies=[Depends(require_access)])
+async def reference_index_coverage(reference_key: UUID, body: ReferenceCoverageBody, pool: Pool):
+    """Return indexed-image coverage for both models using the selected reference's exact identities."""
+    labels = {
+        "fashionclip2_vision_512_v1": "FashionCLIP 2.0",
+        "moda_fashion_distilled_512d_v1": "MODA Fashion Distilled 512D",
+    }
+    results = []
+    for model_key, label in labels.items():
+        profile = EMBEDDING_MODEL_PROFILES[model_key]
+        query = await db.get_reference_search_data(
+            pool, str(reference_key), profile["model_key"], profile["model_revision"],
+            profile["preprocessing_key"],
+        )
+        if query is None:
+            results.append({
+                "model_key": model_key, "label": label, "available": False,
+                "reason": "reference_vector_missing", "coverage": None,
+            })
+            continue
+        coverage = await db.get_search_index_coverage(
+            pool, model_key=query["model_key"], model_revision=query["model_revision"],
+            preprocessing_key=query["preprocessing_key"], chat_ids=body.selected_chat_ids,
+        )
+        results.append({
+            "model_key": model_key, "label": label, "available": True,
+            "model_revision": query["model_revision"], "coverage": coverage,
+        })
+    return {
+        "ok": True, "models": results,
+        "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
     }
 
 

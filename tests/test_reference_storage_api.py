@@ -623,3 +623,52 @@ def test_reference_compare_rejects_unknown_search_mode():
     assert response.status_code == 422
 
 
+
+
+def test_reference_index_coverage_reports_each_registered_model(monkeypatch):
+    import app.main as main
+
+    calls = []
+
+    async def load_query(pool, reference_key, model_key, model_revision, preprocessing_key):
+        calls.append(("reference", model_key))
+        return {
+            "query_embedding": [1.0] + [0.0] * 511,
+            "query_crop_embeddings": [],
+            "query_attributes": {},
+            "model_key": model_key,
+            "model_revision": "a" * 40 if model_key == "fashionclip2_vision_512_v1" else model_revision,
+            "preprocessing_key": preprocessing_key,
+        }
+
+    async def coverage(pool, *, model_key, model_revision, preprocessing_key, chat_ids):
+        calls.append(("coverage", model_key, tuple(chat_ids)))
+        return {
+            "candidate_asset_count": 100, "global_indexed_assets": 75,
+            "crop_indexed_assets": 20, "deep_attribute_assets": 60,
+            "missing_global_assets": 25, "global_coverage_percent": 75.0,
+            "crop_coverage_percent": 20.0, "deep_attribute_coverage_percent": 60.0,
+            "oldest_message_date": None, "newest_message_date": None,
+            "model_key": model_key, "model_revision": model_revision,
+            "preprocessing_key": preprocessing_key,
+        }
+
+    monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
+    monkeypatch.setattr(main.db, "get_search_index_coverage", coverage)
+    client = client_with_test_dependencies()
+    try:
+        response = client.post(
+            "/api/references/123e4567-e89b-12d3-a456-426614174000/coverage",
+            json={"selected_chat_ids": [-100123]},
+        )
+    finally:
+        client.close()
+        reset_dependencies()
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["models"]) == 2
+    assert all(item["available"] is True for item in body["models"])
+    assert all(item["coverage"]["global_coverage_percent"] == 75.0 for item in body["models"])
+    assert all(item["coverage"]["candidate_asset_count"] == 100 for item in body["models"])
+    assert len([call for call in calls if call[0] == "coverage"]) == 2
+

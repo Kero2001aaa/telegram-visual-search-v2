@@ -190,3 +190,10 @@ test('result thumbnails cannot reuse a local preview from a different Telegram m
   assert.ok(app.includes('buildVersionedPreviewUrl(item.asset_id, item.sha256)'));
   assert.ok(app.includes('localStore.deleteThumbnail(item.asset_key)'));
 });
+
+test('search UI reads exact-model index coverage and reports incomplete indexing', () => {
+  assert.ok(app.includes('/coverage'));
+  assert.ok(app.includes('formatModelIndexCoverage'));
+  assert.ok(app.includes('global_indexed_assets'));
+  assert.ok(app.includes('deep_attribute_coverage_percent'));
+});
