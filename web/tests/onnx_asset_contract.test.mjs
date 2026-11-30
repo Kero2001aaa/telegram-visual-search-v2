@@ -274,7 +274,7 @@ test('automatic MODA import fails closed when either same-origin asset is unavai
     module.importModaBundleFromUrls({
       fetchImpl: async (url, options) => {
         calls.push({ url, options });
-        return new Response('missing', { status: url.endsWith('.onnx') ? 404 : 200 });
+        return new Response('missing', { status: url === '/api/models/moda/onnx' ? 404 : 200 });
       },
     }),
     /HTTP 404/,
@@ -361,7 +361,7 @@ test('Florence-2 and SigLIP model, processor and tokenizer revisions come from t
 });
 
 test('automatic model smoke test reports the actual provider and accepts the explicit WASM fallback policy', () => {
-  const registry = JSON.parse(require('node:fs').readFileSync(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
   assert.equal(registry.model_runtime_policy.preferred_execution_provider, 'webgpu');
   assert.equal(registry.model_runtime_policy.fallback_execution_provider, 'wasm');
   assert.equal(registry.model_runtime_policy.allow_wasm_fallback_after_webgpu_failure, true);
