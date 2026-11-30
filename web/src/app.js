@@ -119,6 +119,9 @@ async function analyzeFashionImage(...args) {
 async function getAnalysisRuntimeStatus(...args) {
   return (await analysisModule()).getAnalysisRuntimeStatus(...args);
 }
+async function getAnalysisResourceStatus(...args) {
+  return (await analysisModule()).getAnalysisResourceStatus(...args);
+}
 async function releaseAnalysisModels(...args) {
   return (await analysisModule()).releaseAnalysisModels(...args);
 }
@@ -1683,7 +1686,7 @@ async function testAnalysisModels({ automatic = false } = {}) {
       facets: true,
       makeCropEmbeddings: false,
       regionFacets: false,
-      requireWebGPU: true,
+      requireWebGPU: !automatic,
       onProgress: (event) => updateAnalysisTestProgress(event, context),
     });
     const timing = analysis.performance || {};
@@ -1701,22 +1704,33 @@ async function testAnalysisModels({ automatic = false } = {}) {
     const runtime = await getAnalysisRuntimeStatus();
     const florenceProvider = runtime.model_providers?.florence?.provider;
     const siglipProvider = runtime.model_providers?.siglip?.provider;
-    if (runtime.device !== 'webgpu' || florenceProvider !== 'webgpu' || siglipProvider !== 'webgpu') {
-      throw new Error('اختبار WebGPU غير مكتمل: Florence-2=' + (florenceProvider || 'not initialized')
+    const expectedProvider = automatic ? runtime.device : 'webgpu';
+    if (!['webgpu', 'wasm'].includes(runtime.device)
+        || florenceProvider !== expectedProvider || siglipProvider !== expectedProvider) {
+      throw new Error('اختبار الاستدلال غير مكتمل: المحرك=' + runtime.device
+        + '، Florence-2=' + (florenceProvider || 'not initialized')
         + '، SigLIP=' + (siglipProvider || 'not initialized'));
     }
+    const resources = await getAnalysisResourceStatus();
+    const memoryLabel = resources.javascript_heap_used_bytes == null
+      ? 'Heap غير مكشوف من المتصفح'
+      : 'JS heap ' + (resources.javascript_heap_used_bytes / 1024 / 1024).toFixed(0) + 'MB';
+    const storageLabel = resources.storage?.available_bytes == null
+      ? 'Storage quota غير متاح'
+      : 'مساحة المتصفح المتاحة ' + (resources.storage.available_bytes / 1024 / 1024).toFixed(0) + 'MB';
     const testedModels = [
       ...(fashionClipRuntime ? ['FashionCLIP: WebGPU'] : []),
-      'Florence-2: WebGPU',
-      'SigLIP: WebGPU',
+      'Florence-2: ' + expectedProvider.toUpperCase(),
+      'SigLIP: ' + expectedProvider.toUpperCase(),
       ...(modaRuntime ? ['MODA: WebGPU'] : []),
       ...(safetyRuntime ? ['Image Safety: WebGPU'] : []),
     ];
     const adapter = runtime.webgpu_adapter_info;
     const adapterLabel = adapter?.description || adapter?.device || adapter?.architecture || 'High-performance adapter';
     status.textContent = (automatic ? 'نجح الاختبار التلقائي · ' : 'نجح اختبار WebGPU الفعلي · ')
-      + testedModels.join(' · ') + ' · ' + adapterLabel;
-    pushAnalysisTestActivity(activity, 'نجحت اختبارات Florence-2 وSigLIP على WebGPU دون تحويل إلى CPU');
+      + testedModels.join(' · ') + ' · ' + adapterLabel + ' · ' + memoryLabel + ' · ' + storageLabel;
+    pushAnalysisTestActivity(activity, 'نجح اختبار Florence-2 وSigLIP على المحرك الفعلي: ' + expectedProvider.toUpperCase()
+      + ' · ' + memoryLabel + ' · ' + storageLabel);
     if (!automatic) notify('نجح اختبار الاستدلال الفعلي على WebGPU لكل النماذج المفعّلة.', 'success');
     return true;
   } catch (error) {
