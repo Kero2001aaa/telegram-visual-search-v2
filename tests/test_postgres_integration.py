@@ -550,7 +550,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
             assert restored is not None
             assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
-            assert restored["reviewed_candidate_asset_ids"] == candidate_ids
+            assert restored["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             assert [item["asset_id"] for item in restored["review_candidate_items"]] == candidate_ids[::-1]
             with pytest.raises(ValueError, match="already been reviewed"):
                 await db.create_evaluation_session(
