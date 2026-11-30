@@ -2416,30 +2416,101 @@ function shuffleReviewCandidates(items) {
   return shuffled;
 }
 
+async function restoreBlindReviewSession() {
+  if (isMobileAnalysisDevice()) return false;
+  const saved = await localStore.getState('blind-review-session');
+  if (!saved?.session_id) return false;
+  try {
+    const response = await api('/api/evaluation/sessions/' + encodeURIComponent(saved.session_id));
+    if (!response.ok || !response.review_candidate_items?.length) {
+      throw new Error('جلسة المراجعة لا تحتوي على مرشحين قابلين للاستعادة.');
+    }
+    state.reviewSessionId = response.session_id;
+    state.reviewPoolSha256 = response.candidate_pool_sha256;
+    state.reviewCandidates = response.review_candidate_items;
+    state.blindReviewOrder = response.review_candidate_order_ids.map(Number);
+    state.blindReviewedCandidateIds = new Set((response.reviewed_candidate_asset_ids || []).map(Number));
+    state.currentMode = response.search_mode;
+    state.blindReviewMode = true;
+    state.reviewSessionPayload = {
+      reference_key: response.reference_key,
+      query_family_id: response.query_family_id,
+      search_mode: response.search_mode,
+      min_score_threshold: response.min_score_threshold,
+    };
+    $('query-reference').value = response.reference_key;
+    $('search-mode').value = response.search_mode;
+    $('min-ranking-score').value = String(response.min_score_threshold ?? 0);
+    const reference = state.references.find((item) => item.id === response.reference_key);
+    if (!reference) throw new Error('الصورة المرجعية المرتبطة بالجلسة لم تعد موجودة.');
+    const imageResponse = await fetch(
+      '/api/references/' + encodeURIComponent(response.reference_key) + '/image',
+      { credentials: 'same-origin', cache: 'no-store' },
+    );
+    if (!imageResponse.ok) throw new Error('تعذر استعادة الصورة المرجعية لجلسة المراجعة.');
+    if (state.blindReferenceObjectUrl) URL.revokeObjectURL(state.blindReferenceObjectUrl);
+    state.blindReferenceObjectUrl = URL.createObjectURL(await imageResponse.blob());
+    $('blind-review-start').disabled = false;
+    $('blind-review-start').textContent = 'إنهاء المراجعة المعماة';
+    $('results-model-badge').textContent = 'مراجعة بشرية معماة';
+    $('results-meta').textContent =
+      'استُعيدت جلسة المراجعة · ' + state.blindReviewedCandidateIds.size + '/'
+      + state.blindReviewOrder.length + ' تقييمات محفوظة · ترتيب العرض الأصلي محفوظ.';
+    await renderResults(reference);
+    showTab('results');
+    return true;
+  } catch (error) {
+    console.warn('Could not restore blind review session', error);
+    notify(error.message || 'تعذر استعادة جلسة المراجعة المعماة.', 'error');
+    return false;
+  }
+}
+
 async function toggleBlindReview() {
   const button = $('blind-review-start');
   if (state.blindReviewMode) {
     state.blindReviewMode = false;
-    button.textContent = 'بدء المراجعة البشرية المعماة';
+    button.textContent = 'استكمال المراجعة البشرية المعماة';
     const complete = state.blindReviewedCandidateIds.size === state.blindReviewOrder.length;
-    notify(complete
-      ? 'انتهى عرض المراجعة. الأحكام مكتملة ويمكن تصديرها من واجهة التقييم.'
-      : 'أوقفت المراجعة قبل تقييم كل المرشحين؛ هذه الجلسة لن تدخل في التصدير حتى تُستكمل.', complete ? 'success' : 'error');
+    if (complete) {
+      await localStore.deleteState('blind-review-session');
+      notify('اكتملت المراجعة. الأحكام محفوظة وأصبحت الجلسة مؤهلة للتصدير.', 'success');
+    } else {
+      notify('أوقفت العرض مؤقتًا. الجلسة وترتيب المرشحين والأحكام السابقة محفوظة ويمكن استكمالها بعد إعادة فتح التطبيق.');
+    }
     const reference = state.references.find((entry) => entry.id === $('query-reference').value);
     if (reference) await renderResults(reference);
     return;
+  }
+  if (state.reviewSessionId) {
+    const saved = await localStore.getState('blind-review-session');
+    if (saved?.session_id) {
+      const restored = await restoreBlindReviewSession();
+      if (restored) return;
+    }
   }
   if (!state.reviewSessionPayload || !state.reviewCandidates.length) {
     return notify('نفّذ مقارنة FashionCLIP وMODA أولًا، وتأكد من توفر متجهات المرجع للنموذجين.', 'error');
   }
   busy(button, true, 'إنشاء جلسة المراجعة…');
   try {
+    const order = shuffleReviewCandidates(
+      state.reviewCandidates.map((item) => Number(item.asset_id)),
+    );
+    state.reviewSessionPayload.review_candidate_order_ids = order;
     const session = await api('/api/evaluation/sessions', {
       method: 'POST',
       body: state.reviewSessionPayload,
     });
     state.reviewSessionId = session.session_id;
     state.reviewPoolSha256 = session.candidate_pool_sha256;
+    state.blindReviewOrder = order;
+    state.blindReviewedCandidateIds = new Set();
+    await localStore.putState('blind-review-session', {
+      session_id: session.session_id,
+      reference_key: state.reviewSessionPayload.reference_key,
+      saved_at: new Date().toISOString(),
+    });
     const reviewReferenceKey = encodeURIComponent(state.reviewSessionPayload.reference_key);
     const referenceResponse = await fetch(
       '/api/references/' + reviewReferenceKey + '/image',
@@ -2448,15 +2519,12 @@ async function toggleBlindReview() {
     if (!referenceResponse.ok) throw new Error('تعذر تحميل صورة المرجع لعرض المراجعة المعماة.');
     if (state.blindReferenceObjectUrl) URL.revokeObjectURL(state.blindReferenceObjectUrl);
     state.blindReferenceObjectUrl = URL.createObjectURL(await referenceResponse.blob());
-    state.blindReviewOrder = shuffleReviewCandidates(
-      state.reviewCandidates.map((item) => Number(item.asset_id)),
-    );
-    state.blindReviewedCandidateIds = new Set();
     state.currentMode = state.reviewSessionPayload.search_mode;
     state.blindReviewMode = true;
     button.textContent = 'إنهاء المراجعة المعماة';
     $('results-model-badge').textContent = 'مراجعة بشرية معماة';
-    $('results-meta').textContent = `مراجعة معماة بدأت · ${session.candidate_count} مرشحًا · قيّم جميع المرشحين حتى تُحتسب الجلسة.`;
+    $('results-meta').textContent =
+      'مراجعة معماة بدأت · ' + session.candidate_count + ' مرشحًا · قيّم جميع المرشحين حتى تُحتسب الجلسة.';
     const reference = state.references.find((entry) => entry.id === state.reviewSessionPayload.reference_key);
     if (reference) await renderResults(reference);
   } catch (error) {
@@ -2467,6 +2535,9 @@ async function toggleBlindReview() {
 }
 
 async function runCompareSearch() {
+  if (await localStore.getState('blind-review-session')) {
+    return notify('لديك جلسة مراجعة معماة غير مكتملة. استكملها أو أنهِها قبل بدء مقارنة جديدة.', 'error');
+  }
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   if (!reference) return notify('اختر صورة مرجعية أولًا.', 'error');
   const button = $('run-compare');
@@ -2781,6 +2852,7 @@ async function sendFeedback(referenceKey, item, rating, blindOrder = null) {
       const completed = state.blindReviewedCandidateIds.size;
       $('results-meta').textContent = `مراجعة معماة: ${completed}/${total} مرشحًا تم تقييمهم.`;
       if (completed === total) {
+        await localStore.deleteState('blind-review-session');
         notify('اكتملت مراجعة كل المرشحين. الجلسة أصبحت قابلة للتصدير.', 'success');
       }
       const reference = state.references.find((entry) => entry.id === referenceKey);
@@ -2924,6 +2996,9 @@ async function restoreWorkspace(legacyPassphrase = '') {
     }
   }
   updateSelectionCount();
+  if (!isMobileAnalysisDevice()) {
+    await restoreBlindReviewSession().catch((error) => console.warn('Blind review restoration failed', error));
+  }
   if (isMobileAnalysisDevice()) {
     await refreshHostStatus();
     if (!state.hostStatusTimer) state.hostStatusTimer = window.setInterval(refreshHostStatus, 10000);
