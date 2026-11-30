@@ -2445,6 +2445,7 @@ async function runCompareSearch() {
       }).catch(() => null),
     ]);
     const coverageByModel = new Map((coverageResponse?.models || []).map((model) => [model.model_key, model.coverage]));
+    state.currentMode = $('search-mode').value;
     state.reviewCandidates = response.review_candidate_items || [];
     const byModelKey = new Map((response.models || []).map((model) => [model.model_key, model]));
     const fashionclip = byModelKey.get('fashionclip2_vision_512_v1');
@@ -3164,6 +3165,29 @@ function updateSearchModeDescription() {
   if (target) target.textContent = SEARCH_MODE_DESCRIPTIONS[$('search-mode').value] || '';
 }
 
+async function exportReviewData() {
+  try {
+    const response = await api('/api/evaluation/export');
+    const rows = response.rows || [];
+    if (!rows.length) {
+      return notify('لا توجد جلسات مكتملة صالحة للتصدير. يجب تقييم كل المرشحين في الجلسة أولًا.', 'error');
+    }
+    const jsonl = rows.map((row) => JSON.stringify(row)).join('\\n') + '\\n';
+    const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'visual-search-human-evaluation.jsonl';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    notify(`تم تصدير ${rows.length} جلسة تقييم مكتملة. لم تُنشأ أي أحكام اصطناعية.`, 'success');
+  } catch (error) {
+    notify(error.message || 'تعذر تصدير بيانات التقييم', 'error');
+  }
+}
+
 function bindEvents() {
   $('unlock-form').addEventListener('submit', unlockApp);
   $('reference-edit-form').addEventListener('submit', saveReferenceEditor);
@@ -3252,6 +3276,7 @@ function bindEvents() {
   $('run-search').addEventListener('click', runSearch);
   $('run-compare').addEventListener('click', runCompareSearch);
   $('blind-review-start').addEventListener('click', toggleBlindReview);
+  $('export-review-data').addEventListener('click', exportReviewData);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
   $('rebuild-deep-index').addEventListener('click', () => startFullDeepReindex().catch((error) => notify(error.message, 'error')));
   $('pause-scan').addEventListener('click', async () => {
