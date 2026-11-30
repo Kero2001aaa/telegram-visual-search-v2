@@ -382,6 +382,7 @@ class EvaluationSessionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reference_key: str = Field(min_length=1, max_length=180)
     search_mode: str
+    min_score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
     candidate_pool_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
     fashionclip_retrieved_candidate_ids: list[int] = Field(max_length=2000)
     moda_retrieved_candidate_ids: list[int] = Field(max_length=2000)
@@ -1123,7 +1124,7 @@ async def read_telegram_dialogs(pool: Pool):
 async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Pool):
     session_id = uuid4()
     digest = hashlib.sha256(
-        "\\n".join(sorted(str(value) for value in body.candidate_pool_candidate_ids)).encode("utf-8")
+        "\n".join(sorted(str(value) for value in body.candidate_pool_candidate_ids)).encode("utf-8")
     ).hexdigest()
     try:
         await db.create_evaluation_session(
@@ -1133,6 +1134,7 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             query_family_id=body.reference_key,
             search_mode=body.search_mode,
             split="test",
+            min_score_threshold=body.min_score_threshold,
             judgment_guideline_version=body.judgment_guideline_version,
             candidate_pool_candidate_ids=body.candidate_pool_candidate_ids,
             candidate_pool_sha256=digest,
