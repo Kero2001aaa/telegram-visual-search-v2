@@ -357,60 +357,112 @@ def attribute_similarity(query_attributes: Mapping[str, Any], candidate_attribut
     return round(max(0.0, min(1.0, 0.70 * bhattacharyya + 0.30 * overlap)), 6)
 
 
-def region_attribute_similarity(query_regions: Any, candidate_regions: Any, *, mode: str) -> float | None:
-    if not isinstance(query_regions, list) or not isinstance(candidate_regions, list):
+def _region_pair_score(query_region: Mapping[str, Any], candidate_region: Mapping[str, Any],
+                       weights: Mapping[str, float]) -> float | None:
+    query_single = {"region_attributes": [query_region]}
+    candidate_single = {"region_attributes": [candidate_region]}
+    parts = [
+        (weight, value)
+        for field, weight in weights.items()
+        if (value := attribute_similarity(query_single, candidate_single, field)) is not None
+    ]
+    if not parts:
         return None
-    query_regions = [r for r in query_regions if isinstance(r, Mapping)]
-    candidate_regions = [r for r in candidate_regions if isinstance(r, Mapping)]
-    if not query_regions or not candidate_regions:
-        return None
+    return sum(weight * value for weight, value in parts) / sum(weight for weight, _ in parts)
+
+
+def _region_mode_weights(mode: str) -> dict[str, float]:
     if mode == "same_cut_different_color":
-        # Explicit color invariance: cut and garment construction dominate.
-        weights = {
+        # Color is deliberately excluded; garment construction dominates.
+        return {
             "cut": 0.46, "category": 0.18, "length": 0.12,
             "sleeves": 0.10, "neckline": 0.09, "fabric": 0.05,
         }
-    elif mode == "same_color_palette":
-        weights = {"color": 0.70, "category": 0.15, "pattern": 0.10, "cut": 0.05}
-    elif mode == "similar_style":
-        weights = {
+    if mode == "same_color_palette":
+        return {"color": 0.70, "category": 0.15, "pattern": 0.10, "cut": 0.05}
+    if mode == "similar_style":
+        return {
             "style": 0.32, "pattern": 0.24, "cut": 0.18,
             "fabric": 0.16, "color": 0.05, "category": 0.05,
         }
-    elif mode == "same_category":
-        weights = {
+    if mode == "same_category":
+        return {
             "category": 0.72, "cut": 0.10, "length": 0.08,
             "sleeves": 0.05, "neckline": 0.05,
         }
-    elif mode == "garment_specific":
-        weights = {
+    if mode == "garment_specific":
+        return {
             "category": 0.25, "cut": 0.25, "neckline": 0.15,
             "length": 0.10, "sleeves": 0.10, "fabric": 0.10, "pattern": 0.05,
         }
-    else:
-        weights = dict(REGION_FIELD_WEIGHTS)
-    best_scores: list[float] = []
-    for query_region in query_regions:
-        query_single = {"region_attributes": [query_region]}
-        best = None
-        for candidate_region in candidate_regions:
-            candidate_single = {"region_attributes": [candidate_region]}
-            parts = [
-                (weight, value)
-                for field, weight in weights.items()
-                if (value := attribute_similarity(query_single, candidate_single, field)) is not None
-            ]
-            if parts:
-                score = sum(weight * value for weight, value in parts) / sum(w for w, _ in parts)
-                best = score if best is None else max(best, score)
-        if best is not None:
-            best_scores.append(best)
-    return round(sum(best_scores) / len(best_scores), 6) if best_scores else None
+    return dict(REGION_FIELD_WEIGHTS)
+
+
+def region_attribute_match(
+    query_regions: Any, candidate_regions: Any, *, mode: str
+) -> tuple[float | None, float]:
+    """Return a one-to-one region score and query-region coverage.
+
+    Each candidate region can satisfy at most one query region. Unmatched query
+    regions contribute zero to the score denominator, so a single generic crop
+    cannot be reused to claim that a multi-item outfit was matched.
+    """
+    if not isinstance(query_regions, list) or not isinstance(candidate_regions, list):
+        return None, 0.0
+    query_regions = [region for region in query_regions if isinstance(region, Mapping)]
+    candidate_regions = [region for region in candidate_regions if isinstance(region, Mapping)]
+    if not query_regions or not candidate_regions:
+        return None, 0.0
+
+    # The extractor currently emits at most three garment regions. Bound legacy
+    # or hand-edited payloads to keep exact assignment predictable and safe.
+    query_regions = query_regions[:8]
+    candidate_regions = candidate_regions[:24]
+    weights = _region_mode_weights(mode)
+    matrix = [
+        [_region_pair_score(query, candidate, weights) for candidate in candidate_regions]
+        for query in query_regions
+    ]
+
+    from functools import lru_cache
+
+    @lru_cache(maxsize=None)
+    def assign(query_index: int, used_candidates: int) -> tuple[float, int]:
+        if query_index >= len(query_regions):
+            return 0.0, 0
+        # Leaving a query region unmatched is always allowed and scores zero.
+        best_total, best_count = assign(query_index + 1, used_candidates)
+        for candidate_index, pair_score in enumerate(matrix[query_index]):
+            if pair_score is None or used_candidates & (1 << candidate_index):
+                continue
+            tail_total, tail_count = assign(
+                query_index + 1, used_candidates | (1 << candidate_index)
+            )
+            total = pair_score + tail_total
+            count = 1 + tail_count
+            if total > best_total + 1e-12 or (
+                abs(total - best_total) <= 1e-12 and count > best_count
+            ):
+                best_total, best_count = total, count
+        return best_total, best_count
+
+    total_score, matched_count = assign(0, 0)
+    coverage = matched_count / len(query_regions)
+    if matched_count == 0:
+        return None, 0.0
+    # Missing query regions remain in the denominator as zero-valued evidence.
+    return round(total_score / len(query_regions), 6), round(coverage, 6)
+
+
+def region_attribute_similarity(query_regions: Any, candidate_regions: Any, *, mode: str) -> float | None:
+    """Compatibility wrapper returning the assignment score only."""
+    score, _coverage = region_attribute_match(query_regions, candidate_regions, mode=mode)
+    return score
 
 
 def _mode_match(mode: str, similarities: Mapping[str, float | None], coverage: float,
-                region_score: float | None = None) -> bool:
-    region_match = region_score is not None and region_score >= 0.55
+                region_score: float | None = None, region_coverage: float = 0.0) -> bool:
+    region_match = region_score is not None and region_score >= 0.55 and region_coverage >= 0.67
     if mode == "exact_visual_match":
         return True
     if mode == "same_category":
@@ -451,12 +503,15 @@ def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, An
     coverage = available_weight / total_attribute_weight if total_attribute_weight else 0.0
     attribute_score = sum(profile[field] * (similarities.get(field) or 0.0) for field in fields)
     base_score = profile.get("global", 0.0) * global_score + profile.get("crop", 0.0) * crop_score + attribute_score
-    region_score = region_attribute_similarity(query_attributes.get("region_attributes"),
-                                               candidate_attributes.get("region_attributes"), mode=mode)
+    region_score, region_coverage = region_attribute_match(
+        query_attributes.get("region_attributes"),
+        candidate_attributes.get("region_attributes"),
+        mode=mode,
+    )
     region_weight = REGION_MODE_WEIGHTS.get(mode, REGION_MODE_WEIGHTS["same_outfit"]) if region_score is not None else 0.0
     score = ((1.0 - region_weight) * base_score + region_weight * region_score
              if region_score is not None else base_score)
-    matched = _mode_match(mode, similarities, coverage, region_score=region_score)
+    matched = _mode_match(mode, similarities, coverage, region_score=region_score, region_coverage=region_coverage)
     details: dict[str, float] = {
         "global_image_cosine": round(global_score, 6),
         "region_crop_cosine": round(crop_score, 6),
@@ -465,6 +520,7 @@ def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, An
         "mode_match": 1.0 if matched else 0.0,
         "available_signals": float(2 + sum(value is not None for value in similarities.values())),
         "region_attribute_weight": round(region_weight, 6),
+        "region_attribute_coverage": round(region_coverage, 6),
     }
     if region_score is not None:
         details["region_attribute_match"] = region_score
