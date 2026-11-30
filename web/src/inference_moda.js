@@ -136,23 +136,23 @@ async function persistVerifiedModaBundle({ fileName, buffer, manifest }) {
   const previousModel = await cache.match(modelRequest);
   const previousManifest = await cache.match(manifestRequest);
   await releaseModaModel();
-  await cache.put(modelRequest, new Response(modelBytes, {
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(byteLength),
-      'Cache-Control': 'no-store',
-    },
-  }));
   const serializedManifest = JSON.stringify(manifest);
-  await cache.put(manifestRequest, new Response(serializedManifest, {
-    headers: {
-      'Content-Type': 'application/json',
-      'Content-Length': String(new TextEncoder().encode(serializedManifest).byteLength),
-      'Cache-Control': 'no-store',
-    },
-  }));
-  sessionPromise = null;
   try {
+    await cache.put(modelRequest, new Response(modelBytes, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(byteLength),
+        'Cache-Control': 'no-store',
+      },
+    }));
+    await cache.put(manifestRequest, new Response(serializedManifest, {
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(new TextEncoder().encode(serializedManifest).byteLength),
+        'Cache-Control': 'no-store',
+      },
+    }));
+    sessionPromise = null;
     // Loading the ONNX session proves the imported file has a usable runtime contract.
     await getSession();
   } catch (error) {

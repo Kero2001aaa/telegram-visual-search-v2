@@ -39,10 +39,11 @@ test('Transformers.js deep analysis uses locally served ONNX Runtime JSEP assets
   assert.ok(!analysis.includes('cdn.jsdelivr.net'));
 });
 
-test('laptop diagnostics run real Florence and SigLIP inference on a stored reference image', () => {
+test('laptop diagnostics can run a local Florence and SigLIP smoke test without stored references', () => {
   assert.ok(html.includes('id="test-analysis-models"'));
   assert.ok(html.includes('id="analysis-runtime-status"'));
-  assert.ok(app.includes('async function testAnalysisModels()'));
+  assert.ok(app.includes('async function testAnalysisModels({ automatic = false } = {})'));
+  assert.ok(app.includes('async function createAnalysisStartupSmokeImage()'));
   assert.ok(app.includes('makeCropEmbeddings: false'));
   assert.ok(app.includes('Object.keys(analysis.florence'));
   assert.ok(app.includes('Object.values(analysis.facets'));
