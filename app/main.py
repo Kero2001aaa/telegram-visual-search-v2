@@ -381,6 +381,7 @@ class TelegramDialogsBody(BaseModel):
 class EvaluationSessionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reference_key: str = Field(min_length=1, max_length=180)
+    query_family_id: str = Field(min_length=1, max_length=180)
     search_mode: str
     min_score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
     candidate_pool_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
@@ -1168,7 +1169,7 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             pool,
             session_id=session_id,
             reference_key=body.reference_key,
-            query_family_id=body.reference_key,
+            query_family_id=body.query_family_id,
             search_mode=body.search_mode,
             split="test",
             min_score_threshold=body.min_score_threshold,
