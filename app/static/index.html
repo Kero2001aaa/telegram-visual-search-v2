@@ -120,8 +120,8 @@
           <div>
             <strong>MODA Fashion Distilled 512D</strong>
             <small>Local ONNX · 512D · model input is not uploaded to the server</small>
-            <small id="moda-status" class="model-status">سيتم التحقق والاستيراد تلقائيًا عند بدء مساحة العمل على اللابتوب.</small>
-            <small>المصدر التلقائي: /static/models/moda/moda-fashion-512d.onnx + manifest المطابق. يحتفظ المتصفح بنسخة محلية بعد التحقق؛ ويمكن الاستيراد يدويًا عند غياب الملفات من الخادم.</small>
+            <small id="moda-status" class="model-status">سيتم التحقق والاستيراد تلقائيًا من إصدار MODA الثابت عند بدء مساحة العمل على اللابتوب.</small>
+            <small>المصدر التلقائي: إصدار MODA الثابت عبر /api/models/moda/onnx و/api/models/moda/manifest. يتحقق التطبيق من هوية النموذج والحجم وSHA-256 قبل الحفظ المحلي؛ ويظل الاستيراد اليدوي متاحًا.</small>
           </div>
           <div class="actions">
             <input id="moda-model-files" type="file" accept=".onnx,.json" multiple hidden>
