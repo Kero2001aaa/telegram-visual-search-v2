@@ -1,4 +1,5 @@
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
+import { isFreshThumbnailCache, buildVersionedPreviewUrl } from './result_thumbnail_cache.mjs';
 import { formatApiErrorDetail } from './api_error.mjs';
 import { createModelEmbeddings } from './embedding_payload.mjs';
 import {
@@ -768,6 +769,7 @@ function renderChats() {
 
 function updateSelectionCount() {
   $('selection-count').textContent = `${state.selectedChats.size} محدد`;
+  $('rebuild-deep-index').disabled = state.selectedChats.size === 0 || !state.client || isMobileAnalysisDevice();
   $('start-scan').disabled = state.selectedChats.size === 0
     || (!state.client && !isMobileAnalysisDevice());
   $('search-chat-summary').textContent = state.selectedChats.size
@@ -2051,6 +2053,30 @@ async function scanJob(jobId) {
   }
 }
 
+async function startFullDeepReindex() {
+  if (state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) {
+    return notify('أوقف عملية التحليل الحالية قبل إعادة بناء الفهرس.', 'error');
+  }
+  if (!state.selectedChats.size) {
+    return notify('حدد مجموعات Telegram التي تريد إعادة فهرستها أولًا.', 'error');
+  }
+  if (!state.client || !(await state.client.checkAuthorization())) {
+    return notify('أعد اتصال Telegram على هذا اللابتوب قبل إعادة الفهرسة.', 'error');
+  }
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  if (!state.modaReady) {
+    return notify('لا يمكن إعادة بناء فهرس MODA: استورد نموذج MODA وتأكد من جاهزيته على هذا الجهاز أولًا.', 'error');
+  }
+  const confirmed = window.confirm(
+    'سيعاد فحص كل الرسائل المتاحة في المجموعات المحددة من الأحدث إلى الأقدم، مع FashionCLIP وMODA وFlorence-2 وSigLIP. قد تستغرق العملية وقتًا طويلًا. الصور الأصلية تبقى على الجهاز؛ يُرسل الفهرس والمتجهات والمعاينات المصغرة فقط. هل تبدأ؟',
+  );
+  if (!confirmed) return;
+  $('scan-analysis-depth').value = 'deep';
+  $('scan-limit').value = '0';
+  $('scan-since').value = '';
+  await startNewScan();
+}
+
 async function startNewScan() {
   const selected = Array.from(state.selectedChats).map(Number);
   if (!selected.length) return notify('حدد مجموعة واحدة على الأقل.', 'error');
@@ -2289,15 +2315,17 @@ async function renderResults(reference) {
     const card = document.createElement('article'); card.className = 'result-card'; card.dataset.assetKey = item.asset_key;
     const image = document.createElement('img'); image.alt = `Telegram result ${item.chat_title || ''}`; image.loading = 'lazy';
     const thumbnailData = await localStore.getThumbnail(item.asset_key);
-    const thumbnail = thumbnailData?.blob || thumbnailData;
-    if (thumbnail instanceof Blob) {
-      image.src = URL.createObjectURL(thumbnail);
+    if (isFreshThumbnailCache(thumbnailData, item.sha256)) {
+      image.src = URL.createObjectURL(thumbnailData.blob);
     } else {
+      // Cache entries are keyed by Telegram message, not by message-media revision.
+      // An edited Telegram message can therefore leave an old thumbnail under the same key.
+      if (thumbnailData) await localStore.deleteThumbnail(item.asset_key).catch(() => {});
       image.onerror = () => {
         image.onerror = null;
         image.src = '/static/icon.svg';
       };
-      image.src = `/api/assets/${encodeURIComponent(item.asset_id)}/preview`;
+      image.src = buildVersionedPreviewUrl(item.asset_id, item.sha256);
     }
     const copy = document.createElement('div'); copy.className = 'result-copy';
     appendText(copy, 'h3', item.chat_title || 'Telegram message');
@@ -2752,6 +2780,7 @@ function bindEvents() {
   $('run-search').addEventListener('click', runSearch);
   $('run-compare').addEventListener('click', runCompareSearch);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
+  $('rebuild-deep-index').addEventListener('click', () => startFullDeepReindex().catch((error) => notify(error.message, 'error')));
   $('pause-scan').addEventListener('click', async () => {
     state.pauseRequested = true;
     $('pause-scan').disabled = true;

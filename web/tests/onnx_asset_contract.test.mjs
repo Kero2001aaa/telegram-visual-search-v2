@@ -11,6 +11,7 @@ const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.
 const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
 const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
+const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 
 test('FashionCLIP points ONNX Runtime to the deployed local asset directory', () => {
   assert.ok(runtime.includes("createOnnxSession('FashionCLIP'"));
@@ -173,4 +174,19 @@ test('FashionCLIP session does not depend on a Service Worker URL fetch for cach
   assert.ok(runtime.includes('createOnnxSession(\'FashionCLIP\', bundle.modelBytes'));
   assert.ok(!runtime.includes("createOnnxSession('FashionCLIP', FASHIONCLIP_MODEL_PATH"));
   assert.ok(webpack.includes('public/models'));
+});
+
+test('scan UI defaults to deep indexing and offers an explicit full-history MODA rebuild', () => {
+  assert.match(html, /id="scan-analysis-depth"[^]*?<option value="deep" selected>/);
+  assert.match(html, /id="rebuild-deep-index"/);
+  assert.ok(app.includes('async function startFullDeepReindex()'));
+  assert.ok(app.includes("$('scan-limit').value = '0'"));
+  assert.ok(app.includes("$('scan-analysis-depth').value = 'deep'"));
+  assert.ok(app.includes('state.modaReady'));
+});
+
+test('result thumbnails cannot reuse a local preview from a different Telegram media digest', () => {
+  assert.ok(app.includes('isFreshThumbnailCache(thumbnailData, item.sha256)'));
+  assert.ok(app.includes('buildVersionedPreviewUrl(item.asset_id, item.sha256)'));
+  assert.ok(app.includes('localStore.deleteThumbnail(item.asset_key)'));
 });
