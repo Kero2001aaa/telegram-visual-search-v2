@@ -89,6 +89,18 @@ Free-tier caveats matter: Render Free web services spin down after 15 minutes wi
 
 Do not commit `.env`, Telegram credentials, session strings, API hashes, Neon connection strings or browser model files.
 
+## HNSW performance benchmark
+
+Run the benchmark only against a disposable PostgreSQL database with pgvector. It creates a temporary table on one connection and reports insert/index build time, exact and HNSW P50/P95 latency, and Recall@K versus exact cosine search. It does not touch application tables.
+
+```bash
+# Point this at a dedicated test database, never at the production DATABASE_URL.
+export TVS_BENCHMARK_DATABASE_URL="postgresql://..."
+python models/benchmark_hnsw.py --sizes 1000,10000,50000 --queries 30 --k 10 --ef-search 200
+```
+
+The benchmark is an opt-in measurement harness; its results are not yet a production performance claim. Record the PostgreSQL/pgvector version and available memory alongside the JSON report.
+
 ## Verification commands
 
 ```bash
