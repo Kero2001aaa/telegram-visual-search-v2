@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -16,6 +17,7 @@ except ImportError:  # Allows schema/unit tests without the deployment database 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_FILE = BASE_DIR / "sql" / "001_initial.sql"
 FEEDBACK_MODE_MIGRATION_FILE = BASE_DIR / "sql" / "002_feedback_per_mode.sql"
+BLIND_REVIEW_MIGRATION_FILE = BASE_DIR / "sql" / "003_blind_review_sessions.sql"
 
 
 async def open_pool(database_url: str) -> asyncpg.Pool:
@@ -34,10 +36,12 @@ async def open_pool(database_url: str) -> asyncpg.Pool:
 async def initialize(pool: asyncpg.Pool) -> None:
     schema = SCHEMA_FILE.read_text(encoding="utf-8")
     feedback_mode_migration = FEEDBACK_MODE_MIGRATION_FILE.read_text(encoding="utf-8")
+    blind_review_migration = BLIND_REVIEW_MIGRATION_FILE.read_text(encoding="utf-8")
     async with pool.acquire() as connection:
         async with connection.transaction():
             await connection.execute(schema)
             await connection.execute(feedback_mode_migration)
+            await connection.execute(blind_review_migration)
 
 
 def vector_literal(values: list[float]) -> str:
@@ -580,16 +584,175 @@ async def set_job_status(pool: asyncpg.Pool, job_id: UUID, status: str) -> bool:
     return result.endswith("1")
 
 
-async def save_feedback(pool: asyncpg.Pool, *, reference_key: str, candidate_asset_id: int,
-                        rating: str, reason: str | None, search_mode: str) -> None:
+async def create_evaluation_session(
+    pool: asyncpg.Pool,
+    *,
+    session_id: UUID,
+    reference_key: str,
+    query_family_id: str,
+    search_mode: str,
+    split: str,
+    judgment_guideline_version: str,
+    candidate_pool_candidate_ids: list[int],
+    candidate_pool_sha256: str,
+    fashionclip_retrieved_candidate_ids: list[int],
+    moda_retrieved_candidate_ids: list[int],
+    fashionclip_ranked_candidate_ids: list[int],
+    moda_ranked_candidate_ids: list[int],
+    fashionclip_model_revision: str,
+    fashionclip_preprocessing_key: str,
+    moda_model_revision: str,
+    moda_preprocessing_key: str,
+) -> None:
+    pool_ids = [int(value) for value in candidate_pool_candidate_ids]
+    if not pool_ids or len(pool_ids) != len(set(pool_ids)):
+        raise ValueError("Evaluation candidate pool must contain unique asset IDs.")
+    expected_digest = hashlib.sha256(
+        "\\n".join(sorted(str(value) for value in pool_ids)).encode("utf-8")
+    ).hexdigest()
+    if expected_digest != str(candidate_pool_sha256).lower():
+        raise ValueError("Evaluation candidate pool SHA-256 does not match its IDs.")
+    pool_set = set(pool_ids)
+    for label, values in (
+        ("FashionCLIP retrieved", fashionclip_retrieved_candidate_ids),
+        ("MODA retrieved", moda_retrieved_candidate_ids),
+        ("FashionCLIP ranked", fashionclip_ranked_candidate_ids),
+        ("MODA ranked", moda_ranked_candidate_ids),
+    ):
+        normalized = [int(value) for value in values]
+        if len(normalized) != len(set(normalized)) or not set(normalized).issubset(pool_set):
+            raise ValueError(f"{label} asset IDs must be unique members of the common candidate pool.")
     async with pool.acquire() as connection:
         await connection.execute(
-            """INSERT INTO relevance_feedback(reference_key,candidate_asset_id,rating,reason,search_mode)
-               VALUES($1,$2,$3,$4,$5)
-               ON CONFLICT(reference_key,candidate_asset_id,search_mode) DO UPDATE SET
-                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,created_at=NOW()""",
-            reference_key, candidate_asset_id, rating, reason, search_mode,
+            """INSERT INTO search_evaluation_sessions(
+                 id,reference_key,query_family_id,search_mode,split,
+                 judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
+                 fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
+                 fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
+                 fashionclip_model_revision,fashionclip_preprocessing_key,
+                 moda_model_revision,moda_preprocessing_key)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
+            session_id, reference_key, query_family_id, search_mode, split,
+            judgment_guideline_version, pool_ids, expected_digest,
+            fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
+            fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
+            fashionclip_model_revision, fashionclip_preprocessing_key,
+            moda_model_revision, moda_preprocessing_key,
         )
+
+
+async def save_feedback(
+    pool: asyncpg.Pool,
+    *,
+    reference_key: str,
+    candidate_asset_id: int,
+    rating: str,
+    reason: str | None,
+    search_mode: str,
+    reviewer_id: str = "owner",
+    review_session_id: UUID | None = None,
+    reviewed_candidate_order: int | None = None,
+    candidate_pool_sha256: str | None = None,
+) -> None:
+    async with pool.acquire() as connection:
+        if review_session_id is not None:
+            session = await connection.fetchrow(
+                """SELECT reference_key,search_mode,candidate_pool_candidate_ids,candidate_pool_sha256
+                   FROM search_evaluation_sessions WHERE id=$1""",
+                review_session_id,
+            )
+            if not session:
+                raise ValueError("Blind review session does not exist.")
+            if str(session["reference_key"]) != reference_key or session["search_mode"] != search_mode:
+                raise ValueError("Feedback reference or search mode does not match the review session.")
+            if candidate_asset_id not in set(session["candidate_pool_candidate_ids"]):
+                raise ValueError("Feedback candidate is outside the blind review candidate pool.")
+            if candidate_pool_sha256 and str(session["candidate_pool_sha256"]).strip() != candidate_pool_sha256:
+                raise ValueError("Feedback candidate pool digest does not match the review session.")
+        await connection.execute(
+            """INSERT INTO relevance_feedback(
+                 reference_key,candidate_asset_id,rating,reason,search_mode,
+                 reviewer_id,review_session_id,reviewed_candidate_order,candidate_pool_sha256,reviewed_at)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+               ON CONFLICT(reference_key,candidate_asset_id,search_mode,reviewer_id) DO UPDATE SET
+                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,
+                 review_session_id=EXCLUDED.review_session_id,
+                 reviewed_candidate_order=EXCLUDED.reviewed_candidate_order,
+                 candidate_pool_sha256=EXCLUDED.candidate_pool_sha256,reviewed_at=NOW()""",
+            reference_key, candidate_asset_id, rating, reason, search_mode,
+            reviewer_id, review_session_id, reviewed_candidate_order, candidate_pool_sha256,
+        )
+
+
+async def export_evaluation_rows(pool: asyncpg.Pool) -> list[dict[str, Any]]:
+    """Export only complete blind-review sessions, grouped by pseudonymous reviewer."""
+    async with pool.acquire() as connection:
+        sessions = await connection.fetch(
+            """SELECT s.*, f.reviewer_id,
+                      COUNT(DISTINCT f.candidate_asset_id)::int AS reviewed_count,
+                      MAX(f.reviewed_at) AS judged_at
+               FROM search_evaluation_sessions s
+               JOIN relevance_feedback f ON f.review_session_id=s.id
+               GROUP BY s.id,f.reviewer_id
+               HAVING COUNT(DISTINCT f.candidate_asset_id)=CARDINALITY(s.candidate_pool_candidate_ids)
+               ORDER BY s.created_at,f.reviewer_id"""
+        )
+        output: list[dict[str, Any]] = []
+        for session in sessions:
+            feedback_rows = await connection.fetch(
+                """SELECT candidate_asset_id,rating,reviewed_at
+                   FROM relevance_feedback
+                   WHERE review_session_id=$1 AND reviewer_id=$2
+                   ORDER BY candidate_asset_id""",
+                session["id"], session["reviewer_id"],
+            )
+            grades = {
+                str(int(row["candidate_asset_id"])): (
+                    2 if row["rating"] == "relevant" else
+                    1 if row["rating"] == "somewhat_relevant" else 0
+                )
+                for row in feedback_rows
+            }
+            relevant = [candidate_id for candidate_id, grade in grades.items() if grade > 0]
+            reviewer_id = str(session["reviewer_id"])
+            pool_ids = [str(int(value)) for value in session["candidate_pool_candidate_ids"]]
+            output.append({
+                "query_id": str(session["id"]),
+                "query_family_id": str(session["query_family_id"]),
+                "search_mode": session["search_mode"],
+                "split": session["split"],
+                "synthetic": False,
+                "fully_judged_negative": not relevant,
+                "judgment_source": "human",
+                "reviewer_ids": [reviewer_id],
+                "reviewer_judgments": [{
+                    "reviewer_id": reviewer_id,
+                    "relevance_grades": grades,
+                }],
+                "judgment_guideline_version": session["judgment_guideline_version"],
+                "judged_at": session["judged_at"].isoformat(),
+                "candidate_pool_candidate_ids": pool_ids,
+                "candidate_pool_sha256": str(session["candidate_pool_sha256"]).strip(),
+                "relevant_candidate_ids": relevant,
+                "relevance_grades": grades,
+                "fashionclip_retrieved_candidate_ids": [
+                    str(int(value)) for value in session["fashionclip_retrieved_candidate_ids"]
+                ],
+                "moda_retrieved_candidate_ids": [
+                    str(int(value)) for value in session["moda_retrieved_candidate_ids"]
+                ],
+                "fashionclip_ranked_candidate_ids": [
+                    str(int(value)) for value in session["fashionclip_ranked_candidate_ids"]
+                ],
+                "moda_ranked_candidate_ids": [
+                    str(int(value)) for value in session["moda_ranked_candidate_ids"]
+                ],
+                "fashionclip_model_revision": session["fashionclip_model_revision"],
+                "fashionclip_preprocessing_key": session["fashionclip_preprocessing_key"],
+                "moda_model_revision": session["moda_model_revision"],
+                "moda_preprocessing_key": session["moda_preprocessing_key"],
+            })
+    return output
 
 
 async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool:
