@@ -2365,6 +2365,46 @@ async function runSearch() {
   } finally { busy(button, false); }
 }
 
+function collapseExactDuplicateReviewCandidates(items) {
+  const byFamily = new Map();
+  const representativeByAssetId = new Map();
+  for (const item of items || []) {
+    const assetId = Number(item.asset_id);
+    const digest = String(item.sha256 || '').trim().toLowerCase();
+    const key = /^[a-f0-9]{64}$/.test(digest) ? `sha256:${digest}` : `asset:${assetId}`;
+    const existing = byFamily.get(key);
+    if (!existing) {
+      byFamily.set(key, { ...item, duplicate_family_key: key, duplicate_count: 1, duplicate_asset_ids: [assetId] });
+      continue;
+    }
+    existing.duplicate_count += 1;
+    existing.duplicate_asset_ids.push(assetId);
+    if (assetId < Number(existing.asset_id)) {
+      const count = existing.duplicate_count;
+      const ids = existing.duplicate_asset_ids;
+      Object.assign(existing, item, { duplicate_family_key: key, duplicate_count: count, duplicate_asset_ids: ids });
+    }
+  }
+  const representatives = Array.from(byFamily.values());
+  for (const family of representatives) {
+    for (const assetId of family.duplicate_asset_ids) {
+      representativeByAssetId.set(Number(assetId), Number(family.asset_id));
+    }
+  }
+  const remapIds = (values) => {
+    const seen = new Set();
+    const mapped = [];
+    for (const value of values || []) {
+      const representative = representativeByAssetId.get(Number(value));
+      if (representative == null || seen.has(representative)) continue;
+      seen.add(representative);
+      mapped.push(representative);
+    }
+    return mapped;
+  };
+  return { items: representatives, representativeByAssetId, remapIds };
+}
+
 function shuffleReviewCandidates(items) {
   const shuffled = items.slice();
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -2457,8 +2497,9 @@ async function runCompareSearch() {
     ]);
     const coverageByModel = new Map((coverageResponse?.models || []).map((model) => [model.model_key, model.coverage]));
     state.currentMode = $('search-mode').value;
-    state.reviewCandidates = response.review_candidate_items || [];
     const byModelKey = new Map((response.models || []).map((model) => [model.model_key, model]));
+    const reviewFamilies = collapseExactDuplicateReviewCandidates(response.review_candidate_items || []);
+    state.reviewCandidates = reviewFamilies.items;
     const fashionclip = byModelKey.get('fashionclip2_vision_512_v1');
     const moda = byModelKey.get('moda_fashion_distilled_512d_v1');
     state.comparisonMode = true;
@@ -2488,13 +2529,16 @@ async function runCompareSearch() {
       const candidateIds = state.reviewCandidates.map((item) => Number(item.asset_id)).sort((left, right) => left - right);
       state.reviewSessionPayload = {
         reference_key: reference.id,
+        query_family_id: reference.sha256
+          ? `sha256:${String(reference.sha256).toLowerCase()}`
+          : `reference:${reference.id}`,
         search_mode: $('search-mode').value,
         min_score_threshold: Number($('min-ranking-score').value || 0),
         candidate_pool_candidate_ids: candidateIds,
-        fashionclip_retrieved_candidate_ids: fashionclip.retrieved_candidate_asset_ids || [],
-        moda_retrieved_candidate_ids: moda.retrieved_candidate_asset_ids || [],
-        fashionclip_ranked_candidate_ids: fashionclip.ranked_candidate_ids || [],
-        moda_ranked_candidate_ids: moda.ranked_candidate_ids || [],
+        fashionclip_retrieved_candidate_ids: reviewFamilies.remapIds(fashionclip.retrieved_candidate_asset_ids || []),
+        moda_retrieved_candidate_ids: reviewFamilies.remapIds(moda.retrieved_candidate_asset_ids || []),
+        fashionclip_ranked_candidate_ids: reviewFamilies.remapIds(fashionclip.ranked_candidate_ids || []),
+        moda_ranked_candidate_ids: reviewFamilies.remapIds(moda.ranked_candidate_ids || []),
         fashionclip_model_revision: fashionclip.model_revision,
         fashionclip_preprocessing_key: fashionclip.preprocessing_key,
         moda_model_revision: moda.model_revision,
