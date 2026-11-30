@@ -73,5 +73,6 @@ jobs:
             weights/moda/moda-fashion-512d.onnx \
             weights/moda/moda-fashion-512d.onnx.manifest.json \
             --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "MODA Fashion Distilled 512D ONNX v1.0.0" \
             --notes "Pinned checkpoint revision 5db870476a54eb48b5c24b4e17243c953fd03056. Published only after ONNX export and numerical parity verification. Asset bytes are SHA-256 verified by the client against the matching manifest."
