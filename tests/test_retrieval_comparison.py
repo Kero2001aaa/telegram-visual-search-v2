@@ -198,8 +198,11 @@ def test_quality_gate_rejects_invalid_precision_thresholds_and_sample_sizes():
 def test_candidate_recall_is_reported_before_reranking_for_each_model():
     result = module.compare_rows(_rows(), ks=(5,), bootstrap_samples=50)
     first_mode = result["by_search_mode"][module.SEARCH_MODES[0]]
-    assert first_mode["candidate_recall_before_reranking"]["fashionclip"]["candidate_recall_before_reranking"] == 0.5
-    assert first_mode["candidate_recall_before_reranking"]["moda"]["candidate_recall_before_reranking"] == 1.0
+    assert first_mode["candidate_recall"]["fashionclip"]["before_reranking"]["candidate_recall"] == 0.5
+    assert first_mode["candidate_recall"]["moda"]["before_reranking"]["candidate_recall"] == 1.0
+    assert first_mode["candidate_recall"]["fashionclip"]["after_reranking"]["candidate_recall"] == 1.0
+    assert first_mode["candidate_recall"]["moda"]["after_reranking"]["candidate_recall"] == 1.0
+    assert first_mode["candidate_recall_scope"] == "conditional_on_union_of_model_retrieved_candidate_pools"
 
 
 def test_evaluator_accepts_a_fully_judged_negative_query():
