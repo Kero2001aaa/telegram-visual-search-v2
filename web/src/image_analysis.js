@@ -214,6 +214,34 @@ export function getAnalysisRuntimeStatus() {
   };
 }
 
+export async function getAnalysisResourceStatus() {
+  const memory = globalThis.performance?.memory || null;
+  let storage = null;
+  try {
+    const estimate = await globalThis.navigator?.storage?.estimate?.();
+    if (estimate) {
+      storage = {
+        usage_bytes: Number.isFinite(estimate.usage) ? estimate.usage : null,
+        quota_bytes: Number.isFinite(estimate.quota) ? estimate.quota : null,
+        available_bytes: Number.isFinite(estimate.usage) && Number.isFinite(estimate.quota)
+          ? Math.max(0, estimate.quota - estimate.usage) : null,
+      };
+    }
+  } catch {
+    storage = { unavailable: true };
+  }
+  return {
+    javascript_heap_used_bytes: Number.isFinite(memory?.usedJSHeapSize) ? memory.usedJSHeapSize : null,
+    javascript_heap_limit_bytes: Number.isFinite(memory?.jsHeapSizeLimit) ? memory.jsHeapSizeLimit : null,
+    device_memory_gb: Number.isFinite(globalThis.navigator?.deviceMemory) ? globalThis.navigator.deviceMemory : null,
+    hardware_concurrency: Number.isFinite(globalThis.navigator?.hardwareConcurrency) ? globalThis.navigator.hardwareConcurrency : null,
+    storage,
+    gpu_memory_bytes: null,
+    gpu_memory_note: 'Browser APIs do not expose a portable GPU-memory usage counter.',
+  };
+}
+
+
 async function loadFlorence(device, onProgress) {
   if (!florencePromise || florenceDevice !== device) {
     florenceDevice = device;
