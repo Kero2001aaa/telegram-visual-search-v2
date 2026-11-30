@@ -465,6 +465,10 @@ def _mode_match(mode: str, similarities: Mapping[str, float | None], coverage: f
     region_match = region_score is not None and region_score >= 0.55 and region_coverage >= 0.67
     if mode == "exact_visual_match":
         return True
+    if mode == "same_outfit" and region_score is not None and region_coverage < 0.67:
+        # If the candidate supplies region evidence, a partial outfit cannot
+        # pass by reusing one garment's aggregate attributes for the whole outfit.
+        return False
     if mode == "same_category":
         return (similarities.get("category") or 0.0) >= 0.12
     if mode == "same_color_palette":
