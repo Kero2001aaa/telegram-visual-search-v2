@@ -93,8 +93,9 @@ FIELD_SCORE_KEYS = {
     "footwear": ("accessories_and_footwear", "footwear"),
 }
 REGION_FIELD_WEIGHTS = {
-    "category": 0.22, "color": 0.12, "cut": 0.20, "pattern": 0.13,
-    "length": 0.08, "sleeves": 0.08, "neckline": 0.09, "fabric": 0.08,
+    "category": 0.20, "color": 0.10, "cut": 0.18, "pattern": 0.12,
+    "style": 0.08, "length": 0.08, "sleeves": 0.08, "neckline": 0.09,
+    "fabric": 0.07,
 }
 _COLOR_PATTERNS = {
     # Preserve meaningful shades for palette ranking; similar shades remain related.
@@ -364,11 +365,31 @@ def region_attribute_similarity(query_regions: Any, candidate_regions: Any, *, m
     candidate_regions = [r for r in candidate_regions if isinstance(r, Mapping)]
     if not query_regions or not candidate_regions:
         return None
-    weights = dict(REGION_FIELD_WEIGHTS)
     if mode == "same_cut_different_color":
-        weights.pop("color", None)
+        # Explicit color invariance: cut and garment construction dominate.
+        weights = {
+            "cut": 0.46, "category": 0.18, "length": 0.12,
+            "sleeves": 0.10, "neckline": 0.09, "fabric": 0.05,
+        }
     elif mode == "same_color_palette":
         weights = {"color": 0.70, "category": 0.15, "pattern": 0.10, "cut": 0.05}
+    elif mode == "similar_style":
+        weights = {
+            "style": 0.32, "pattern": 0.24, "cut": 0.18,
+            "fabric": 0.16, "color": 0.05, "category": 0.05,
+        }
+    elif mode == "same_category":
+        weights = {
+            "category": 0.72, "cut": 0.10, "length": 0.08,
+            "sleeves": 0.05, "neckline": 0.05,
+        }
+    elif mode == "garment_specific":
+        weights = {
+            "category": 0.25, "cut": 0.25, "neckline": 0.15,
+            "length": 0.10, "sleeves": 0.10, "fabric": 0.10, "pattern": 0.05,
+        }
+    else:
+        weights = dict(REGION_FIELD_WEIGHTS)
     best_scores: list[float] = []
     for query_region in query_regions:
         query_single = {"region_attributes": [query_region]}

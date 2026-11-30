@@ -197,3 +197,19 @@ test('search UI reads exact-model index coverage and reports incomplete indexing
   assert.ok(app.includes('global_indexed_assets'));
   assert.ok(app.includes('deep_attribute_coverage_percent'));
 });
+
+
+test('all search modes expose distinct Arabic explanations in the query UI', () => {
+  const required = [
+    'exact_visual_match: \'أقرب صورة بصريًا',
+    'same_outfit: \'يقارن الطقم ككل',
+    'same_category: \'يركز على نوع القطعة الأساسية',
+    'similar_style: \'يركز على الطابع البصري والستايل',
+    'same_color_palette: \'يركز على مجموعة الألوان',
+    'same_cut_different_color: \'يركز على القصّة والبناء',
+    'garment_specific: \'يركز على قطعة الملابس',
+  ];
+  for (const text of required) assert.ok(app.includes(text), text);
+  assert.ok(html.includes('id="search-mode-description"'));
+  assert.ok(app.includes("$('search-mode').addEventListener('change', updateSearchModeDescription)"));
+});

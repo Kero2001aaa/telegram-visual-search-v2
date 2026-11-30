@@ -233,3 +233,50 @@ def test_region_cut_mode_ignores_color_when_comparing_cut():
     )
     assert red_score == blue_score
     assert red_parts["region_attribute_match"] == blue_parts["region_attribute_match"]
+
+
+def test_region_mode_profiles_emphasize_the_selected_relevance_dimension():
+    from app.core.ranking import region_attribute_similarity
+
+    query = [{
+        "label": "olive green ruched midi dress",
+        "attribute_scores": {
+            "garment_categories": [{"label": "midi dress", "score": 0.9}],
+            "colors": [{"label": "olive green", "score": 0.9}],
+            "fit_and_cut": [{"label": "ruched construction", "score": 0.9}],
+            "patterns_and_surface": [{"label": "solid", "score": 0.9}],
+            "style": [{"label": "elegant", "score": 0.9}],
+            "fabric_appearance": [{"label": "satin", "score": 0.9}],
+        },
+    }]
+    same_style_different_cut = [{
+        "label": "elegant burgundy wide-leg trousers",
+        "attribute_scores": {
+            "garment_categories": [{"label": "trousers", "score": 0.9}],
+            "colors": [{"label": "burgundy", "score": 0.9}],
+            "fit_and_cut": [{"label": "wide-leg cut", "score": 0.9}],
+            "patterns_and_surface": [{"label": "solid", "score": 0.9}],
+            "style": [{"label": "elegant", "score": 0.9}],
+            "fabric_appearance": [{"label": "satin", "score": 0.9}],
+        },
+    }]
+    same_cut_different_color = [{
+        "label": "red ruched midi dress",
+        "attribute_scores": {
+            "garment_categories": [{"label": "midi dress", "score": 0.9}],
+            "colors": [{"label": "red", "score": 0.9}],
+            "fit_and_cut": [{"label": "ruched construction", "score": 0.9}],
+            "patterns_and_surface": [{"label": "solid", "score": 0.9}],
+            "style": [{"label": "casual", "score": 0.9}],
+            "fabric_appearance": [{"label": "cotton", "score": 0.9}],
+        },
+    }]
+    style_score = region_attribute_similarity(
+        query, same_style_different_cut, mode="similar_style"
+    )
+    cut_score = region_attribute_similarity(
+        query, same_cut_different_color, mode="same_cut_different_color"
+    )
+    assert style_score is not None and cut_score is not None
+    assert style_score > 0.75
+    assert cut_score > 0.75
