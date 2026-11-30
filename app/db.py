@@ -652,6 +652,13 @@ async def create_evaluation_session(
         if len(normalized) != len(set(normalized)) or not set(normalized).issubset(pool_set):
             raise ValueError(f"{label} asset IDs must be unique members of the common candidate pool.")
     async with pool.acquire() as connection:
+        existing_family = await connection.fetchval(
+            """SELECT 1 FROM search_evaluation_sessions
+               WHERE query_family_id=$1 AND search_mode=$2 AND split=$3""",
+            query_family_id, search_mode, split,
+        )
+        if existing_family:
+            raise ValueError("This independent query family has already been reviewed in this search mode and split.")
         await connection.execute(
             """INSERT INTO search_evaluation_sessions(
                  id,reference_key,query_family_id,search_mode,split,
