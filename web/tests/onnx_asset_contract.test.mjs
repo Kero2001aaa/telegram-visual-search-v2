@@ -322,7 +322,7 @@ test('MODA refuses a cached bundle whose ONNX bytes do not match the manifest di
     license: 'MIT',
   };
   const memoryCache = {
-    match: async (request) => request.url.endsWith('.onnx')
+    match: async (request) => request.url.endsWith('/onnx')
       ? new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-length': '3' } })
       : new Response(JSON.stringify(manifest), { headers: { 'content-type': 'application/json' } }),
   };
