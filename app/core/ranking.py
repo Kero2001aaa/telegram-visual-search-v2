@@ -417,7 +417,7 @@ def region_attribute_match(
     # The extractor currently emits at most three garment regions. Bound legacy
     # or hand-edited payloads to keep exact assignment predictable and safe.
     query_regions = query_regions[:8]
-    candidate_regions = candidate_regions[:24]
+    candidate_regions = candidate_regions[:12]
     weights = _region_mode_weights(mode)
     matrix = [
         [_region_pair_score(query, candidate, weights) for candidate in candidate_regions]
