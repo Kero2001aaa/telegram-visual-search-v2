@@ -248,3 +248,96 @@ test('Florence-2 and SigLIP receive an automatic startup WebGPU smoke test witho
   assert.ok(app.includes('state.modelStartupCheckRunning'));
   assert.ok(html.includes('عينة محلية اصطناعية'));
 });
+
+
+test('MODA inference module imports without an initialization-time ReferenceError', async () => {
+  const module = await import('../src/inference_moda.js');
+  for (const name of [
+    'MODA_MODEL_ASSET_URL',
+    'MODA_MANIFEST_ASSET_URL',
+    'checkModaModel',
+    'hasModaBundle',
+    'importModaBundle',
+    'importModaBundleFromUrls',
+    'releaseModaModel',
+  ]) {
+    assert.ok(name in module, `Missing MODA export: ${name}`);
+  }
+});
+
+test('automatic MODA import fails closed when either same-origin asset is unavailable', async () => {
+  const module = await import('../src/inference_moda.js');
+  const calls = [];
+  await assert.rejects(
+    module.importModaBundleFromUrls({
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options });
+        return new Response('missing', { status: url.endsWith('.onnx') ? 404 : 200 });
+      },
+    }),
+    /HTTP 404/,
+  );
+  assert.equal(calls.length, 2);
+  assert.ok(calls.some(({ url }) => url === '/static/models/moda/moda-fashion-512d.onnx'));
+  assert.ok(calls.some(({ url }) => url === '/static/models/moda/moda-fashion-512d.onnx.manifest.json'));
+  for (const { options } of calls) {
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.cache, 'no-store');
+  }
+});
+
+test('MODA refuses a cached bundle whose ONNX bytes do not match the manifest digest', async () => {
+  const module = await import('../src/inference_moda.js');
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  const manifest = {
+    schema_version: 1,
+    model_key: 'moda_fashion_distilled_512d_v1',
+    model_revision: '5db870476a54eb48b5c24b4e17243c953fd03056',
+    preprocessing_key: 'moda_siglip224_squash_bicubic_v1',
+    source_weights_sha256: '8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7',
+    onnx_file: 'moda-fashion-512d.onnx',
+    onnx_bytes: 3,
+    onnx_sha256: '0'.repeat(64),
+    input: {
+      name: 'pixel_values',
+      shape: [null, 3, 224, 224],
+      layout: 'NCHW',
+      dtype: 'float32',
+      range: [-1, 1],
+      rgb: true,
+      resize: 'squash',
+      interpolation: 'bicubic',
+      rescale: 1 / 255,
+      mean: [0.5, 0.5, 0.5],
+      std: [0.5, 0.5, 0.5],
+    },
+    output: {
+      name: 'image_embeds',
+      shape: [null, 512],
+      normalization: 'L2',
+    },
+    license: 'MIT',
+  };
+  const memoryCache = {
+    match: async (request) => request.url.endsWith('.onnx')
+      ? new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-length': '3' } })
+      : new Response(JSON.stringify(manifest), { headers: { 'content-type': 'application/json' } }),
+  };
+  try {
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { origin: 'https://visual-search.test' },
+    });
+    Object.defineProperty(globalThis, 'caches', {
+      configurable: true,
+      value: { open: async () => memoryCache },
+    });
+    assert.equal(await module.checkModaModel(), false);
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation);
+    else delete globalThis.location;
+    if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
+    else delete globalThis.caches;
+  }
+});
