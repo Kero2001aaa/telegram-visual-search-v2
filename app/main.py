@@ -385,6 +385,7 @@ class EvaluationSessionBody(BaseModel):
     search_mode: str
     min_score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
     candidate_pool_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
+    review_candidate_order_ids: list[int] = Field(min_length=1, max_length=2000)
     fashionclip_retrieved_candidate_ids: list[int] = Field(max_length=2000)
     moda_retrieved_candidate_ids: list[int] = Field(max_length=2000)
     fashionclip_ranked_candidate_ids: list[int] = Field(max_length=1000)
@@ -408,6 +409,8 @@ class EvaluationSessionBody(BaseModel):
         if any(value <= 0 for value in pool) or len(pool) != len(set(pool)):
             raise ValueError("Candidate pool must contain unique positive asset IDs")
         pool_set = set(pool)
+        if len(self.review_candidate_order_ids) != len(pool) or set(self.review_candidate_order_ids) != pool_set:
+            raise ValueError("review_candidate_order_ids must be a permutation of the candidate pool")
         for field_name in (
             "fashionclip_retrieved_candidate_ids", "moda_retrieved_candidate_ids",
             "fashionclip_ranked_candidate_ids", "moda_ranked_candidate_ids",
@@ -1175,6 +1178,7 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             min_score_threshold=body.min_score_threshold,
             judgment_guideline_version=body.judgment_guideline_version,
             candidate_pool_candidate_ids=body.candidate_pool_candidate_ids,
+            review_candidate_order_ids=body.review_candidate_order_ids,
             candidate_pool_sha256=digest,
             fashionclip_retrieved_candidate_ids=body.fashionclip_retrieved_candidate_ids,
             moda_retrieved_candidate_ids=body.moda_retrieved_candidate_ids,
@@ -1192,6 +1196,18 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
         raise HTTPException(status_code=500, detail="تعذر إنشاء جلسة المراجعة المعماة")
     return {"ok": True, "session_id": str(session_id), "candidate_pool_sha256": digest,
             "candidate_count": len(body.candidate_pool_candidate_ids)}
+
+
+@app.get("/api/evaluation/sessions/{session_id}", dependencies=[Depends(require_access)])
+async def read_blind_evaluation_session(session_id: UUID, pool: Pool):
+    try:
+        session = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
+    except Exception:
+        logger.exception("Blind evaluation session restore failed")
+        raise HTTPException(status_code=500, detail="تعذر استعادة جلسة المراجعة المعماة")
+    if session is None:
+        raise HTTPException(status_code=404, detail="جلسة المراجعة غير موجودة")
+    return {"ok": True, **session}
 
 
 @app.get("/api/evaluation/export", dependencies=[Depends(require_access)])
