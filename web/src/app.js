@@ -168,6 +168,7 @@ const state = {
   hostToken: null,
   hostTimersStarted: false,
   hostStopping: false,
+  hostPollInFlight: false,
   workerBusy: false,
   hostHeartbeatTimer: null,
   hostPollTimer: null,
@@ -323,9 +324,12 @@ async function processPendingReferenceAnalyses() {
 
 async function pollLaptopQueue() {
   if (!state.hostToken || state.workerBusy || state.referenceAnalysisRunning
-      || state.referencePollBusy || state.modelStartupCheckRunning || state.hostStopping) return;
+      || state.referencePollBusy || state.modelStartupCheckRunning || state.hostStopping
+      || state.hostPollInFlight) return;
+  state.hostPollInFlight = true;
   try {
     await processPendingReferenceAnalyses();
+    if (state.hostStopping) return;
     if (!state.client || !(await state.client.checkAuthorization().catch(() => false))) return;
     const response = await hostApi('/api/host/next-job');
     if (!response.job) return;
@@ -341,6 +345,8 @@ async function pollLaptopQueue() {
     await scanJob(jobId);
   } catch (error) {
     console.warn('Laptop processing queue poll failed', error);
+  } finally {
+    state.hostPollInFlight = false;
   }
 }
 
@@ -2101,7 +2107,7 @@ async function scanJob(jobId) {
   const job = jobResult.job;
   const checkpointByChat = new Map(job.chats.map((item) => [String(item.chat_id), item]));
   const chats = job.selected_chat_ids.map((id) => state.dialogs.find((item) => item.id === String(id)) || { id: String(id), title: `Chat ${id}` });
-  state.pauseRequested = false;
+  state.pauseRequested = state.hostStopping;
   $('start-scan').disabled = true;
   $('pause-scan').disabled = false;
   $('resume-scan').classList.add('hidden');
@@ -2792,7 +2798,7 @@ async function stopLaptopHostSafely() {
     notify('جارٍ إيقاف تحليل المراجع عند الحد الآمن التالي قبل قفل التطبيق.');
   }
 
-  while (state.workerBusy || state.referenceAnalysisRunning) {
+  while (state.workerBusy || state.referenceAnalysisRunning || state.hostPollInFlight) {
     if (Date.now() - startedAt > maxWaitMs) {
       state.hostStopping = false;
       notify('لم تتوقف المعالجة بأمان خلال المهلة المحددة. لم يتم قفل التطبيق أو قطع Telegram. أوقف المهمة يدويًا ثم أعد المحاولة.', 'error');
