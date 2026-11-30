@@ -895,7 +895,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
                     "reason": "reference_vector_missing", "items": [], "count": 0,
                 })
                 continue
-            pool_limit = min(200, candidate_pool_size(body.top_k))
+            pool_limit = min(20, candidate_pool_size(body.top_k))
             candidates = await db.search_assets(
                 pool, query["query_embedding"], query["query_crop_embeddings"],
                 body.selected_chat_ids, query["model_key"], query["model_revision"],
@@ -931,7 +931,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
         "ok": True, "models": results, "mode": body.search_mode,
         "review_candidate_items": list(review_candidate_by_id.values()),
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
-        "evaluation_candidate_pool_limit_per_model": 200,
+        "evaluation_candidate_pool_limit_per_model": 20,
         "score_semantics": "mode_weighted_ranking_signal_not_probability",
     }
 
