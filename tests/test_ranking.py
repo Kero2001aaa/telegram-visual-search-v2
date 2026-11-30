@@ -1,6 +1,6 @@
 from app.core.ranking import (
     attribute_similarity, candidate_pool_size, merge_attribute_payloads,
-    rank_candidates, region_attribute_similarity, rerank_candidate,
+    rank_candidates, region_attribute_match, region_attribute_similarity, rerank_candidate,
 )
 
 
@@ -280,3 +280,56 @@ def test_region_mode_profiles_emphasize_the_selected_relevance_dimension():
     assert style_score is not None and cut_score is not None
     assert style_score > 0.70
     assert cut_score > 0.75
+
+
+def test_one_candidate_region_cannot_be_reused_for_multiple_query_regions():
+    query_regions = [
+        {"label": "dress", "garment_categories": ["midi dress"],
+         "colors": ["olive green"], "cuts": ["ruched construction"]},
+        {"label": "second garment", "garment_categories": ["midi dress"],
+         "colors": ["olive green"], "cuts": ["ruched construction"]},
+    ]
+    candidate_regions = [
+        {"label": "single dress", "garment_categories": ["midi dress"],
+         "colors": ["olive green"], "cuts": ["ruched construction"]},
+    ]
+    score, coverage = region_attribute_match(
+        query_regions, candidate_regions, mode="garment_specific"
+    )
+    assert score == 0.5
+    assert coverage == 0.5
+    assert region_attribute_similarity(
+        query_regions, candidate_regions, mode="garment_specific"
+    ) == 0.5
+
+
+def test_one_to_one_region_matching_uses_distinct_candidate_regions():
+    region_a = {"label": "green dress", "garment_categories": ["midi dress"],
+                "colors": ["olive green"], "cuts": ["ruched construction"]}
+    region_b = {"label": "red trousers", "garment_categories": ["trousers"],
+                "colors": ["red"], "cuts": ["wide-leg cut"]}
+    score, coverage = region_attribute_match(
+        [region_a, region_b], [region_a, region_b], mode="garment_specific"
+    )
+    assert score == 1.0
+    assert coverage == 1.0
+
+
+def test_low_region_coverage_does_not_qualify_as_a_garment_specific_match():
+    query = {
+        "region_attributes": [
+            {"label": "dress", "garment_categories": ["midi dress"],
+             "colors": ["olive green"], "cuts": ["ruched construction"]},
+            {"label": "trousers", "garment_categories": ["trousers"],
+             "colors": ["black"], "cuts": ["wide-leg cut"]},
+        ],
+    }
+    candidate = {
+        "region_attributes": [
+            {"label": "dress", "garment_categories": ["midi dress"],
+             "colors": ["olive green"], "cuts": ["ruched construction"]},
+        ],
+    }
+    _score, details = rerank_candidate(0.99, query, candidate, "garment_specific")
+    assert details["region_attribute_coverage"] == 0.5
+    assert details["mode_match"] == 0.0
