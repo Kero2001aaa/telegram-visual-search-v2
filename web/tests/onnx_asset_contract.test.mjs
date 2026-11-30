@@ -230,7 +230,9 @@ test('MODA ONNX and manifest are auto-imported from the same-origin static bundl
   assert.ok(app.includes('async function autoImportModaModelAtStartup'));
   assert.ok(app.includes('await importModaBundleFromUrls()'));
   assert.ok(app.includes('runAutomaticModelStartupChecks()'));
-  assert.ok(moda.includes("const MODEL_PATH = '/static/models/moda/moda-fashion-512d.onnx'"));
+  assert.ok(moda.includes("const MODEL_PATH = '/api/models/moda/onnx'"));
+  assert.ok(moda.includes("const MANIFEST_PATH = '/api/models/moda/manifest'"));
+  assert.ok(moda.includes('const fileName = manifest.onnx_file;'));
   assert.ok(moda.includes('export async function importModaBundleFromUrls'));
   assert.ok(moda.includes("credentials: 'same-origin'"));
   assert.ok(moda.includes("cache: 'no-store'"));
@@ -278,8 +280,8 @@ test('automatic MODA import fails closed when either same-origin asset is unavai
     /HTTP 404/,
   );
   assert.equal(calls.length, 2);
-  assert.ok(calls.some(({ url }) => url === '/static/models/moda/moda-fashion-512d.onnx'));
-  assert.ok(calls.some(({ url }) => url === '/static/models/moda/moda-fashion-512d.onnx.manifest.json'));
+  assert.ok(calls.some(({ url }) => url === '/api/models/moda/onnx'));
+  assert.ok(calls.some(({ url }) => url === '/api/models/moda/manifest'));
   for (const { options } of calls) {
     assert.equal(options.credentials, 'same-origin');
     assert.equal(options.cache, 'no-store');
@@ -340,4 +342,29 @@ test('MODA refuses a cached bundle whose ONNX bytes do not match the manifest di
     if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
     else delete globalThis.caches;
   }
+});
+
+
+test('Florence-2 and SigLIP model, processor and tokenizer revisions come from the canonical registry', async () => {
+  const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  const manifest = registry.analysis_model_manifest;
+  for (const key of ['florence', 'siglip']) {
+    const model = manifest.models[key];
+    assert.match(model.revision, /^[a-f0-9]{40}$/);
+    assert.equal(model.processor_revision, model.revision);
+    assert.equal(model.tokenizer_revision, model.revision);
+    assert.ok(model.preprocessing_key);
+  }
+  assert.ok(analysis.includes('revision: FLORENCE_REVISION'));
+  assert.ok(analysis.includes('revision: SIGLIP_REVISION'));
+  assert.ok(analysis.includes('model_manifest_version: ANALYSIS_MODEL_MANIFEST.manifestVersion'));
+});
+
+test('automatic model smoke test reports the actual provider and accepts the explicit WASM fallback policy', () => {
+  const registry = JSON.parse(require('node:fs').readFileSync(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  assert.equal(registry.model_runtime_policy.preferred_execution_provider, 'webgpu');
+  assert.equal(registry.model_runtime_policy.fallback_execution_provider, 'wasm');
+  assert.equal(registry.model_runtime_policy.allow_wasm_fallback_after_webgpu_failure, true);
+  assert.ok(app.includes('const expectedProvider = automatic ? runtime.device : \'webgpu\''));
+  assert.ok(app.includes('getAnalysisResourceStatus'));
 });
