@@ -513,11 +513,18 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
                 min_score_threshold=0.25,
             )
+            with pytest.raises(ValueError, match="persisted blind-review order"):
+                await db.save_feedback(
+                    pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
+                    rating="relevant", reason=None, search_mode="same_outfit",
+                    reviewer_id="owner", review_session_id=session_id,
+                    reviewed_candidate_order=0, candidate_pool_sha256=digest,
+                )
             await db.save_feedback(
                 pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
                 rating="relevant", reason=None, search_mode="same_outfit",
                 reviewer_id="owner", review_session_id=session_id,
-                reviewed_candidate_order=0, candidate_pool_sha256=digest,
+                reviewed_candidate_order=1, candidate_pool_sha256=digest,
             )
             # One missing judgment means the session must not enter the export.
             assert await db.export_evaluation_rows(pool) == []
@@ -525,7 +532,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 pool, reference_key=reference_key, candidate_asset_id=candidate_ids[1],
                 rating="somewhat_relevant", reason=None, search_mode="same_outfit",
                 reviewer_id="owner", review_session_id=session_id,
-                reviewed_candidate_order=1, candidate_pool_sha256=digest,
+                reviewed_candidate_order=0, candidate_pool_sha256=digest,
             )
             exported = [
                 row for row in await db.export_evaluation_rows(pool)
