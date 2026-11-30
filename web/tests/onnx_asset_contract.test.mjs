@@ -213,3 +213,13 @@ test('all search modes expose distinct Arabic explanations in the query UI', () 
   assert.ok(html.includes('id="search-mode-description"'));
   assert.ok(app.includes("$('search-mode').addEventListener('change', updateSearchModeDescription)"));
 });
+
+test('full deep reindex refreshes Telegram candidates and queues all references for new query vectors', () => {
+  const start = app.indexOf('async function startFullDeepReindex()');
+  const end = app.indexOf('async function startNewScan()', start);
+  const body = app.slice(start, end);
+  assert.ok(body.includes('await startNewScan()'));
+  assert.ok(body.includes("method: 'PATCH', body: { status: 'pending', error: null }"));
+  assert.ok(body.includes('for (const item of state.references.slice())'));
+  assert.ok(body.includes('if (referencesQueued) await analyzeReferences()'));
+});

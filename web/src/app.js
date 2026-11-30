@@ -2068,13 +2068,29 @@ async function startFullDeepReindex() {
     return notify('لا يمكن إعادة بناء فهرس MODA: استورد نموذج MODA وتأكد من جاهزيته على هذا الجهاز أولًا.', 'error');
   }
   const confirmed = window.confirm(
-    'سيعاد فحص كل الرسائل المتاحة في المجموعات المحددة من الأحدث إلى الأقدم، مع FashionCLIP وMODA وFlorence-2 وSigLIP. قد تستغرق العملية وقتًا طويلًا. الصور الأصلية تبقى على الجهاز؛ يُرسل الفهرس والمتجهات والمعاينات المصغرة فقط. هل تبدأ؟',
+    'سيعاد فحص كل الرسائل المتاحة في المجموعات المحددة من الأحدث إلى الأقدم، مع FashionCLIP وMODA وFlorence-2 وSigLIP، ثم ستعاد معالجة كل الصور المرجعية لضمان توافق متجه الاستعلام مع النموذج. قد تستغرق العملية وقتًا طويلًا. صور Telegram الأصلية تبقى على الجهاز؛ يُرسل الفهرس والمتجهات والمعاينات المصغرة فقط. هل تبدأ؟',
   );
   if (!confirmed) return;
   $('scan-analysis-depth').value = 'deep';
   $('scan-limit').value = '0';
   $('scan-since').value = '';
   await startNewScan();
+  // A full corpus rebuild must update query/reference vectors as well as Telegram candidates.
+  let referencesQueued = 0;
+  for (const item of state.references.slice()) {
+    try {
+      await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+        method: 'PATCH', body: { status: 'pending', error: null },
+      });
+      item.analysis_status = 'pending';
+      item.analysis_error = null;
+      referencesQueued += 1;
+    } catch (error) {
+      notify('تعذر تجهيز الصورة المرجعية ' + (item.name || item.id) + ' لإعادة التحليل: ' + error.message, 'error');
+    }
+  }
+  renderReferences();
+  if (referencesQueued) await analyzeReferences();
 }
 
 async function startNewScan() {
