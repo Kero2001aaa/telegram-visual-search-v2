@@ -26,6 +26,12 @@ def test_postgres_schema_and_laptop_queue_round_trip():
             # Initialization must be safe to repeat after deploys and restarts.
             await db.initialize(pool)
             await db.initialize(pool)
+            async with pool.acquire() as connection:
+                migrations = await connection.fetch(
+                    "SELECT version,schema_sha256 FROM schema_migrations ORDER BY version"
+                )
+            assert [row["version"] for row in migrations] == [1, 2, 3]
+            assert all(len(str(row["schema_sha256"]).strip()) == 64 for row in migrations)
 
             await db.register_processing_host(pool, host_hash, "CI laptop host")
             assert await db.verify_processing_host(pool, host_hash)
@@ -111,6 +117,18 @@ def test_postgres_schema_and_laptop_queue_round_trip():
             assert await db.claim_next_job(pool) == job_id
             running = await db.get_job(pool, job_id)
             assert running["status"] == "running"
+
+            # Simulate the browser process sleeping or closing before its lease expires.
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "UPDATE search_jobs SET worker_lease_until=NOW()-INTERVAL '1 second' WHERE id=$1",
+                    job_id,
+                )
+            reclaimed = await db.claim_next_job(pool)
+            assert reclaimed == job_id
+            assert await db.claim_next_job(pool) is None
+            reclaimed_job = await db.get_job(pool, job_id)
+            assert reclaimed_job["status"] == "running"
         finally:
             async with pool.acquire() as connection:
                 await connection.execute("DELETE FROM search_jobs WHERE id=ANY($1::uuid[])", [job_id, second_job_id])
@@ -492,6 +510,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 fashionclip_preprocessing_key="fashionclip224_center_v1",
                 moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
                 moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+                min_score_threshold=0.25,
             )
             await db.save_feedback(
                 pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
@@ -518,6 +537,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert row["relevance_grades"][str(candidate_ids[0])] == 2
             assert row["relevance_grades"][str(candidate_ids[1])] == 1
             assert row["candidate_pool_sha256"] == digest
+            assert row["min_score_threshold"] == 0.25
             assert row["reviewer_ids"] == ["owner"]
         finally:
             async with pool.acquire() as connection:
