@@ -360,7 +360,7 @@ test('Florence-2 and SigLIP model, processor and tokenizer revisions come from t
   assert.ok(analysis.includes('model_manifest_version: ANALYSIS_MODEL_MANIFEST.manifestVersion'));
 });
 
-test('automatic model smoke test reports the actual provider and accepts the explicit WASM fallback policy', () => {
+test('automatic model smoke test reports the actual provider and accepts the explicit WASM fallback policy', async () => {
   const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
   assert.equal(registry.model_runtime_policy.preferred_execution_provider, 'webgpu');
   assert.equal(registry.model_runtime_policy.fallback_execution_provider, 'wasm');
