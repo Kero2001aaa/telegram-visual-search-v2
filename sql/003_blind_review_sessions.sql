@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS search_evaluation_sessions (
     split TEXT NOT NULL DEFAULT 'test' CHECK (split IN ('train','validation','test')),
     judgment_guideline_version TEXT NOT NULL DEFAULT 'fashion-relevance-v1',
     candidate_pool_candidate_ids BIGINT[] NOT NULL,
+    review_candidate_order_ids BIGINT[] NOT NULL,
     candidate_pool_sha256 CHAR(64) NOT NULL,
     fashionclip_retrieved_candidate_ids BIGINT[] NOT NULL,
     moda_retrieved_candidate_ids BIGINT[] NOT NULL,
