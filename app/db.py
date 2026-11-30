@@ -15,6 +15,7 @@ except ImportError:  # Allows schema/unit tests without the deployment database 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_FILE = BASE_DIR / "sql" / "001_initial.sql"
+FEEDBACK_MODE_MIGRATION_FILE = BASE_DIR / "sql" / "002_feedback_per_mode.sql"
 
 
 async def open_pool(database_url: str) -> asyncpg.Pool:
@@ -32,8 +33,11 @@ async def open_pool(database_url: str) -> asyncpg.Pool:
 
 async def initialize(pool: asyncpg.Pool) -> None:
     schema = SCHEMA_FILE.read_text(encoding="utf-8")
+    feedback_mode_migration = FEEDBACK_MODE_MIGRATION_FILE.read_text(encoding="utf-8")
     async with pool.acquire() as connection:
-        await connection.execute(schema)
+        async with connection.transaction():
+            await connection.execute(schema)
+            await connection.execute(feedback_mode_migration)
 
 
 def vector_literal(values: list[float]) -> str:
@@ -580,9 +584,8 @@ async def save_feedback(pool: asyncpg.Pool, *, reference_key: str, candidate_ass
         await connection.execute(
             """INSERT INTO relevance_feedback(reference_key,candidate_asset_id,rating,reason,search_mode)
                VALUES($1,$2,$3,$4,$5)
-               ON CONFLICT(reference_key,candidate_asset_id) DO UPDATE SET
-                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,search_mode=EXCLUDED.search_mode,
-                 created_at=NOW()""",
+               ON CONFLICT(reference_key,candidate_asset_id,search_mode) DO UPDATE SET
+                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,created_at=NOW()""",
             reference_key, candidate_asset_id, rating, reason, search_mode,
         )
 

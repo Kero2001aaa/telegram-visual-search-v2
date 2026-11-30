@@ -401,6 +401,35 @@ def test_postgres_model_index_coverage_is_exact_revision_and_chat_scoped():
             )
             assert all_scope["candidate_asset_count"] == 3
             assert all_scope["global_indexed_assets"] == 1
+
+            # One candidate may be relevant in one mode and irrelevant in another.
+            # Updating an existing judgment in the same mode should be idempotent.
+            feedback_reference = f"coverage-test-{uuid4()}"
+            await db.save_feedback(
+                pool, reference_key=feedback_reference, candidate_asset_id=asset_id,
+                rating="relevant", reason="same outfit match", search_mode="same_outfit",
+            )
+            await db.save_feedback(
+                pool, reference_key=feedback_reference, candidate_asset_id=asset_id,
+                rating="irrelevant", reason="different palette", search_mode="same_color_palette",
+            )
+            await db.save_feedback(
+                pool, reference_key=feedback_reference, candidate_asset_id=asset_id,
+                rating="somewhat_relevant", reason="revised same-outfit judgment", search_mode="same_outfit",
+            )
+            async with pool.acquire() as connection:
+                feedback_rows = await connection.fetch(
+                    """SELECT search_mode,rating FROM relevance_feedback
+                       WHERE reference_key=$1 AND candidate_asset_id=$2
+                       ORDER BY search_mode""",
+                    feedback_reference, asset_id,
+                )
+            assert len(feedback_rows) == 2
+            feedback_by_mode = {row["search_mode"]: row["rating"] for row in feedback_rows}
+            assert feedback_by_mode == {
+                "same_outfit": "somewhat_relevant",
+                "same_color_palette": "irrelevant",
+            }
         finally:
             async with pool.acquire() as connection:
                 await connection.execute(
