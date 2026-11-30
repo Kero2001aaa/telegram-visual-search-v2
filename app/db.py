@@ -620,6 +620,7 @@ async def create_evaluation_session(
     split: str,
     judgment_guideline_version: str,
     candidate_pool_candidate_ids: list[int],
+    review_candidate_order_ids: list[int],
     candidate_pool_sha256: str,
     fashionclip_retrieved_candidate_ids: list[int],
     moda_retrieved_candidate_ids: list[int],
@@ -642,6 +643,9 @@ async def create_evaluation_session(
     if expected_digest != str(candidate_pool_sha256).lower():
         raise ValueError("Evaluation candidate pool SHA-256 does not match its IDs.")
     pool_set = set(pool_ids)
+    review_order = [int(value) for value in review_candidate_order_ids]
+    if len(review_order) != len(pool_ids) or set(review_order) != pool_set:
+        raise ValueError("Review candidate order must be an exact permutation of the candidate pool.")
     for label, values in (
         ("FashionCLIP retrieved", fashionclip_retrieved_candidate_ids),
         ("MODA retrieved", moda_retrieved_candidate_ids),
@@ -663,18 +667,72 @@ async def create_evaluation_session(
             """INSERT INTO search_evaluation_sessions(
                  id,reference_key,query_family_id,search_mode,split,
                  judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
-                 fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
+                 review_candidate_order_ids,fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
                  fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
                  fashionclip_model_revision,fashionclip_preprocessing_key,
                  moda_model_revision,moda_preprocessing_key,min_score_threshold)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)""",
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
             session_id, reference_key, query_family_id, search_mode, split,
             judgment_guideline_version, pool_ids, expected_digest,
-            fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
+            review_order, fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
             fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
             fashionclip_model_revision, fashionclip_preprocessing_key,
             moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
         )
+
+
+async def get_evaluation_session(
+    pool: asyncpg.Pool, session_id: UUID, *, reviewer_id: str = "owner"
+) -> dict[str, Any] | None:
+    async with pool.acquire() as connection:
+        record = await connection.fetchrow(
+            """SELECT * FROM search_evaluation_sessions WHERE id=$1""",
+            session_id,
+        )
+        if not record:
+            return None
+        rows = await connection.fetch(
+            """SELECT a.id AS asset_id,a.asset_key,a.sha256,a.chat_id,a.message_id,
+                      a.chat_title,a.message_date,a.message_url,a.message_caption,
+                      a.mime_type,a.width,a.height,a.byte_size,a.annotation_json,
+                      a.attributes_json,a.preview_storage_key
+               FROM visual_assets a
+               WHERE a.id=ANY($1::bigint[])""",
+            record["candidate_pool_candidate_ids"],
+        )
+        feedback = await connection.fetch(
+            """SELECT candidate_asset_id
+               FROM relevance_feedback
+               WHERE review_session_id=$1 AND reviewer_id=$2""",
+            session_id, reviewer_id,
+        )
+    by_id = {int(row["asset_id"]): dict(row) for row in rows}
+    ordered_ids = [int(value) for value in record["review_candidate_order_ids"]]
+    candidates = [by_id[value] for value in ordered_ids if value in by_id]
+    for item in candidates:
+        for key in ("annotation_json", "attributes_json"):
+            if isinstance(item.get(key), str):
+                try:
+                    item[key] = json.loads(item[key])
+                except json.JSONDecodeError:
+                    item[key] = {}
+        if item.get("chat_id") is not None:
+            item["chat_id"] = str(item["chat_id"])
+        if item.get("message_id") is not None:
+            item["message_id"] = str(item["message_id"])
+    return {
+        "session_id": str(record["id"]),
+        "reference_key": str(record["reference_key"]),
+        "query_family_id": str(record["query_family_id"]),
+        "search_mode": str(record["search_mode"]),
+        "min_score_threshold": float(record["min_score_threshold"]),
+        "candidate_pool_sha256": str(record["candidate_pool_sha256"]).strip(),
+        "candidate_pool_candidate_ids": [int(value) for value in record["candidate_pool_candidate_ids"]],
+        "review_candidate_order_ids": ordered_ids,
+        "review_candidate_items": candidates,
+        "reviewed_candidate_asset_ids": [int(row["candidate_asset_id"]) for row in feedback],
+        "candidate_count": len(ordered_ids),
+    }
 
 
 async def save_feedback(
