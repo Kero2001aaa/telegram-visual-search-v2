@@ -1,27 +1,40 @@
 # Automatic model startup
 
-The laptop browser now runs model startup checks after the authenticated workspace is restored.
+The laptop browser validates local model caches and performs local inference diagnostics after the authenticated workspace is restored.
 
 ## MODA ONNX + manifest
 
-When the app starts on a laptop:
-1. Verify the ONNX + manifest already stored in Cache Storage, including SHA-256 and ONNX session initialization.
-2. If no valid local bundle exists, fetch both same-origin assets:
-   - `/static/models/moda/moda-fashion-512d.onnx`
-   - `/static/models/moda/moda-fashion-512d.onnx.manifest.json`
-3. Validate the exact model revision, preprocessing contract, file size and SHA-256 before caching.
-4. Verify that ONNX Runtime can construct a session. On failure, restore the previous cached bundle if one existed.
-5. Keep the manual file import as a fallback when the static artifacts are not present.
+The permanent distribution source is the immutable GitHub Release recorded in `models/model_registry.json`:
 
-The binary model is not committed to Git because it is large. The current `.github/workflows/moda-onnx-validation.yml` uploads it as a GitHub Actions artifact; that artifact is not automatically served by Render. The verified files must be included in the deployed static asset directory at `app/static/models/moda/` for first-time automatic import on a clean browser.
+- Release tag: `moda-fashion-512d-onnx-v1.0.0`
+- Manifest endpoint: `/api/models/moda/manifest`
+- ONNX endpoint: `/api/models/moda/onnx`
+
+The API requires the application access cookie and streams the release asset from GitHub. It never stores the 800+ MB model in the Render filesystem or in Git. The browser:
+1. Verifies a previously cached bundle using the manifest, SHA-256 and ONNX session initialization.
+2. If no valid local bundle exists, fetches the manifest and ONNX from the two authenticated same-origin API paths.
+3. Validates model key, pinned source revision, preprocessing contract, file size and SHA-256 before caching.
+4. Checks that ONNX Runtime can create a session. If replacement fails, the previous cached pair is restored.
+5. Keeps manual import as a fallback.
+
+The export workflow publishes the permanent Release only after checkpoint SHA validation, ONNX export and PyTorch/ONNX numerical parity pass. The GitHub Actions artifact remains a short-lived CI artifact; it is not the production distribution URL. A clean laptop cannot auto-import MODA until the pinned Release exists. If the Release has not yet been published, the endpoint returns HTTP 503 and manual import remains available.
 
 ## Florence-2 + SigLIP
 
-After workspace restore on a non-mobile laptop, the app runs one automatic WebGPU smoke test using a deterministic image drawn locally in a canvas. It does not read Telegram images, reference images, or upload the test sample. It checks:
-- Florence-2 returns all four configured task outputs.
-- SigLIP returns non-empty facet predictions.
-- Both models report WebGPU as their actual provider; CPU/WASM fallback is not accepted by the smoke test.
+Both model IDs, immutable repository revisions, processor/tokenizer revisions, preprocessing keys and dtype policy are declared once in `models/model_registry.json`. The browser manifest adapter imports that registry; the Python model API returns the same metadata. The app pins the same revision on model, processor and tokenizer downloads.
 
-Transformers.js downloads missing model files from the model repositories and reuses its browser cache on later starts. The test runs once per page load. The Telegram job queue is paused during the import/inference startup window and resumed immediately after success or failure.
+Automatic laptop startup uses a locally generated synthetic image. It does not read Telegram media or saved reference images and does not upload the test image. The smoke test verifies the four configured Florence task outputs and non-empty SigLIP facets.
 
-This is an execution/readiness smoke test, not a measure of fashion retrieval accuracy or an assertion that the model's labels are correct.
+## Execution-provider policy
+
+- WebGPU is the preferred execution provider.
+- WASM CPU is an allowed fallback if WebGPU is unavailable or initialization/inference fails.
+- The automatic readiness smoke test accepts and reports the provider that actually executed the models.
+- The manual hardware diagnostic remains strict WebGPU so it can distinguish actual GPU execution from a CPU fallback.
+- A successful model load or smoke test is not a retrieval-quality acceptance result.
+
+## Resource diagnostics
+
+The browser reports available measurements only: JavaScript heap values when Chromium exposes them, browser storage quota/usage, device memory hint, hardware concurrency, provider and model timings. Portable browser APIs do not expose a reliable GPU-memory usage counter; the diagnostic explicitly reports that value as unavailable rather than estimating it.
+
+The Telegram queue is paused during startup import/inference checks and resumed after success or failure. The laptop remains the sole Telegram and inference host.
