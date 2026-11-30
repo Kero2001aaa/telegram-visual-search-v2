@@ -160,6 +160,7 @@ const state = {
   reviewSessionId: null,
   reviewPoolSha256: null,
   blindReviewMode: false,
+  blindReferenceObjectUrl: null,
   blindReviewOrder: [],
   blindReviewedCandidateIds: new Set(),
   searchDiagnostics: null,
@@ -2398,6 +2399,14 @@ async function toggleBlindReview() {
     });
     state.reviewSessionId = session.session_id;
     state.reviewPoolSha256 = session.candidate_pool_sha256;
+    const reviewReferenceKey = encodeURIComponent(state.reviewSessionPayload.reference_key);
+    const referenceResponse = await fetch(
+      '/api/references/' + reviewReferenceKey + '/image',
+      { credentials: 'same-origin', cache: 'no-store' },
+    );
+    if (!referenceResponse.ok) throw new Error('تعذر تحميل صورة المرجع لعرض المراجعة المعماة.');
+    if (state.blindReferenceObjectUrl) URL.revokeObjectURL(state.blindReferenceObjectUrl);
+    state.blindReferenceObjectUrl = URL.createObjectURL(await referenceResponse.blob());
     state.blindReviewOrder = shuffleReviewCandidates(
       state.reviewCandidates.map((item) => Number(item.asset_id)),
     );
@@ -2580,6 +2589,19 @@ async function renderResults(reference) {
     return;
   }
   if (blind) {
+    const referencePanel = document.createElement('section');
+    referencePanel.className = 'card inset blind-reference-panel';
+    appendText(referencePanel, 'h3', 'الصورة المرجعية');
+    if (state.blindReferenceObjectUrl) {
+      const referenceImage = document.createElement('img');
+      referenceImage.src = state.blindReferenceObjectUrl;
+      referenceImage.alt = 'Reference image for blind visual-search review';
+      referenceImage.className = 'blind-reference-image';
+      referenceImage.loading = 'eager';
+      referencePanel.append(referenceImage);
+    }
+    appendText(referencePanel, 'p', 'قيّم كل مرشح مقارنة بهذه الصورة. ترتيب المرشحين عشوائي، ولا تظهر أسماء النماذج أو درجاتها.');
+    target.append(referencePanel);
     const progress = appendText(
       target, 'p',
       `مراجعة معماة · ${state.blindReviewedCandidateIds.size}/${state.blindReviewOrder.length} تم تقييمهم · ترتيب الصور عشوائي ولا يعرض ترتيب أو درجات أي نموذج.`,
