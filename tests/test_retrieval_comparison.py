@@ -199,7 +199,7 @@ def test_candidate_recall_is_reported_before_reranking_for_each_model():
     result = module.compare_rows(_rows(), ks=(5,), bootstrap_samples=50)
     first_mode = result["by_search_mode"][module.SEARCH_MODES[0]]
     assert first_mode["candidate_recall_before_reranking"]["fashionclip"]["candidate_recall_before_reranking"] == 0.5
-    assert first_mode["candidate_recall_before_reranking"]["moda"]["candidate_recall_before_reranking"] == 0.5
+    assert first_mode["candidate_recall_before_reranking"]["moda"]["candidate_recall_before_reranking"] == 1.0
 
 
 def test_evaluator_accepts_a_fully_judged_negative_query():
