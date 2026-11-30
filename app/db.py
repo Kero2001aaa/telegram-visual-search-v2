@@ -15,6 +15,7 @@ except ImportError:  # Allows schema/unit tests without the deployment database 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCHEMA_FILE = BASE_DIR / "sql" / "001_initial.sql"
+FEEDBACK_MODE_MIGRATION_FILE = BASE_DIR / "sql" / "002_feedback_per_mode.sql"
 
 
 async def open_pool(database_url: str) -> asyncpg.Pool:
@@ -32,8 +33,11 @@ async def open_pool(database_url: str) -> asyncpg.Pool:
 
 async def initialize(pool: asyncpg.Pool) -> None:
     schema = SCHEMA_FILE.read_text(encoding="utf-8")
+    feedback_mode_migration = FEEDBACK_MODE_MIGRATION_FILE.read_text(encoding="utf-8")
     async with pool.acquire() as connection:
-        await connection.execute(schema)
+        async with connection.transaction():
+            await connection.execute(schema)
+            await connection.execute(feedback_mode_migration)
 
 
 def vector_literal(values: list[float]) -> str:
@@ -394,6 +398,67 @@ async def search_assets(
     return list(by_asset.values())
 
 
+async def get_search_index_coverage(
+    pool: asyncpg.Pool,
+    *,
+    model_key: str,
+    model_revision: str,
+    preprocessing_key: str,
+    chat_ids: list[int],
+) -> dict[str, Any]:
+    """Report exact-model coverage for Telegram assets without reading image bytes."""
+    async with pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """SELECT
+                 COUNT(*)::int AS candidate_asset_count,
+                 COUNT(*) FILTER (WHERE EXISTS (
+                     SELECT 1 FROM visual_asset_embeddings e
+                     WHERE e.asset_id=a.id AND e.model_key=$1 AND e.model_revision=$2
+                       AND e.preprocessing_key=$3 AND e.embedding_kind='global'
+                 ))::int AS global_indexed_assets,
+                 COUNT(*) FILTER (WHERE EXISTS (
+                     SELECT 1 FROM visual_asset_embeddings e
+                     WHERE e.asset_id=a.id AND e.model_key=$1 AND e.model_revision=$2
+                       AND e.preprocessing_key=$3
+                       AND e.embedding_kind IN ('garment_crop','region_crop')
+                 ))::int AS crop_indexed_assets,
+                 COUNT(*) FILTER (WHERE (
+                     (CASE WHEN jsonb_typeof(a.attributes_json->'garment_categories')='array'
+                           THEN jsonb_array_length(a.attributes_json->'garment_categories') ELSE 0 END) > 0
+                     OR (CASE WHEN jsonb_typeof(a.attributes_json->'colors')='array'
+                              THEN jsonb_array_length(a.attributes_json->'colors') ELSE 0 END) > 0
+                     OR (CASE WHEN jsonb_typeof(a.attributes_json->'cuts')='array'
+                              THEN jsonb_array_length(a.attributes_json->'cuts') ELSE 0 END) > 0
+                     OR a.attributes_json ? 'attribute_scores'
+                 ))::int AS deep_attribute_assets,
+                 MIN(a.message_date) AS oldest_message_date,
+                 MAX(a.message_date) AS newest_message_date
+               FROM visual_assets a
+               WHERE a.source_type='telegram_message'
+                 AND (cardinality($4::bigint[])=0 OR a.chat_id=ANY($4::bigint[]))""",
+            model_key, model_revision, preprocessing_key, chat_ids,
+        )
+    data = dict(row) if row else {}
+    total = int(data.get("candidate_asset_count") or 0)
+    global_count = int(data.get("global_indexed_assets") or 0)
+    crop_count = int(data.get("crop_indexed_assets") or 0)
+    attribute_count = int(data.get("deep_attribute_assets") or 0)
+    data.update({
+        "candidate_asset_count": total,
+        "global_indexed_assets": global_count,
+        "crop_indexed_assets": crop_count,
+        "deep_attribute_assets": attribute_count,
+        "missing_global_assets": max(0, total - global_count),
+        "global_coverage_percent": round(100 * global_count / total, 2) if total else 0.0,
+        "crop_coverage_percent": round(100 * crop_count / total, 2) if total else 0.0,
+        "deep_attribute_coverage_percent": round(100 * attribute_count / total, 2) if total else 0.0,
+        "model_key": model_key,
+        "model_revision": model_revision,
+        "preprocessing_key": preprocessing_key,
+    })
+    return data
+
+
 async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mode: str,
                      selected_chat_ids: list[int], requested_since: Any, top_k: int,
                      max_messages: int = 2000, analysis_depth: str = "deep") -> None:
@@ -519,9 +584,8 @@ async def save_feedback(pool: asyncpg.Pool, *, reference_key: str, candidate_ass
         await connection.execute(
             """INSERT INTO relevance_feedback(reference_key,candidate_asset_id,rating,reason,search_mode)
                VALUES($1,$2,$3,$4,$5)
-               ON CONFLICT(reference_key,candidate_asset_id) DO UPDATE SET
-                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,search_mode=EXCLUDED.search_mode,
-                 created_at=NOW()""",
+               ON CONFLICT(reference_key,candidate_asset_id,search_mode) DO UPDATE SET
+                 rating=EXCLUDED.rating,reason=EXCLUDED.reason,created_at=NOW()""",
             reference_key, candidate_asset_id, rating, reason, search_mode,
         )
 

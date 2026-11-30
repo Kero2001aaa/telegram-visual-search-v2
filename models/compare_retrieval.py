@@ -233,7 +233,13 @@ def _metric_report(
             deltas = [right - left for left, right in zip(fashion, moda)]
             k_result[metric] = {
                 "fashionclip": round(_mean(fashion), 6),
+                "fashionclip_bootstrap_95_ci": [
+                    round(value, 6) for value in _bootstrap_ci(fashion, bootstrap_samples)
+                ],
                 "moda": round(_mean(moda), 6),
+                "moda_bootstrap_95_ci": [
+                    round(value, 6) for value in _bootstrap_ci(moda, bootstrap_samples)
+                ],
                 "delta_moda_minus_fashionclip": round(_mean(deltas), 6),
                 "paired_bootstrap_95_ci": [
                     round(value, 6) for value in _bootstrap_ci(deltas, bootstrap_samples)
@@ -243,18 +249,85 @@ def _metric_report(
     return result
 
 
+def _precision_at_five_quality_gate(
+    by_mode: dict[str, list[dict[str, Any]]],
+    *,
+    target_precision: float,
+    minimum_queries_per_mode: int,
+    bootstrap_samples: int,
+) -> dict[str, Any]:
+    """Require both models to meet target Precision@5 in every mode.
+
+    The lower endpoint of the query-family bootstrap 95% CI must also meet the
+    target; a high mean on a small or noisy sample is not sufficient.
+    """
+    mode_results: dict[str, Any] = {}
+    insufficient = False
+    failed = False
+    for mode in SEARCH_MODES:
+        mode_rows = by_mode.get(mode, [])
+        query_count = len({str(row["query_family_id"]) for row in mode_rows})
+        if query_count < minimum_queries_per_mode:
+            insufficient = True
+            mode_results[mode] = {
+                "status": "not_evaluated",
+                "independent_query_families": query_count,
+                "required_query_families": minimum_queries_per_mode,
+                "models": {},
+            }
+            continue
+        precision = _metric_report(mode_rows, (5,), bootstrap_samples)["5"]["precision"]
+        model_results = {}
+        mode_passed = True
+        for model in ("fashionclip", "moda"):
+            mean_value = precision[model]
+            ci = precision[f"{model}_bootstrap_95_ci"]
+            model_passed = mean_value >= target_precision and ci[0] >= target_precision
+            if not model_passed:
+                mode_passed = False
+            model_results[model] = {
+                "precision_at_5": mean_value,
+                "bootstrap_95_ci": ci,
+                "passed": model_passed,
+            }
+        if not mode_passed:
+            failed = True
+        mode_results[mode] = {
+            "status": "passed" if mode_passed else "failed",
+            "independent_query_families": query_count,
+            "required_query_families": minimum_queries_per_mode,
+            "models": model_results,
+        }
+    overall = "not_evaluated" if insufficient else ("failed" if failed else "passed")
+    return {
+        "status": overall,
+        "metric": "Precision@5",
+        "scope": "each_model_in_each_search_mode",
+        "target": target_precision,
+        "minimum_independent_query_families_per_mode": minimum_queries_per_mode,
+        "confidence_rule": "mean Precision@5 and the lower bound of the paired-query bootstrap 95% CI must both be at least the target",
+        "by_search_mode": mode_results,
+    }
+
+
 def compare_rows(
     rows: list[dict[str, Any]],
     ks: tuple[int, ...] = (1, 5, 10, 20),
     minimum_queries: int = 30,
     bootstrap_samples: int = 2000,
     minimum_queries_per_mode: int = 30,
+    target_precision_at_5: float = 0.85,
+    minimum_quality_queries_per_mode: int = 100,
 ) -> dict[str, Any]:
     _validate_rows(rows, minimum_queries, minimum_queries_per_mode)
     if not isinstance(bootstrap_samples, int) or bootstrap_samples < 2:
         raise ValueError("bootstrap_samples must be at least 2.")
     if not ks or any(not isinstance(k, int) or k < 1 for k in ks):
         raise ValueError("k values must be positive integers.")
+    if not isinstance(target_precision_at_5, (int, float)) or not 0.0 < target_precision_at_5 <= 1.0:
+        raise ValueError("target_precision_at_5 must be greater than 0 and at most 1.")
+    if not isinstance(minimum_quality_queries_per_mode, int) or minimum_quality_queries_per_mode < 2:
+        raise ValueError("minimum_quality_queries_per_mode must be at least 2.")
 
     by_mode = {
         mode: [row for row in rows if row["search_mode"] == mode]
@@ -278,6 +351,12 @@ def compare_rows(
         "metrics_scope": "pooled_diagnostic_only",
         "delta_direction": "MODA minus FashionCLIP; positive favors MODA",
         "metrics": _metric_report(rows, ks, bootstrap_samples),
+        "quality_gate": _precision_at_five_quality_gate(
+            by_mode,
+            target_precision=float(target_precision_at_5),
+            minimum_queries_per_mode=minimum_quality_queries_per_mode,
+            bootstrap_samples=bootstrap_samples,
+        ),
         "by_search_mode": {
             mode: {
                 "queries": len(mode_rows),
@@ -297,6 +376,8 @@ def main() -> None:
     parser.add_argument("--minimum-queries", type=int, default=30)
     parser.add_argument("--minimum-queries-per-mode", type=int, default=30)
     parser.add_argument("--bootstrap-samples", type=int, default=2000)
+    parser.add_argument("--target-precision-at-5", type=float, default=0.85)
+    parser.add_argument("--minimum-quality-queries-per-mode", type=int, default=100)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     rows = []
@@ -315,6 +396,8 @@ def main() -> None:
         minimum_queries=args.minimum_queries,
         bootstrap_samples=args.bootstrap_samples,
         minimum_queries_per_mode=args.minimum_queries_per_mode,
+        target_precision_at_5=args.target_precision_at_5,
+        minimum_quality_queries_per_mode=args.minimum_quality_queries_per_mode,
     )
     serialized = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.output:

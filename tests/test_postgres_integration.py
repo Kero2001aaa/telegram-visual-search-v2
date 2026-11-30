@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -324,6 +325,115 @@ def test_postgres_fast_reingest_preserves_deep_enrichment_and_deep_replacement_r
                 await connection.execute(
                     "DELETE FROM visual_assets WHERE asset_key=$1",
                     asset_key,
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_model_index_coverage_is_exact_revision_and_chat_scoped():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        chat_a = -int(uuid4().int % 9_000_000_000) - 1
+        chat_b = -int(uuid4().int % 9_000_000_000) - 1
+        model_key = "moda_fashion_distilled_512d_v1"
+        revision = "5db870476a54eb48b5c24b4e17243c953fd03056"
+        other_revision = "1" * 40
+        preprocessing = "moda_siglip224_squash_bicubic_v1"
+        asset_keys = [f"tg:{chat_a}:{uuid4().int % 2_000_000_000}",
+                      f"tg:{chat_a}:{uuid4().int % 2_000_000_000}",
+                      f"tg:{chat_b}:{uuid4().int % 2_000_000_000}"]
+        vector = [1.0] + [0.0] * 511
+        try:
+            await db.initialize(pool)
+            async with pool.acquire() as connection:
+                async with connection.transaction():
+                    for index, (asset_key, chat_id) in enumerate(zip(asset_keys, [chat_a, chat_a, chat_b])):
+                        payload = {
+                            "asset_key": asset_key,
+                            "source_type": "telegram_message",
+                            "chat_id": chat_id,
+                            "message_id": index + 1,
+                            "message_date": datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
+                            "attributes": {
+                                "garment_categories": ["dress"] if index == 0 else [],
+                                "colors": ["blue"] if index == 0 else [],
+                                "cuts": [],
+                            },
+                            "annotation": {"detailed_description": "blue dress" if index == 0 else ""},
+                            "embeddings": [],
+                        }
+                        await db._upsert_asset_on_connection(connection, payload)
+                    asset_id = await connection.fetchval(
+                        "SELECT id FROM visual_assets WHERE asset_key=$1", asset_keys[0]
+                    )
+                    await connection.execute(
+                        """INSERT INTO visual_asset_embeddings(
+                               asset_id,model_key,model_revision,preprocessing_key,
+                               embedding_kind,crop_index,embedding,is_l2_normalized
+                           ) VALUES($1,$2,$3,$4,'global',-1,$5::vector,TRUE)""",
+                        asset_id, model_key, revision, preprocessing, "[" + ",".join(map(str, vector)) + "]",
+                    )
+                    await connection.execute(
+                        """INSERT INTO visual_asset_embeddings(
+                               asset_id,model_key,model_revision,preprocessing_key,
+                               embedding_kind,crop_index,embedding,is_l2_normalized
+                           ) VALUES($1,$2,$3,$4,'global',-1,$5::vector,TRUE)""",
+                        asset_id, model_key, other_revision, preprocessing, "[" + ",".join(map(str, vector)) + "]",
+                    )
+            coverage = await db.get_search_index_coverage(
+                pool, model_key=model_key, model_revision=revision,
+                preprocessing_key=preprocessing, chat_ids=[chat_a],
+            )
+            assert coverage["candidate_asset_count"] == 2
+            assert coverage["global_indexed_assets"] == 1
+            assert coverage["deep_attribute_assets"] == 1
+            assert coverage["missing_global_assets"] == 1
+            assert coverage["global_coverage_percent"] == 50.0
+            assert coverage["newest_message_date"] is not None
+            all_scope = await db.get_search_index_coverage(
+                pool, model_key=model_key, model_revision=revision,
+                preprocessing_key=preprocessing, chat_ids=[],
+            )
+            assert all_scope["candidate_asset_count"] == 3
+            assert all_scope["global_indexed_assets"] == 1
+
+            # One candidate may be relevant in one mode and irrelevant in another.
+            # Updating an existing judgment in the same mode should be idempotent.
+            feedback_reference = f"coverage-test-{uuid4()}"
+            await db.save_feedback(
+                pool, reference_key=feedback_reference, candidate_asset_id=asset_id,
+                rating="relevant", reason="same outfit match", search_mode="same_outfit",
+            )
+            await db.save_feedback(
+                pool, reference_key=feedback_reference, candidate_asset_id=asset_id,
+                rating="irrelevant", reason="different palette", search_mode="same_color_palette",
+            )
+            await db.save_feedback(
+                pool, reference_key=feedback_reference, candidate_asset_id=asset_id,
+                rating="somewhat_relevant", reason="revised same-outfit judgment", search_mode="same_outfit",
+            )
+            async with pool.acquire() as connection:
+                feedback_rows = await connection.fetch(
+                    """SELECT search_mode,rating FROM relevance_feedback
+                       WHERE reference_key=$1 AND candidate_asset_id=$2
+                       ORDER BY search_mode""",
+                    feedback_reference, asset_id,
+                )
+            assert len(feedback_rows) == 2
+            feedback_by_mode = {row["search_mode"]: row["rating"] for row in feedback_rows}
+            assert feedback_by_mode == {
+                "same_outfit": "somewhat_relevant",
+                "same_color_palette": "irrelevant",
+            }
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE asset_key = ANY($1::text[])", asset_keys
                 )
             await pool.close()
 

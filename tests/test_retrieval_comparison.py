@@ -122,3 +122,68 @@ def test_evaluation_requires_one_judgment_guideline_version():
 def test_evaluation_requires_a_valid_bootstrap_sample_count():
     with pytest.raises(ValueError, match="bootstrap_samples"):
         module.compare_rows(_rows(), bootstrap_samples=1)
+
+
+def _perfect_rows(count=100):
+    rows = _rows(count)
+    pool = [f"perfect-{index}" for index in range(5)]
+    digest = module.candidate_pool_sha256(pool)
+    for row in rows:
+        row["candidate_pool_candidate_ids"] = pool
+        row["candidate_pool_sha256"] = digest
+        row["relevant_candidate_ids"] = pool
+        row["fashionclip_ranked_candidate_ids"] = pool
+        row["moda_ranked_candidate_ids"] = pool
+    return rows
+
+
+def test_85_percent_quality_gate_requires_both_models_in_every_mode_and_100_families():
+    rows = _perfect_rows(100)
+    result = module.compare_rows(
+        rows, ks=(1, 5), bootstrap_samples=100,
+        minimum_quality_queries_per_mode=100,
+    )
+    gate = result["quality_gate"]
+    assert gate["metric"] == "Precision@5"
+    assert gate["target"] == 0.85
+    assert gate["scope"] == "each_model_in_each_search_mode"
+    assert gate["status"] == "passed"
+    assert all(item["status"] == "passed" for item in gate["by_search_mode"].values())
+    assert all(
+        model["precision_at_5"] == 1.0 and model["bootstrap_95_ci"][0] == 1.0
+        for item in gate["by_search_mode"].values()
+        for model in item["models"].values()
+    )
+
+
+def test_85_percent_quality_gate_fails_when_one_model_is_below_target():
+    rows = _perfect_rows(100)
+    pool = rows[0]["candidate_pool_candidate_ids"]
+    for row in rows:
+        row["fashionclip_ranked_candidate_ids"] = [pool[0], pool[1], pool[2], pool[3], "irrelevant"]
+        row["candidate_pool_candidate_ids"] = pool + ["irrelevant"]
+        row["candidate_pool_sha256"] = module.candidate_pool_sha256(row["candidate_pool_candidate_ids"])
+    result = module.compare_rows(rows, ks=(5,), bootstrap_samples=100)
+    gate = result["quality_gate"]
+    assert gate["status"] == "failed"
+    first_mode = gate["by_search_mode"][module.SEARCH_MODES[0]]
+    assert first_mode["models"]["fashionclip"]["precision_at_5"] == 0.8
+    assert first_mode["models"]["fashionclip"]["passed"] is False
+    assert first_mode["models"]["moda"]["passed"] is True
+
+
+def test_85_percent_quality_gate_is_not_evaluated_without_enough_human_queries():
+    result = module.compare_rows(_rows(30), ks=(1,), bootstrap_samples=50)
+    gate = result["quality_gate"]
+    assert gate["status"] == "not_evaluated"
+    assert all(
+        item["status"] == "not_evaluated"
+        for item in gate["by_search_mode"].values()
+    )
+
+
+def test_quality_gate_rejects_invalid_precision_thresholds_and_sample_sizes():
+    with pytest.raises(ValueError, match="target_precision_at_5"):
+        module.compare_rows(_rows(30), target_precision_at_5=0)
+    with pytest.raises(ValueError, match="minimum_quality_queries_per_mode"):
+        module.compare_rows(_rows(30), minimum_quality_queries_per_mode=1)

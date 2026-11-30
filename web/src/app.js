@@ -1,4 +1,5 @@
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
+import { isFreshThumbnailCache, buildVersionedPreviewUrl } from './result_thumbnail_cache.mjs';
 import { formatApiErrorDetail } from './api_error.mjs';
 import { createModelEmbeddings } from './embedding_payload.mjs';
 import {
@@ -768,6 +769,7 @@ function renderChats() {
 
 function updateSelectionCount() {
   $('selection-count').textContent = `${state.selectedChats.size} محدد`;
+  $('rebuild-deep-index').disabled = state.selectedChats.size === 0 || !state.client || isMobileAnalysisDevice();
   $('start-scan').disabled = state.selectedChats.size === 0
     || (!state.client && !isMobileAnalysisDevice());
   $('search-chat-summary').textContent = state.selectedChats.size
@@ -2051,6 +2053,46 @@ async function scanJob(jobId) {
   }
 }
 
+async function startFullDeepReindex() {
+  if (state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) {
+    return notify('أوقف عملية التحليل الحالية قبل إعادة بناء الفهرس.', 'error');
+  }
+  if (!state.selectedChats.size) {
+    return notify('حدد مجموعات Telegram التي تريد إعادة فهرستها أولًا.', 'error');
+  }
+  if (!state.client || !(await state.client.checkAuthorization())) {
+    return notify('أعد اتصال Telegram على هذا اللابتوب قبل إعادة الفهرسة.', 'error');
+  }
+  state.modaReady = state.modaAvailable ? await checkModaModel() : false;
+  if (!state.modaReady) {
+    return notify('لا يمكن إعادة بناء فهرس MODA: استورد نموذج MODA وتأكد من جاهزيته على هذا الجهاز أولًا.', 'error');
+  }
+  const confirmed = window.confirm(
+    'سيعاد فحص كل الرسائل المتاحة في المجموعات المحددة من الأحدث إلى الأقدم، مع FashionCLIP وMODA وFlorence-2 وSigLIP، ثم ستعاد معالجة كل الصور المرجعية لضمان توافق متجه الاستعلام مع النموذج. قد تستغرق العملية وقتًا طويلًا. صور Telegram الأصلية تبقى على الجهاز؛ يُرسل الفهرس والمتجهات والمعاينات المصغرة فقط. هل تبدأ؟',
+  );
+  if (!confirmed) return;
+  $('scan-analysis-depth').value = 'deep';
+  $('scan-limit').value = '0';
+  $('scan-since').value = '';
+  await startNewScan();
+  // A full corpus rebuild must update query/reference vectors as well as Telegram candidates.
+  let referencesQueued = 0;
+  for (const item of state.references.slice()) {
+    try {
+      await api('/api/references/' + encodeURIComponent(item.id) + '/analysis', {
+        method: 'PATCH', body: { status: 'pending', error: null },
+      });
+      item.analysis_status = 'pending';
+      item.analysis_error = null;
+      referencesQueued += 1;
+    } catch (error) {
+      notify('تعذر تجهيز الصورة المرجعية ' + (item.name || item.id) + ' لإعادة التحليل: ' + error.message, 'error');
+    }
+  }
+  renderReferences();
+  if (referencesQueued) await analyzeReferences();
+}
+
 async function startNewScan() {
   const selected = Array.from(state.selectedChats).map(Number);
   if (!selected.length) return notify('حدد مجموعة واحدة على الأقل.', 'error');
@@ -2131,6 +2173,20 @@ async function resumeSavedJob() {
   await scanJob(jobId);
 }
 
+function formatModelIndexCoverage(modelKey, coverage) {
+  if (!coverage) return 'تغطية فهرس النموذج غير متاحة';
+  const label = modelKey === MODA_MODEL_KEY ? 'MODA' : 'FashionCLIP';
+  const indexed = Number(coverage.global_indexed_assets || 0);
+  const total = Number(coverage.candidate_asset_count || 0);
+  const percent = Number(coverage.global_coverage_percent || 0).toFixed(1);
+  const attributes = Number(coverage.deep_attribute_coverage_percent || 0).toFixed(1);
+  const newest = coverage.newest_message_date
+    ? new Date(coverage.newest_message_date).toLocaleDateString('ar-EG')
+    : 'غير معروف';
+  const partial = total > indexed ? ' · الفهرس جزئي؛ توجد صور لم تُفهرس بهذا النموذج' : '';
+  return `${label}: ${indexed}/${total} صورة (${percent}%) · تغطية السمات العميقة ${attributes}% · أحدث صورة مفهرسة ${newest}${partial}`;
+}
+
 async function runSearch() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   const modelKey = $('search-model').value;
@@ -2140,21 +2196,29 @@ async function runSearch() {
   const button = $('run-search');
   busy(button, true, 'جارٍ البحث البصري…');
   try {
-    const response = await api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
-      method: 'POST',
-      body: {
-        model_key: modelKey,
-        selected_chat_ids: Array.from(state.selectedChats).map(Number),
-        search_mode: $('search-mode').value,
-        top_k: Number($('result-limit').value),
-      },
-    });
+    const selectedChatIds = Array.from(state.selectedChats).map(Number);
+    const [response, coverageResponse] = await Promise.all([
+      api(`/api/references/${encodeURIComponent(reference.id)}/search`, {
+        method: 'POST',
+        body: {
+          model_key: modelKey,
+          selected_chat_ids: selectedChatIds,
+          search_mode: $('search-mode').value,
+          top_k: Number($('result-limit').value),
+        },
+      }),
+      api(`/api/references/${encodeURIComponent(reference.id)}/coverage`, {
+        method: 'POST',
+        body: { selected_chat_ids: selectedChatIds },
+      }).catch(() => null),
+    ]);
+    const modelCoverage = coverageResponse?.models?.find((model) => model.model_key === modelKey)?.coverage || null;
     state.comparisonMode = false;
     state.results = response.items || [];
     state.currentMode = response.mode;
     $('results-model-badge').textContent = modelKey === 'moda_fashion_distilled_512d_v1'
       ? 'MODA Fashion Distilled 512D' : 'FashionCLIP 512D';
-    state.searchDiagnostics = response.diagnostics || null;
+    state.searchDiagnostics = { ...(response.diagnostics || {}), index_coverage: modelCoverage };
     const scope = response.scope === 'all_indexed_chats'
       ? 'كل المجموعات المفهرسة'
       : `${state.selectedChats.size} مجموعة محددة`;
@@ -2162,7 +2226,7 @@ async function runSearch() {
     const filterSummary = diagnostics.filter_applied
       ? `اجتاز شرط النمط ${diagnostics.eligible_count} من ${diagnostics.candidate_count} مرشحًا`
       : `تطابق بصري من ${diagnostics.candidate_count} مرشحًا`;
-    $('results-meta').textContent = `${response.count} نتيجة · ${filterSummary} · ${scope} · ${response.model_key} · الدرجة إشارة ترتيب وليست احتمالًا.`;
+    $('results-meta').textContent = `${response.count} نتيجة · ${filterSummary} · ${scope} · ${formatModelIndexCoverage(modelKey, modelCoverage)} · ${response.model_key} · الدرجة إشارة ترتيب وليست احتمالًا.`;
     await renderResults(reference);
     showTab('results');
   } catch (error) {
@@ -2176,18 +2240,27 @@ async function runCompareSearch() {
   const button = $('run-compare');
   busy(button, true, 'مقارنة FashionCLIP وMODA…');
   try {
-    const response = await api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
-      method: 'POST',
-      body: {
-        selected_chat_ids: Array.from(state.selectedChats).map(Number),
-        search_mode: $('search-mode').value,
-        top_k: Number($('result-limit').value),
-      },
-    });
+    const selectedChatIds = Array.from(state.selectedChats).map(Number);
+    const [response, coverageResponse] = await Promise.all([
+      api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
+        method: 'POST',
+        body: {
+          selected_chat_ids: selectedChatIds,
+          search_mode: $('search-mode').value,
+          top_k: Number($('result-limit').value),
+        },
+      }),
+      api('/api/references/' + encodeURIComponent(reference.id) + '/coverage', {
+        method: 'POST',
+        body: { selected_chat_ids: selectedChatIds },
+      }).catch(() => null),
+    ]);
+    const coverageByModel = new Map((coverageResponse?.models || []).map((model) => [model.model_key, model.coverage]));
     state.comparisonMode = true;
     $('results-model-badge').textContent = 'مقارنة FashionCLIP + MODA';
     state.searchDiagnostics = (response.models || []).map((model) => ({
-      label: model.label, diagnostics: model.diagnostics || null,
+      label: model.label,
+      diagnostics: { ...(model.diagnostics || {}), index_coverage: coverageByModel.get(model.model_key) || null },
     }));
     state.results = [];
     const lines = [];
@@ -2198,7 +2271,8 @@ async function runCompareSearch() {
       }
       const diagnostics = model.diagnostics || {};
       lines.push(model.label + ': ' + model.count + ' نتيجة (' + (diagnostics.eligible_count ?? model.count)
-        + '/' + (diagnostics.candidate_count ?? '?') + ' اجتازوا النمط)');
+        + '/' + (diagnostics.candidate_count ?? '?') + ' اجتازوا النمط) · '
+        + formatModelIndexCoverage(model.model_key, coverageByModel.get(model.model_key) || null));
       state.results.push(...(model.items || []).map((item) => ({
         ...item,
         comparison_model_key: model.model_key,
@@ -2289,15 +2363,17 @@ async function renderResults(reference) {
     const card = document.createElement('article'); card.className = 'result-card'; card.dataset.assetKey = item.asset_key;
     const image = document.createElement('img'); image.alt = `Telegram result ${item.chat_title || ''}`; image.loading = 'lazy';
     const thumbnailData = await localStore.getThumbnail(item.asset_key);
-    const thumbnail = thumbnailData?.blob || thumbnailData;
-    if (thumbnail instanceof Blob) {
-      image.src = URL.createObjectURL(thumbnail);
+    if (isFreshThumbnailCache(thumbnailData, item.sha256)) {
+      image.src = URL.createObjectURL(thumbnailData.blob);
     } else {
+      // Cache entries are keyed by Telegram message, not by message-media revision.
+      // An edited Telegram message can therefore leave an old thumbnail under the same key.
+      if (thumbnailData) await localStore.deleteThumbnail(item.asset_key).catch(() => {});
       image.onerror = () => {
         image.onerror = null;
         image.src = '/static/icon.svg';
       };
-      image.src = `/api/assets/${encodeURIComponent(item.asset_id)}/preview`;
+      image.src = buildVersionedPreviewUrl(item.asset_id, item.sha256);
     }
     const copy = document.createElement('div'); copy.className = 'result-copy';
     appendText(copy, 'h3', item.chat_title || 'Telegram message');
@@ -2665,6 +2741,21 @@ async function releaseModels() {
   notify('تم إسقاط مراجع جلسات النماذج. قد يحتفظ المتصفح ببعض الذاكرة حتى يجمعها أو تعيد تحميل الصفحة؛ ملفات النماذج المحفوظة لم تُحذف.', 'success');
 }
 
+const SEARCH_MODE_DESCRIPTIONS = {
+  exact_visual_match: 'أقرب صورة بصريًا للصورة المرجعية: الشكل العام، التكوين، والخامات. لا يعني تطابق المنتج نفسه.',
+  same_outfit: 'يقارن الطقم ككل: مزيج القطع، الفئات، الألوان، القصّات، النقشات والستايل. لا يشترط أن تكون كل قطعة منفردة مطابقة.',
+  same_category: 'يركز على نوع القطعة الأساسية مثل فستان أو قميص أو بنطال. اللون والستايل عوامل ثانوية.',
+  similar_style: 'يركز على الطابع البصري والستايل والقصّة والنقشة، حتى لو اختلف نوع القطعة أو لونها.',
+  same_color_palette: 'يركز على مجموعة الألوان ودرجاتها في الصورة. تشابه اللون أهم من تطابق نوع القطعة.',
+  same_cut_different_color: 'يركز على القصّة والبناء والطول والأكمام والياقة، ويتجاهل اختلاف اللون عمدًا.',
+  garment_specific: 'يركز على قطعة الملابس ومناطقها المكتشفة في الصورة المرجعية، مثل الفستان أو البنطال، مع تفاصيل القصّة والخصائص.',
+};
+
+function updateSearchModeDescription() {
+  const target = $('search-mode-description');
+  if (target) target.textContent = SEARCH_MODE_DESCRIPTIONS[$('search-mode').value] || '';
+}
+
 function bindEvents() {
   $('unlock-form').addEventListener('submit', unlockApp);
   $('reference-edit-form').addEventListener('submit', saveReferenceEditor);
@@ -2704,6 +2795,7 @@ function bindEvents() {
   });
   $('query-reference').addEventListener('change', updateSearchButton);
   $('search-model').addEventListener('change', renderReferences);
+  $('search-mode').addEventListener('change', updateSearchModeDescription);
   $('download-safety-model').addEventListener('click', async () => {
     const button = $('download-safety-model');
     busy(button, true, 'تنزيل وفحص 23.7MB…');
@@ -2752,6 +2844,7 @@ function bindEvents() {
   $('run-search').addEventListener('click', runSearch);
   $('run-compare').addEventListener('click', runCompareSearch);
   $('start-scan').addEventListener('click', () => startNewScan().catch((error) => notify(error.message, 'error')));
+  $('rebuild-deep-index').addEventListener('click', () => startFullDeepReindex().catch((error) => notify(error.message, 'error')));
   $('pause-scan').addEventListener('click', async () => {
     state.pauseRequested = true;
     $('pause-scan').disabled = true;
@@ -2786,6 +2879,7 @@ function bindEvents() {
 
 async function initialize() {
   bindEvents();
+  updateSearchModeDescription();
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA service worker unavailable', error)));
   }

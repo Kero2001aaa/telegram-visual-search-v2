@@ -12,6 +12,7 @@ const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import
 const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
 
+
 test('FashionCLIP points ONNX Runtime to the deployed local asset directory', () => {
   assert.ok(runtime.includes("createOnnxSession('FashionCLIP'"));
   assert.ok(sharedRuntime.includes("ort.env.wasm.wasmPaths = '/static/ort/'"));
@@ -173,4 +174,52 @@ test('FashionCLIP session does not depend on a Service Worker URL fetch for cach
   assert.ok(runtime.includes('createOnnxSession(\'FashionCLIP\', bundle.modelBytes'));
   assert.ok(!runtime.includes("createOnnxSession('FashionCLIP', FASHIONCLIP_MODEL_PATH"));
   assert.ok(webpack.includes('public/models'));
+});
+
+test('scan UI defaults to deep indexing and offers an explicit full-history MODA rebuild', () => {
+  assert.match(html, /id="scan-analysis-depth"[^]*?<option value="deep" selected>/);
+  assert.match(html, /id="rebuild-deep-index"/);
+  assert.ok(app.includes('async function startFullDeepReindex()'));
+  assert.ok(app.includes("$('scan-limit').value = '0'"));
+  assert.ok(app.includes("$('scan-analysis-depth').value = 'deep'"));
+  assert.ok(app.includes('state.modaReady'));
+});
+
+test('result thumbnails cannot reuse a local preview from a different Telegram media digest', () => {
+  assert.ok(app.includes('isFreshThumbnailCache(thumbnailData, item.sha256)'));
+  assert.ok(app.includes('buildVersionedPreviewUrl(item.asset_id, item.sha256)'));
+  assert.ok(app.includes('localStore.deleteThumbnail(item.asset_key)'));
+});
+
+test('search UI reads exact-model index coverage and reports incomplete indexing', () => {
+  assert.ok(app.includes('/coverage'));
+  assert.ok(app.includes('formatModelIndexCoverage'));
+  assert.ok(app.includes('global_indexed_assets'));
+  assert.ok(app.includes('deep_attribute_coverage_percent'));
+});
+
+
+test('all search modes expose distinct Arabic explanations in the query UI', () => {
+  const required = [
+    'exact_visual_match: \'أقرب صورة بصريًا',
+    'same_outfit: \'يقارن الطقم ككل',
+    'same_category: \'يركز على نوع القطعة الأساسية',
+    'similar_style: \'يركز على الطابع البصري والستايل',
+    'same_color_palette: \'يركز على مجموعة الألوان',
+    'same_cut_different_color: \'يركز على القصّة والبناء',
+    'garment_specific: \'يركز على قطعة الملابس',
+  ];
+  for (const text of required) assert.ok(app.includes(text), text);
+  assert.ok(html.includes('id="search-mode-description"'));
+  assert.ok(app.includes("$('search-mode').addEventListener('change', updateSearchModeDescription)"));
+});
+
+test('full deep reindex refreshes Telegram candidates and queues all references for new query vectors', () => {
+  const start = app.indexOf('async function startFullDeepReindex()');
+  const end = app.indexOf('async function startNewScan()', start);
+  const body = app.slice(start, end);
+  assert.ok(body.includes('await startNewScan()'));
+  assert.ok(body.includes("method: 'PATCH', body: { status: 'pending', error: null }"));
+  assert.ok(body.includes('for (const item of state.references.slice())'));
+  assert.ok(body.includes('if (referencesQueued) await analyzeReferences()'));
 });
