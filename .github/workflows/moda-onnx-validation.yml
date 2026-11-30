@@ -66,13 +66,26 @@ jobs:
         run: |
           tag="moda-fashion-512d-onnx-v1.0.0"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; refusing to replace immutable model assets."
-            exit 1
+            echo "Release $tag exists; verifying that its immutable assets match this verified build."
+            mkdir -p /tmp/moda-release-existing
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir /tmp/moda-release-existing \
+              --pattern "moda-fashion-512d.onnx" \
+              --pattern "moda-fashion-512d.onnx.manifest.json"
+            for asset in moda-fashion-512d.onnx moda-fashion-512d.onnx.manifest.json; do
+              expected="$(sha256sum "weights/moda/$asset" | cut -d ' ' -f1)"
+              actual="$(sha256sum "/tmp/moda-release-existing/$asset" | cut -d ' ' -f1)"
+              if [ "$expected" != "$actual" ]; then
+                echo "Immutable release asset mismatch: $asset"
+                exit 1
+              fi
+            done
+            echo "Existing MODA release assets exactly match the verified build."
+          else
+            gh release create "$tag" \
+              weights/moda/moda-fashion-512d.onnx \
+              weights/moda/moda-fashion-512d.onnx.manifest.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "MODA Fashion Distilled 512D ONNX v1.0.0" \
+              --notes "Pinned checkpoint revision 5db870476a54eb48b5c24b4e17243c953fd03056. Published only after ONNX export and numerical parity verification. Asset bytes are SHA-256 verified by the client against the matching manifest."
           fi
-          gh release create "$tag" \
-            weights/moda/moda-fashion-512d.onnx \
-            weights/moda/moda-fashion-512d.onnx.manifest.json \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "MODA Fashion Distilled 512D ONNX v1.0.0" \
-            --notes "Pinned checkpoint revision 5db870476a54eb48b5c24b4e17243c953fd03056. Published only after ONNX export and numerical parity verification. Asset bytes are SHA-256 verified by the client against the matching manifest."
