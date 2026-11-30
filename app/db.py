@@ -298,6 +298,8 @@ async def search_assets(
 ) -> list[dict[str, Any]]:
     # An empty scope means all indexed Telegram conversations. This supports
     # mobile search without requiring a local Telegram session/dialog list.
+    # Over-fetch before exact-SHA grouping so repeated reposts do not consume the entire candidate pool.
+    raw_candidate_limit = min(10_000, max(candidate_limit, candidate_limit * 3))
     by_asset: dict[int, dict[str, Any]] = {}
     async with pool.acquire() as connection:
         async with connection.transaction():
@@ -318,7 +320,7 @@ async def search_assets(
                    ORDER BY e.embedding <=> $1::vector
                    LIMIT $6""",
                 vector_literal(query_vector), model_key, model_revision,
-                preprocessing_key, chat_ids, candidate_limit,
+                preprocessing_key, chat_ids, raw_candidate_limit,
             )
             def add_row(row: asyncpg.Record) -> None:
                 item = dict(row)
@@ -372,7 +374,7 @@ async def search_assets(
                          AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
                        ORDER BY best.distance LIMIT $7""",
                     vector_literal(crop_vector), model_key, model_revision,
-                    preprocessing_key, max(candidate_limit * 4, 100), chat_ids, candidate_limit, vector_literal(query_vector),
+                    preprocessing_key, max(raw_candidate_limit * 4, 100), chat_ids, raw_candidate_limit, vector_literal(query_vector),
                 )
                 for row in crop_rows:
                     item = dict(row)
