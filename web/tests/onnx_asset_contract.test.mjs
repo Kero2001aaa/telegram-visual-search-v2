@@ -11,7 +11,7 @@ const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.
 const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
 const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
-const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+
 
 test('FashionCLIP points ONNX Runtime to the deployed local asset directory', () => {
   assert.ok(runtime.includes("createOnnxSession('FashionCLIP'"));
