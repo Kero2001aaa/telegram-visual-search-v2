@@ -12,9 +12,9 @@ import {
 
 const MODEL_CACHE = 'tvs-models-v2.0.1';
 const MODEL_PATH = '/static/models/moda/moda-fashion-512d.onnx';
+const MANIFEST_PATH = MODEL_PATH + '.manifest.json';
 export const MODA_MODEL_ASSET_URL = MODEL_PATH;
 export const MODA_MANIFEST_ASSET_URL = MANIFEST_PATH;
-const MANIFEST_PATH = MODEL_PATH + '.manifest.json';
 let sessionPromise = null;
 
 function cacheRequest(path) {
