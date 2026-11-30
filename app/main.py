@@ -173,6 +173,7 @@ class ReferenceCompareBody(BaseModel):
     selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
     search_mode: str = Field(default="same_outfit", max_length=80)
     top_k: int = Field(default=60, ge=1, le=500)
+    min_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
     @field_validator("selected_chat_ids")
     @classmethod
@@ -212,6 +213,7 @@ class ReferenceSearchBody(BaseModel):
     ] = "fashionclip2_vision_512_v1"
     search_mode: str = Field(default="same_outfit", max_length=80)
     top_k: int = Field(default=60, ge=1, le=500)
+    min_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
     @field_validator("selected_chat_ids")
     @classmethod
@@ -240,6 +242,7 @@ class SearchBody(BaseModel):
     search_mode: str = Field(default="same_outfit", max_length=80)
     query_attributes: dict[str, Any] = Field(default_factory=dict)
     top_k: int = Field(default=60, ge=1, le=500)
+    min_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
     @field_validator("query_embedding")
     @classmethod
@@ -849,7 +852,7 @@ async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, po
             query["preprocessing_key"], pool_limit,
         )
         ranked, diagnostics = rank_candidates(
-            candidates, query["query_attributes"], body.search_mode, body.top_k,
+            candidates, query["query_attributes"], body.search_mode, body.top_k, body.min_score,
         )
     except HTTPException:
         raise
@@ -894,7 +897,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
                 query["preprocessing_key"], pool_limit,
             )
             ranked, diagnostics = rank_candidates(
-                candidates, query["query_attributes"], body.search_mode, body.top_k,
+                candidates, query["query_attributes"], body.search_mode, body.top_k, body.min_score,
             )
             retrieved_ids = [int(item["asset_id"]) for item in candidates]
             ranked_ids = [int(item["asset_id"]) for item in ranked]
@@ -971,7 +974,7 @@ async def search(body: SearchBody, pool: Pool, token_hash: HostToken):
             body.model_key, body.model_revision, body.preprocessing_key, pool_limit,
         )
         ranked, diagnostics = rank_candidates(
-            candidates, body.query_attributes, body.search_mode, body.top_k,
+            candidates, body.query_attributes, body.search_mode, body.top_k, body.min_score,
         )
     except Exception:
         logger.exception("Vector search failed")
