@@ -3194,7 +3194,7 @@ async function exportReviewData() {
     if (!rows.length) {
       return notify('لا توجد جلسات مكتملة صالحة للتصدير. يجب تقييم كل المرشحين في الجلسة أولًا.', 'error');
     }
-    const jsonl = rows.map((row) => JSON.stringify(row)).join('\\n') + '\\n';
+    const jsonl = rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
     const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
