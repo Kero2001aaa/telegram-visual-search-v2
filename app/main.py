@@ -1325,11 +1325,11 @@ async def moda_model_onnx():
         logger.exception("Pinned MODA ONNX asset could not be opened")
         raise HTTPException(status_code=502, detail="تعذر استرجاع ملف MODA ONNX")
 
-    def stream_model():
+    async def stream_model():
         total = 0
         try:
             while True:
-                chunk = upstream.read(1024 * 1024)
+                chunk = await asyncio.to_thread(upstream.read, 1024 * 1024)
                 if not chunk:
                     break
                 total += len(chunk)
@@ -1341,7 +1341,7 @@ async def moda_model_onnx():
                     f"MODA ONNX stream ended at {total} bytes; expected {content_length}."
                 )
         finally:
-            upstream.close()
+            await asyncio.to_thread(upstream.close)
 
     headers = {
         "Cache-Control": "private, no-store",
