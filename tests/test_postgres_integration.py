@@ -490,7 +490,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 )
             candidate_ids = [int(first_asset_id), int(second_asset_id)]
             digest = hashlib.sha256(
-                "\\n".join(sorted(str(value) for value in candidate_ids)).encode("utf-8")
+                "\n".join(sorted(str(value) for value in candidate_ids)).encode("utf-8")
             ).hexdigest()
             await db.create_evaluation_session(
                 pool,
