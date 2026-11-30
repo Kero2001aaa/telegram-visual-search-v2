@@ -438,3 +438,93 @@ def test_postgres_model_index_coverage_is_exact_revision_and_chat_scoped():
             await pool.close()
 
     asyncio.run(exercise())
+
+
+def test_postgres_blind_review_session_and_complete_export_round_trip():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        session_id = uuid4()
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        first_message_id = int(uuid4().int % 2_000_000_000) + 1
+        second_message_id = first_message_id + 1
+        first_asset_id = None
+        second_asset_id = None
+        reference_key = str(uuid4())
+        candidate_ids = []
+        try:
+            await db.initialize(pool)
+            async with pool.acquire() as connection:
+                first_asset_id = await connection.fetchval(
+                    """INSERT INTO visual_assets(asset_key,source_type,chat_id,message_id,chat_title)
+                       VALUES($1,'telegram_message',$2,$3,'Blind review test')
+                       RETURNING id""",
+                    f"review-test:{chat_id}:{first_message_id}", chat_id, first_message_id,
+                )
+                second_asset_id = await connection.fetchval(
+                    """INSERT INTO visual_assets(asset_key,source_type,chat_id,message_id,chat_title)
+                       VALUES($1,'telegram_message',$2,$3,'Blind review test')
+                       RETURNING id""",
+                    f"review-test:{chat_id}:{second_message_id}", chat_id, second_message_id,
+                )
+            candidate_ids = [int(first_asset_id), int(second_asset_id)]
+            digest = hashlib.sha256(
+                "\\n".join(sorted(str(value) for value in candidate_ids)).encode("utf-8")
+            ).hexdigest()
+            await db.create_evaluation_session(
+                pool,
+                session_id=session_id,
+                reference_key=reference_key,
+                query_family_id=reference_key,
+                search_mode="same_outfit",
+                split="test",
+                judgment_guideline_version="fashion-relevance-v1",
+                candidate_pool_candidate_ids=candidate_ids,
+                candidate_pool_sha256=digest,
+                fashionclip_retrieved_candidate_ids=candidate_ids,
+                moda_retrieved_candidate_ids=candidate_ids[::-1],
+                fashionclip_ranked_candidate_ids=candidate_ids,
+                moda_ranked_candidate_ids=candidate_ids[::-1],
+                fashionclip_model_revision="main",
+                fashionclip_preprocessing_key="fashionclip224_center_v1",
+                moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
+                moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+            )
+            await db.save_feedback(
+                pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
+                rating="relevant", reason=None, search_mode="same_outfit",
+                reviewer_id="owner", review_session_id=session_id,
+                reviewed_candidate_order=0, candidate_pool_sha256=digest,
+            )
+            # One missing judgment means the session must not enter the export.
+            assert await db.export_evaluation_rows(pool) == []
+            await db.save_feedback(
+                pool, reference_key=reference_key, candidate_asset_id=candidate_ids[1],
+                rating="somewhat_relevant", reason=None, search_mode="same_outfit",
+                reviewer_id="owner", review_session_id=session_id,
+                reviewed_candidate_order=1, candidate_pool_sha256=digest,
+            )
+            exported = [
+                row for row in await db.export_evaluation_rows(pool)
+                if row["query_id"] == str(session_id)
+            ]
+            assert len(exported) == 1
+            row = exported[0]
+            assert row["fully_judged_negative"] is False
+            assert row["relevant_candidate_ids"] == [str(candidate_ids[0]), str(candidate_ids[1])]
+            assert row["relevance_grades"][str(candidate_ids[0])] == 2
+            assert row["relevance_grades"][str(candidate_ids[1])] == 1
+            assert row["candidate_pool_sha256"] == digest
+            assert row["reviewer_ids"] == ["owner"]
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute("DELETE FROM relevance_feedback WHERE review_session_id=$1", session_id)
+                await connection.execute("DELETE FROM search_evaluation_sessions WHERE id=$1", session_id)
+                if candidate_ids:
+                    await connection.execute("DELETE FROM visual_assets WHERE id=ANY($1::bigint[])", candidate_ids)
+            await pool.close()
+
+    asyncio.run(exercise())
