@@ -374,6 +374,52 @@ class TelegramDialogsBody(BaseModel):
         return self
 
 
+class EvaluationSessionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference_key: str = Field(min_length=1, max_length=180)
+    search_mode: str
+    candidate_pool_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
+    fashionclip_retrieved_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
+    moda_retrieved_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
+    fashionclip_ranked_candidate_ids: list[int] = Field(min_length=1, max_length=1000)
+    moda_ranked_candidate_ids: list[int] = Field(min_length=1, max_length=1000)
+    fashionclip_model_revision: str = Field(min_length=1, max_length=80)
+    fashionclip_preprocessing_key: str = Field(min_length=1, max_length=120)
+    moda_model_revision: str = Field(min_length=40, max_length=40)
+    moda_preprocessing_key: str = Field(min_length=1, max_length=120)
+    judgment_guideline_version: str = Field(default="fashion-relevance-v1", min_length=1, max_length=80)
+
+    @field_validator("search_mode")
+    @classmethod
+    def evaluation_mode(cls, value: str) -> str:
+        if value not in SEARCH_MODES:
+            raise ValueError("Unsupported search mode")
+        return value
+
+    @model_validator(mode="after")
+    def validate_candidate_membership(self):
+        pool = self.candidate_pool_candidate_ids
+        if any(value <= 0 for value in pool) or len(pool) != len(set(pool)):
+            raise ValueError("Candidate pool must contain unique positive asset IDs")
+        pool_set = set(pool)
+        for field_name in (
+            "fashionclip_retrieved_candidate_ids", "moda_retrieved_candidate_ids",
+            "fashionclip_ranked_candidate_ids", "moda_ranked_candidate_ids",
+        ):
+            values = getattr(self, field_name)
+            if any(value <= 0 for value in values) or len(values) != len(set(values)):
+                raise ValueError(f"{field_name} must contain unique positive asset IDs")
+            if not set(values).issubset(pool_set):
+                raise ValueError(f"{field_name} contains candidates outside the common pool")
+        if self.fashionclip_model_revision != "main" and not re.fullmatch(
+            r"[a-fA-F0-9]{40}", self.fashionclip_model_revision
+        ):
+            raise ValueError("FashionCLIP revision must be an immutable SHA or legacy main")
+        if not re.fullmatch(r"[a-fA-F0-9]{40}", self.moda_model_revision):
+            raise ValueError("MODA revision must be an immutable SHA")
+        return self
+
+
 class FeedbackBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reference_key: str = Field(min_length=1, max_length=180)
@@ -381,12 +427,23 @@ class FeedbackBody(BaseModel):
     rating: Literal["relevant", "somewhat_relevant", "irrelevant"]
     reason: str | None = Field(default=None, max_length=500)
     search_mode: str = "same_outfit"
+    reviewer_id: str = Field(default="owner", min_length=1, max_length=80)
+    review_session_id: UUID | None = None
+    reviewed_candidate_order: int | None = Field(default=None, ge=0, le=2000)
+    candidate_pool_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
     @field_validator("search_mode")
     @classmethod
     def feedback_mode(cls, value: str) -> str:
         if value not in SEARCH_MODES:
             raise ValueError("Unsupported search mode")
+        return value
+
+    @field_validator("candidate_pool_sha256")
+    @classmethod
+    def valid_candidate_pool_digest(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[a-fA-F0-9]{64}", value):
+            raise ValueError("candidate_pool_sha256 must be a SHA-256 hex digest")
         return value
 
 
@@ -815,6 +872,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
         "moda_fashion_distilled_512d_v1": "MODA Fashion Distilled 512D",
     }
     results = []
+    review_candidate_by_id: dict[int, dict[str, Any]] = {}
     for model_key, label in labels.items():
         profile = EMBEDDING_MODEL_PROFILES[model_key]
         try:
@@ -837,9 +895,24 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
             ranked, diagnostics = rank_candidates(
                 candidates, query["query_attributes"], body.search_mode, body.top_k,
             )
+            retrieved_ids = [int(item["asset_id"]) for item in candidates]
+            ranked_ids = [int(item["asset_id"]) for item in ranked]
+            for candidate in candidates:
+                asset_id = int(candidate["asset_id"])
+                if asset_id not in review_candidate_by_id:
+                    review_candidate_by_id[asset_id] = {
+                        key: candidate.get(key) for key in (
+                            "asset_id", "asset_key", "chat_id", "message_id", "chat_title",
+                            "message_date", "message_url", "message_caption", "mime_type",
+                            "sha256", "width", "height", "byte_size", "annotation_json", "attributes_json",
+                        )
+                    }
             results.append({
                 "model_key": model_key, "model_revision": query["model_revision"],
+                "preprocessing_key": query["preprocessing_key"],
                 "label": label, "available": True, "items": ranked, "count": len(ranked),
+                "retrieved_candidate_asset_ids": retrieved_ids,
+                "ranked_candidate_ids": ranked_ids,
                 "diagnostics": diagnostics,
             })
         except Exception:
@@ -847,6 +920,7 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
             raise HTTPException(status_code=500, detail="فشل تشغيل مقارنة محركي البحث")
     return {
         "ok": True, "models": results, "mode": body.search_mode,
+        "review_candidate_items": list(review_candidate_by_id.values()),
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
         "score_semantics": "mode_weighted_ranking_signal_not_probability",
     }
@@ -1040,13 +1114,64 @@ async def read_telegram_dialogs(pool: Pool):
     return {"ok": True, "items": items}
 
 
+@app.post("/api/evaluation/sessions", dependencies=[Depends(require_access)])
+async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Pool):
+    session_id = uuid4()
+    digest = hashlib.sha256(
+        "\\n".join(sorted(str(value) for value in body.candidate_pool_candidate_ids)).encode("utf-8")
+    ).hexdigest()
+    try:
+        await db.create_evaluation_session(
+            pool,
+            session_id=session_id,
+            reference_key=body.reference_key,
+            query_family_id=body.reference_key,
+            search_mode=body.search_mode,
+            split="test",
+            judgment_guideline_version=body.judgment_guideline_version,
+            candidate_pool_candidate_ids=body.candidate_pool_candidate_ids,
+            candidate_pool_sha256=digest,
+            fashionclip_retrieved_candidate_ids=body.fashionclip_retrieved_candidate_ids,
+            moda_retrieved_candidate_ids=body.moda_retrieved_candidate_ids,
+            fashionclip_ranked_candidate_ids=body.fashionclip_ranked_candidate_ids,
+            moda_ranked_candidate_ids=body.moda_ranked_candidate_ids,
+            fashionclip_model_revision=body.fashionclip_model_revision,
+            fashionclip_preprocessing_key=body.fashionclip_preprocessing_key,
+            moda_model_revision=body.moda_model_revision,
+            moda_preprocessing_key=body.moda_preprocessing_key,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception:
+        logger.exception("Blind evaluation session creation failed")
+        raise HTTPException(status_code=500, detail="تعذر إنشاء جلسة المراجعة المعماة")
+    return {"ok": True, "session_id": str(session_id), "candidate_pool_sha256": digest,
+            "candidate_count": len(body.candidate_pool_candidate_ids)}
+
+
+@app.get("/api/evaluation/export", dependencies=[Depends(require_access)])
+async def export_blind_evaluation(pool: Pool):
+    try:
+        rows = await db.export_evaluation_rows(pool)
+    except Exception:
+        logger.exception("Blind evaluation export failed")
+        raise HTTPException(status_code=500, detail="تعذر تصدير أحكام التقييم")
+    return {"ok": True, "count": len(rows), "rows": rows}
+
+
 @app.post("/api/feedback", dependencies=[Depends(require_access)])
 async def feedback(body: FeedbackBody, pool: Pool):
     try:
-        await db.save_feedback(pool, reference_key=body.reference_key,
-                               candidate_asset_id=body.candidate_asset_id,
-                               rating=body.rating, reason=body.reason,
-                               search_mode=body.search_mode)
+        await db.save_feedback(
+            pool, reference_key=body.reference_key,
+            candidate_asset_id=body.candidate_asset_id,
+            rating=body.rating, reason=body.reason, search_mode=body.search_mode,
+            reviewer_id=body.reviewer_id, review_session_id=body.review_session_id,
+            reviewed_candidate_order=body.reviewed_candidate_order,
+            candidate_pool_sha256=body.candidate_pool_sha256,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error))
     except Exception:
         logger.exception("Feedback save failed")
         raise HTTPException(status_code=500, detail="تعذر حفظ تقييم نتيجة البحث")
