@@ -131,45 +131,51 @@ export function validateFashionClipManifest(manifest, { allowLegacy = true } = {
   return manifest;
 }
 
-let verifiedManifestCacheStorage = null;
-let verifiedManifest = null;
-
-export async function readCachedFashionClipManifest(cacheStorage = globalThis.caches) {
+export async function readCachedFashionClipBundle(cacheStorage = globalThis.caches) {
   if (!cacheStorage?.open) throw new Error('Cache Storage is unavailable in this browser.');
-  if (cacheStorage === verifiedManifestCacheStorage && verifiedManifest) return verifiedManifest;
 
   const cache = await cacheStorage.open(FASHIONCLIP_MODEL_CACHE);
-  const response = await cache.match(FASHIONCLIP_MANIFEST_PATH);
-  if (!response) return null;
-  const manifest = validateFashionClipManifest(await response.json());
+  const manifestResponse = await cache.match(FASHIONCLIP_MANIFEST_PATH);
+  if (!manifestResponse) return null;
+
+  const manifest = validateFashionClipManifest(await manifestResponse.json());
   const modelResponse = await cache.match(FASHIONCLIP_MODEL_PATH);
   if (!modelResponse) {
     await cache.delete(FASHIONCLIP_MANIFEST_PATH);
     return null;
   }
 
+  // Read the exact cached artifact once and pass these bytes directly to ONNX Runtime.
+  // Do not hand ORT a URL here: the model is stored in Cache Storage, not guaranteed
+  // to exist as a server-side /static file, and a newly installed Service Worker may
+  // not control the current page yet.
+  const modelBuffer = await modelResponse.arrayBuffer();
+
   if (manifest.revision_kind === 'immutable_huggingface_commit') {
     try {
       if (!globalThis.crypto?.subtle) throw new Error('Secure SHA-256 verification requires HTTPS.');
-      const modelBytes = await modelResponse.arrayBuffer();
-      const digestBytes = await crypto.subtle.digest('SHA-256', modelBytes);
+      const digestBytes = await crypto.subtle.digest('SHA-256', modelBuffer);
       const actualDigest = Array.from(new Uint8Array(digestBytes), (value) => value.toString(16).padStart(2, '0')).join('');
       assertFashionClipArtifactIdentity(manifest, {
-        byteLength: modelBytes.byteLength,
+        byteLength: modelBuffer.byteLength,
         sha256: actualDigest,
       });
     } catch (error) {
       await cache.delete(FASHIONCLIP_MODEL_PATH);
       await cache.delete(FASHIONCLIP_MANIFEST_PATH);
-      verifiedManifestCacheStorage = null;
-      verifiedManifest = null;
       throw error;
     }
   }
 
-  verifiedManifestCacheStorage = cacheStorage;
-  verifiedManifest = manifest;
-  return manifest;
+  return {
+    manifest,
+    modelBytes: new Uint8Array(modelBuffer),
+  };
+}
+
+export async function readCachedFashionClipManifest(cacheStorage = globalThis.caches) {
+  const bundle = await readCachedFashionClipBundle(cacheStorage);
+  return bundle?.manifest ?? null;
 }
 
 export async function writeCachedFashionClipManifest(manifest, cacheStorage = globalThis.caches) {
@@ -179,7 +185,5 @@ export async function writeCachedFashionClipManifest(manifest, cacheStorage = gl
   await cache.put(FASHIONCLIP_MANIFEST_PATH, new Response(JSON.stringify(manifest), {
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   }));
-  verifiedManifestCacheStorage = null;
-  verifiedManifest = null;
   return manifest;
 }
