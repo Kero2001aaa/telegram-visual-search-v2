@@ -2725,6 +2725,21 @@ async function releaseModels() {
   notify('تم إسقاط مراجع جلسات النماذج. قد يحتفظ المتصفح ببعض الذاكرة حتى يجمعها أو تعيد تحميل الصفحة؛ ملفات النماذج المحفوظة لم تُحذف.', 'success');
 }
 
+const SEARCH_MODE_DESCRIPTIONS = {
+  exact_visual_match: 'أقرب صورة بصريًا للصورة المرجعية: الشكل العام، التكوين، والخامات. لا يعني تطابق المنتج نفسه.',
+  same_outfit: 'يقارن الطقم ككل: مزيج القطع، الفئات، الألوان، القصّات، النقشات والستايل. لا يشترط أن تكون كل قطعة منفردة مطابقة.',
+  same_category: 'يركز على نوع القطعة الأساسية مثل فستان أو قميص أو بنطال. اللون والستايل عوامل ثانوية.',
+  similar_style: 'يركز على الطابع البصري والستايل والقصّة والنقشة، حتى لو اختلف نوع القطعة أو لونها.',
+  same_color_palette: 'يركز على مجموعة الألوان ودرجاتها في الصورة. تشابه اللون أهم من تطابق نوع القطعة.',
+  same_cut_different_color: 'يركز على القصّة والبناء والطول والأكمام والياقة، ويتجاهل اختلاف اللون عمدًا.',
+  garment_specific: 'يركز على قطعة الملابس ومناطقها المكتشفة في الصورة المرجعية، مثل الفستان أو البنطال، مع تفاصيل القصّة والخصائص.',
+};
+
+function updateSearchModeDescription() {
+  const target = $('search-mode-description');
+  if (target) target.textContent = SEARCH_MODE_DESCRIPTIONS[$('search-mode').value] || '';
+}
+
 function bindEvents() {
   $('unlock-form').addEventListener('submit', unlockApp);
   $('reference-edit-form').addEventListener('submit', saveReferenceEditor);
@@ -2764,6 +2779,7 @@ function bindEvents() {
   });
   $('query-reference').addEventListener('change', updateSearchButton);
   $('search-model').addEventListener('change', renderReferences);
+  $('search-mode').addEventListener('change', updateSearchModeDescription);
   $('download-safety-model').addEventListener('click', async () => {
     const button = $('download-safety-model');
     busy(button, true, 'تنزيل وفحص 23.7MB…');
@@ -2847,6 +2863,7 @@ function bindEvents() {
 
 async function initialize() {
   bindEvents();
+  updateSearchModeDescription();
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA service worker unavailable', error)));
   }

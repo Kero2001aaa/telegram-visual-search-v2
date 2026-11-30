@@ -53,6 +53,19 @@ MODE_LABELS = {
     "garment_specific": "قطعة ملابس محددة",
 }
 
+# Region evidence is blended into the final score only when deep region annotations exist.
+# The mode weights are deliberately different: cut/color/category requests must not
+# collapse back to the same whole-image cosine ranking.
+REGION_MODE_WEIGHTS = {
+    "exact_visual_match": 0.0,
+    "same_outfit": 0.18,
+    "same_category": 0.22,
+    "similar_style": 0.24,
+    "same_color_palette": 0.30,
+    "same_cut_different_color": 0.30,
+    "garment_specific": 0.35,
+}
+
 FIELD_DIRECT_KEYS = {
     "category": ("garment_categories",),
     "cut": ("cuts",),
@@ -375,27 +388,31 @@ def region_attribute_similarity(query_regions: Any, candidate_regions: Any, *, m
     return round(sum(best_scores) / len(best_scores), 6) if best_scores else None
 
 
-def _mode_match(mode: str, similarities: Mapping[str, float | None], coverage: float) -> bool:
+def _mode_match(mode: str, similarities: Mapping[str, float | None], coverage: float,
+                region_score: float | None = None) -> bool:
+    region_match = region_score is not None and region_score >= 0.55
     if mode == "exact_visual_match":
         return True
     if mode == "same_category":
         return (similarities.get("category") or 0.0) >= 0.12
     if mode == "same_color_palette":
-        return (similarities.get("color") or 0.0) >= 0.12
+        return (similarities.get("color") or 0.0) >= 0.12 or region_match
     if mode == "same_cut_different_color":
-        return (similarities.get("cut") or 0.0) >= 0.12
+        # Color is intentionally excluded: a different shade must not reduce cut relevance.
+        return (similarities.get("cut") or 0.0) >= 0.12 or region_match
     if mode == "similar_style":
-        return max(similarities.get("style") or 0.0, similarities.get("pattern") or 0.0,
-                   similarities.get("cut") or 0.0) >= 0.12
+        direct_match = max(similarities.get("style") or 0.0, similarities.get("pattern") or 0.0,
+                           similarities.get("cut") or 0.0) >= 0.12
+        return direct_match or region_match
     if mode == "garment_specific":
         best = max(similarities.get("category") or 0.0, similarities.get("cut") or 0.0,
                    similarities.get("neckline") or 0.0, similarities.get("length") or 0.0,
                    similarities.get("sleeves") or 0.0)
-        return coverage >= 0.12 and best >= 0.12
+        return (coverage >= 0.12 and best >= 0.12) or region_match
     core = ("category", "cut", "color", "pattern", "style")
     strong = [similarities.get(field) for field in core
               if similarities.get(field) is not None and similarities.get(field) >= 0.10]
-    return coverage >= 0.12 and len(strong) >= 2
+    return (coverage >= 0.12 and len(strong) >= 2) or region_match
 
 
 def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, Any],
@@ -413,8 +430,13 @@ def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, An
     available_weight = sum(profile[field] for field in fields if similarities.get(field) is not None)
     coverage = available_weight / total_attribute_weight if total_attribute_weight else 0.0
     attribute_score = sum(profile[field] * (similarities.get(field) or 0.0) for field in fields)
-    score = profile.get("global", 0.0) * global_score + profile.get("crop", 0.0) * crop_score + attribute_score
-    matched = _mode_match(mode, similarities, coverage)
+    base_score = profile.get("global", 0.0) * global_score + profile.get("crop", 0.0) * crop_score + attribute_score
+    region_score = region_attribute_similarity(query_attributes.get("region_attributes"),
+                                               candidate_attributes.get("region_attributes"), mode=mode)
+    region_weight = REGION_MODE_WEIGHTS.get(mode, REGION_MODE_WEIGHTS["same_outfit"]) if region_score is not None else 0.0
+    score = ((1.0 - region_weight) * base_score + region_weight * region_score
+             if region_score is not None else base_score)
+    matched = _mode_match(mode, similarities, coverage, region_score=region_score)
     details: dict[str, float] = {
         "global_image_cosine": round(global_score, 6),
         "region_crop_cosine": round(crop_score, 6),
@@ -422,11 +444,11 @@ def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, An
         "mode_attribute_coverage": round(coverage, 6),
         "mode_match": 1.0 if matched else 0.0,
         "available_signals": float(2 + sum(value is not None for value in similarities.values())),
+        "region_attribute_weight": round(region_weight, 6),
     }
-    region_score = region_attribute_similarity(query_attributes.get("region_attributes"),
-                                               candidate_attributes.get("region_attributes"), mode=mode)
     if region_score is not None:
         details["region_attribute_match"] = region_score
+        details["region_attribute_contribution"] = round(region_weight * region_score, 6)
     for field, value in similarities.items():
         if value is not None:
             details[f"attribute_{field}"] = value
