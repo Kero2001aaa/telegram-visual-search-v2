@@ -140,7 +140,6 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const state = {
-  appPassword: null,
   client: null,
   apiId: null,
   apiHash: null,
@@ -486,7 +485,7 @@ function fileAsBlob(file) {
 async function persistTelegramVault() {
   if (!state.client || !state.apiId || !state.apiHash) return;
   const session = state.client.session.save();
-  await encryptVault('', {
+  await encryptVault({
     apiId: Number(state.apiId),
     apiHash: state.apiHash,
     session,
@@ -555,7 +554,7 @@ async function hydrateTelegramClient(vault) {
   const authorized = await client.checkAuthorization();
   if (!authorized) {
     await client.disconnect();
-    await encryptVault('', { apiId: vault.apiId, apiHash: vault.apiHash, session: '', telegramUser: null });
+    await encryptVault({ apiId: vault.apiId, apiHash: vault.apiHash, session: '', telegramUser: null });
     throw new Error('جلسة Telegram المحفوظة لم تعد صالحة. أنشئ QR جديدًا.');
   }
   state.client = client;
@@ -602,7 +601,7 @@ async function startQrLogin() {
     state.apiHash = apiHash;
     // Save valid API credentials before QR approval. A refresh during login
     // must not force the user to re-enter these values.
-    await encryptVault('', {
+    await encryptVault({
       apiId: state.apiId,
       apiHash: state.apiHash,
       session: '',
@@ -2723,7 +2722,6 @@ async function unlockApp(event) {
   busy(button, true, 'جارٍ فتح التطبيق…');
   try {
     await api('/api/auth/unlock', { method: 'POST', body: { password } });
-    state.appPassword = password;
     $('app-password').value = '';
     await restoreWorkspace(password);
   } catch (error) {
@@ -2766,7 +2764,6 @@ async function lockApp() {
   if (state.client) await state.client.disconnect().catch(() => {});
   await api('/api/auth/lock', { method: 'POST', body: {} }).catch(() => {});
   state.client = null;
-  state.appPassword = null;
   state.apiHash = null;
   state.apiId = null;
   state.telegramUser = null;
