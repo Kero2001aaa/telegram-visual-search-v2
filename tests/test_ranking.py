@@ -330,6 +330,6 @@ def test_low_region_coverage_does_not_qualify_as_a_garment_specific_match():
              "colors": ["olive green"], "cuts": ["ruched construction"]},
         ],
     }
-    _score, details = rerank_candidate(0.99, query, candidate, "garment_specific")
+    _score, details = rerank_candidate(0.99, query, candidate, "same_outfit")
     assert details["region_attribute_coverage"] == 0.5
     assert details["mode_match"] == 0.0
