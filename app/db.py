@@ -695,7 +695,7 @@ async def get_evaluation_session(
             """SELECT a.id AS asset_id,a.asset_key,a.sha256,a.chat_id,a.message_id,
                       a.chat_title,a.message_date,a.message_url,a.message_caption,
                       a.mime_type,a.width,a.height,a.byte_size,a.annotation_json,
-                      a.attributes_json,a.preview_storage_key
+                      a.attributes_json
                FROM visual_assets a
                WHERE a.id=ANY($1::bigint[])""",
             record["candidate_pool_candidate_ids"],
