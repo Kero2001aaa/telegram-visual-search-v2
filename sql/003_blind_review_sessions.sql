@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS search_evaluation_sessions (
 CREATE INDEX IF NOT EXISTS ix_evaluation_sessions_reference_mode
     ON search_evaluation_sessions(reference_key, search_mode, created_at DESC);
 
+-- One independent reference-content family is evaluated only once per mode/split.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evaluation_query_family_mode_split
+    ON search_evaluation_sessions(query_family_id, search_mode, split);
+
 ALTER TABLE relevance_feedback
     ADD COLUMN IF NOT EXISTS reviewer_id TEXT NOT NULL DEFAULT 'owner';
 ALTER TABLE relevance_feedback
