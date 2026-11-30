@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS search_evaluation_sessions (
         'exact_visual_match','same_outfit','same_category','similar_style',
         'same_color_palette','same_cut_different_color','garment_specific'
     )),
+    min_score_threshold DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (min_score_threshold >= 0 AND min_score_threshold <= 1),
     split TEXT NOT NULL DEFAULT 'test' CHECK (split IN ('train','validation','test')),
     judgment_guideline_version TEXT NOT NULL DEFAULT 'fashion-relevance-v1',
     candidate_pool_candidate_ids BIGINT[] NOT NULL,
