@@ -244,20 +244,26 @@ def _candidate_recall_report(
 ) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for model in MODEL_FIELDS:
-        values = []
-        for row in rows:
-            relevant = set(str(value) for value in row.get("relevant_candidate_ids", []))
-            if relevant:
-                retrieved = [str(value) for value in row[f"{model}_retrieved_candidate_ids"]]
-                values.append(_candidate_recall(retrieved, relevant))
-        result[model] = {
-            "candidate_recall_before_reranking": round(_mean(values), 6) if values else None,
-            "bootstrap_95_ci": [
-                round(value, 6) for value in _bootstrap_ci(values, bootstrap_samples)
-            ] if values else None,
-            "positive_query_families": len(values),
-            "fully_judged_negative_queries_excluded": len(rows) - len(values),
-        }
+        stages: dict[str, Any] = {}
+        for stage, field in (
+            ("before_reranking", f"{model}_retrieved_candidate_ids"),
+            ("after_reranking", MODEL_FIELDS[model]),
+        ):
+            values = []
+            for row in rows:
+                relevant = set(str(value) for value in row.get("relevant_candidate_ids", []))
+                if relevant:
+                    retrieved = [str(value) for value in row[field]]
+                    values.append(_candidate_recall(retrieved, relevant))
+            stages[stage] = {
+                "candidate_recall": round(_mean(values), 6) if values else None,
+                "bootstrap_95_ci": [
+                    round(value, 6) for value in _bootstrap_ci(values, bootstrap_samples)
+                ] if values else None,
+                "positive_query_families": len(values),
+                "fully_judged_negative_queries_excluded": len(rows) - len(values),
+            }
+        result[model] = stages
     return result
 
 
@@ -487,10 +493,8 @@ def compare_rows(
         "metrics_scope": "pooled_diagnostic_only",
         "delta_direction": "MODA minus FashionCLIP; positive favors MODA",
         "metrics": _metric_report(rows, ks, bootstrap_samples),
-        "candidate_recall_before_reranking": {
-            model: _candidate_recall_report(rows, bootstrap_samples)[model]
-            for model in MODEL_FIELDS
-        },
+        "candidate_recall": _candidate_recall_report(rows, bootstrap_samples),
+        "candidate_recall_scope": "conditional_on_union_of_model_retrieved_candidate_pools",
         "reviewer_agreement": _reviewer_agreement_report(rows),
         "quality_gate": _precision_at_five_quality_gate(
             by_mode,
@@ -503,7 +507,8 @@ def compare_rows(
                 "queries": len(mode_rows),
                 "independent_query_families": len({str(row["query_family_id"]) for row in mode_rows}),
                 "metrics": _metric_report(mode_rows, ks, bootstrap_samples),
-                "candidate_recall_before_reranking": _candidate_recall_report(mode_rows, bootstrap_samples),
+                "candidate_recall": _candidate_recall_report(mode_rows, bootstrap_samples),
+                "candidate_recall_scope": "conditional_on_union_of_model_retrieved_candidate_pools",
                 "reviewer_agreement": _reviewer_agreement_report(mode_rows),
             }
             for mode, mode_rows in by_mode.items()
