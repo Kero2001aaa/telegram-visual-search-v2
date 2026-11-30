@@ -2335,6 +2335,7 @@ async function runSearch() {
           selected_chat_ids: selectedChatIds,
           search_mode: $('search-mode').value,
           top_k: Number($('result-limit').value),
+          min_score: Number($('min-ranking-score').value || 0),
         },
       }),
       api(`/api/references/${encodeURIComponent(reference.id)}/coverage`, {
@@ -2446,6 +2447,7 @@ async function runCompareSearch() {
           selected_chat_ids: selectedChatIds,
           search_mode: $('search-mode').value,
           top_k: Number($('result-limit').value),
+          min_score: Number($('min-ranking-score').value || 0),
         },
       }),
       api('/api/references/' + encodeURIComponent(reference.id) + '/coverage', {
@@ -2487,6 +2489,7 @@ async function runCompareSearch() {
       state.reviewSessionPayload = {
         reference_key: reference.id,
         search_mode: $('search-mode').value,
+        min_score_threshold: Number($('min-ranking-score').value || 0),
         candidate_pool_candidate_ids: candidateIds,
         fashionclip_retrieved_candidate_ids: fashionclip.retrieved_candidate_asset_ids || [],
         moda_retrieved_candidate_ids: moda.retrieved_candidate_asset_ids || [],
