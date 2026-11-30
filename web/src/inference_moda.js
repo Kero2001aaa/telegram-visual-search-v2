@@ -11,8 +11,8 @@ import {
 } from './moda_contract.mjs';
 
 const MODEL_CACHE = 'tvs-models-v2.0.1';
-const MODEL_PATH = '/static/models/moda/moda-fashion-512d.onnx';
-const MANIFEST_PATH = MODEL_PATH + '.manifest.json';
+const MODEL_PATH = '/api/models/moda/onnx';
+const MANIFEST_PATH = '/api/models/moda/manifest';
 export const MODA_MODEL_ASSET_URL = MODEL_PATH;
 export const MODA_MANIFEST_ASSET_URL = MANIFEST_PATH;
 let sessionPromise = null;
@@ -217,7 +217,7 @@ export async function importModaBundleFromUrls({
     modelResponse.arrayBuffer(),
     manifestResponse.json(),
   ]);
-  const fileName = MODEL_PATH.split('/').pop();
+  const fileName = manifest.onnx_file;
   return persistVerifiedModaBundle({ fileName, buffer, manifest });
 }
 
