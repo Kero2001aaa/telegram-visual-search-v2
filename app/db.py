@@ -629,12 +629,15 @@ async def create_evaluation_session(
     fashionclip_preprocessing_key: str,
     moda_model_revision: str,
     moda_preprocessing_key: str,
+    min_score_threshold: float = 0.0,
 ) -> None:
+    if not isinstance(min_score_threshold, (int, float)) or not 0.0 <= float(min_score_threshold) <= 1.0:
+        raise ValueError("Evaluation min_score_threshold must be between 0 and 1.")
     pool_ids = [int(value) for value in candidate_pool_candidate_ids]
     if not pool_ids or len(pool_ids) != len(set(pool_ids)):
         raise ValueError("Evaluation candidate pool must contain unique asset IDs.")
     expected_digest = hashlib.sha256(
-        "\\n".join(sorted(str(value) for value in pool_ids)).encode("utf-8")
+        "\n".join(sorted(str(value) for value in pool_ids)).encode("utf-8")
     ).hexdigest()
     if expected_digest != str(candidate_pool_sha256).lower():
         raise ValueError("Evaluation candidate pool SHA-256 does not match its IDs.")
@@ -656,14 +659,14 @@ async def create_evaluation_session(
                  fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
                  fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
                  fashionclip_model_revision,fashionclip_preprocessing_key,
-                 moda_model_revision,moda_preprocessing_key)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
+                 moda_model_revision,moda_preprocessing_key,min_score_threshold)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)""",
             session_id, reference_key, query_family_id, search_mode, split,
             judgment_guideline_version, pool_ids, expected_digest,
             fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
             fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
             fashionclip_model_revision, fashionclip_preprocessing_key,
-            moda_model_revision, moda_preprocessing_key,
+            moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
         )
 
 
@@ -777,6 +780,7 @@ async def export_evaluation_rows(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             "query_id": session_id,
             "query_family_id": str(record["query_family_id"]),
             "search_mode": record["search_mode"],
+            "min_score_threshold": float(record["min_score_threshold"]),
             "split": record["split"],
             "synthetic": False,
             "fully_judged_negative": not relevant,
