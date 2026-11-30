@@ -1,5 +1,5 @@
 {
-  "registry_version": "1.1.0",
+  "registry_version": "1.2.0",
   "active_embedding_model": {
     "model_key": "fashionclip2_vision_512_v1",
     "source_model": "patrickjohncyh/fashion-clip",
@@ -93,5 +93,58 @@
       "activation_status": "not_activated",
       "source_weights_sha256": "8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7"
     }
-  ]
+  ],
+  "model_runtime_policy": {
+    "preferred_execution_provider": "webgpu",
+    "fallback_execution_provider": "wasm",
+    "allow_wasm_fallback_after_webgpu_failure": true,
+    "automatic_smoke_test_accepts_wasm_when_webgpu_unavailable": true,
+    "require_webgpu_for_manual_hardware_diagnostic": true,
+    "note": "Laptop is the sole processing host. WebGPU is preferred; WASM CPU is a supported degraded execution path. Provider readiness is not retrieval quality acceptance."
+  },
+  "moda_distribution": {
+    "release_tag": "moda-fashion-512d-onnx-v1.0.0",
+    "release_repository": "Kero2001aaa/telegram-visual-search-v2",
+    "onnx_asset": "moda-fashion-512d.onnx",
+    "manifest_asset": "moda-fashion-512d.onnx.manifest.json",
+    "source_weights_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+    "activation_status": "experimental_not_quality_accepted",
+    "quality_gate": "85_percent_precision_at_5_and_bootstrap_lower_bound_per_mode_with_100_human_query_families",
+    "binary_in_git": false
+  },
+  "analysis_model_manifest": {
+    "manifest_version": "1.0.0",
+    "transformers_js_version": "3.8.1",
+    "models": {
+      "florence": {
+        "model_id": "onnx-community/Florence-2-base-ft",
+        "revision": "e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f",
+        "processor_revision": "e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f",
+        "tokenizer_revision": "e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f",
+        "preprocessing_key": "transformersjs-3.8.1-florence2-base-ft-e88a44eaf3791a35",
+        "tasks": [
+          "MORE_DETAILED_CAPTION",
+          "DENSE_REGION_CAPTION",
+          "OCR_WITH_REGION",
+          "OD"
+        ],
+        "webgpu_dtype": {
+          "embed_tokens": "fp16",
+          "vision_encoder": "fp16",
+          "encoder_model": "q4",
+          "decoder_model_merged": "q4"
+        },
+        "wasm_dtype": "q4"
+      },
+      "siglip": {
+        "model_id": "Xenova/siglip-base-patch16-224",
+        "revision": "4649052661e53c7000355844105f8a1792088239",
+        "processor_revision": "4649052661e53c7000355844105f8a1792088239",
+        "tokenizer_revision": "4649052661e53c7000355844105f8a1792088239",
+        "preprocessing_key": "transformersjs-3.8.1-siglip-base-patch16-224-4649052661e53",
+        "dtype_policy": "webgpu-fp32-wasm-q8",
+        "score_semantics": "independent_sigmoid_similarity_score_not_probability"
+      }
+    }
+  }
 }
