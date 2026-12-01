@@ -626,17 +626,29 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
         client.close()
         reset_dependencies()
     assert response.status_code == 200
-    models = response.json()["models"]
-    assert [item["model_key"] for item in models] == [
-        "fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"
-    ]
-    assert models[0]["available"] is True and models[0]["count"] == 1
-    assert models[1]["available"] is False
+    payload = response.json()
+    assert set(payload) == {"ok", "candidate_items", "candidate_count", "scope"}
+    assert payload["ok"] is True
+    assert payload["candidate_count"] == 1
+    assert payload["scope"] == "selected_chats"
+    assert len(payload["candidate_items"]) == 1
+    assert set(payload["candidate_items"][0]) == {
+        "asset_id", "asset_key", "sha256", "mime_type", "width", "height", "byte_size"
+    }
+    assert payload["candidate_items"][0]["asset_id"] == 99
+    assert all(
+        model_key in [call[1] for call in calls if call[0] == "load"]
+        for model_key in ("fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1")
+    )
     assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 20)) == 1
     assert not any(call[0] == "search" and call[1] == "moda_fashion_distilled_512d_v1" for call in calls)
+    serialized = response.text.lower()
+    assert all(secret not in serialized for secret in (
+        "fashionclip", "moda", "model_key", "model_revision", "ranking_score", "diagnostics"
+    ))
 
 
-def test_reference_compare_rejects_unknown_search_mode():
+def test_reference_compare_rejects_unknown_search_mode(monkeypatch):
     client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
