@@ -22,21 +22,19 @@ async def process_storage_cleanup_batch(
         object_kind = str(item["object_kind"])
         object_key = str(item["object_key"])
         try:
-            if await db.storage_object_is_referenced(pool, object_kind, object_key):
-                await db.complete_storage_cleanup(pool, cleanup_id)
+            async def delete_object_async(kind: str, key: str) -> None:
+                if kind == "reference":
+                    delete_object = object_storage.delete_reference_object
+                elif kind == "telegram_preview":
+                    delete_object = object_storage.delete_preview_object
+                else:
+                    raise ValueError("Unsupported object storage cleanup kind")
+                await asyncio.to_thread(delete_object, key)
+
+            if await db.process_storage_cleanup_item(
+                pool, cleanup_id, delete_object_async
+            ):
                 processed += 1
-                continue
-
-            if object_kind == "reference":
-                delete_object = object_storage.delete_reference_object
-            elif object_kind == "telegram_preview":
-                delete_object = object_storage.delete_preview_object
-            else:
-                raise ValueError("Unsupported object storage cleanup kind")
-
-            await asyncio.to_thread(delete_object, object_key)
-            await db.complete_storage_cleanup(pool, cleanup_id)
-            processed += 1
         except asyncio.CancelledError:
             # Leave the lease to expire; another process may safely reclaim it.
             raise
