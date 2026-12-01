@@ -89,6 +89,9 @@ async function hasModaBundle(...args) {
 async function importModaBundle(...args) {
   return (await modaModule()).importModaBundle(...args);
 }
+async function importModaBundleFromUrls(...args) {
+  return (await modaModule()).importModaBundleFromUrls(...args);
+}
 async function releaseModaModel(...args) {
   return (await modaModule()).releaseModaModel(...args);
 }
@@ -157,6 +160,7 @@ const state = {
   comparisonMode: false,
   modaAvailable: false,
   modaReady: false,
+  modelStartupCheckRunning: false,
   safetyAvailable: false,
   safetyReady: false,
   hostToken: null,
@@ -315,7 +319,8 @@ async function processPendingReferenceAnalyses() {
 }
 
 async function pollLaptopQueue() {
-  if (!state.hostToken || state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) return;
+  if (!state.hostToken || state.workerBusy || state.referenceAnalysisRunning
+      || state.referencePollBusy || state.modelStartupCheckRunning) return;
   try {
     await processPendingReferenceAnalyses();
     if (!state.client || !(await state.client.checkAuthorization().catch(() => false))) return;
@@ -1516,80 +1521,164 @@ function updateAnalysisTestProgress(update, context) {
   panel.classList.remove('hidden');
 }
 
-async function testAnalysisModels() {
+async function createAnalysisStartupSmokeImage() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 420;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('تعذر إنشاء صورة الاختبار المحلية.');
+
+  // A deterministic, locally generated garment-like sample; no user photo is read or uploaded.
+  context.fillStyle = '#f5f4f0';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#e4e1d9';
+  context.fillRect(28, 22, 264, 376);
+  context.fillStyle = '#274f73';
+  context.beginPath();
+  context.moveTo(112, 82);
+  context.lineTo(144, 66);
+  context.lineTo(176, 66);
+  context.lineTo(208, 82);
+  context.lineTo(272, 145);
+  context.lineTo(236, 192);
+  context.lineTo(215, 174);
+  context.lineTo(215, 335);
+  context.lineTo(105, 335);
+  context.lineTo(105, 174);
+  context.lineTo(84, 192);
+  context.lineTo(48, 145);
+  context.closePath();
+  context.fill();
+  context.strokeStyle = '#183750';
+  context.lineWidth = 5;
+  context.stroke();
+  context.fillStyle = '#f5f4f0';
+  context.beginPath();
+  context.moveTo(144, 66);
+  context.quadraticCurveTo(160, 104, 176, 66);
+  context.lineTo(167, 118);
+  context.lineTo(153, 118);
+  context.closePath();
+  context.fill();
+  context.strokeStyle = '#d6e0e8';
+  context.lineWidth = 3;
+  context.beginPath();
+  context.moveTo(160, 126);
+  context.lineTo(160, 318);
+  context.stroke();
+  context.fillStyle = '#d5a84b';
+  context.beginPath();
+  context.arc(160, 155, 4, 0, Math.PI * 2);
+  context.arc(160, 195, 4, 0, Math.PI * 2);
+  context.arc(160, 235, 4, 0, Math.PI * 2);
+  context.fill();
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((value) => value ? resolve(value) : reject(new Error('تعذر تجهيز صورة الاختبار المحلية.')),
+      'image/png');
+  });
+}
+
+async function testAnalysisModels({ automatic = false } = {}) {
   const button = $('test-analysis-models');
   const status = $('analysis-runtime-status');
-  if (isMobileAnalysisDevice()) return notify('اختبار Florence-2 وSigLIP متاح من اللابتوب فقط.', 'error');
+  if (isMobileAnalysisDevice()) {
+    if (!automatic) notify('اختبار Florence-2 وSigLIP متاح من اللابتوب فقط.', 'error');
+    return false;
+  }
   const reference = state.references.find((item) => item.asset_id);
-  if (!reference) return notify('أضف صورة مرجعية واحدة على الأقل قبل اختبار النماذج.', 'error');
+  if (!automatic && !reference) {
+    notify('أضف صورة مرجعية واحدة على الأقل قبل الاختبار اليدوي الكامل.', 'error');
+    return false;
+  }
 
   const panel = $('analysis-test-progress');
   const activity = $('analysis-test-activity');
   const context = { startedAt: Date.now(), percent: 0 };
   panel.classList.remove('hidden');
   activity.replaceChildren();
-  $('analysis-test-stage').textContent = 'بدء الاختبار';
-  $('analysis-test-detail').textContent = 'جارٍ الاتصال بالصورة المرجعية المحفوظة…';
+  $('analysis-test-stage').textContent = automatic ? 'اختبار تلقائي عند بدء التشغيل' : 'بدء الاختبار اليدوي';
+  $('analysis-test-detail').textContent = automatic
+    ? 'إنشاء صورة اختبار محلية ثم تشغيل Florence-2 وSigLIP على WebGPU.'
+    : 'جارٍ الاتصال بالصورة المرجعية المحفوظة…';
   $('analysis-test-percent').textContent = '0%';
   $('analysis-test-bar').style.width = '0%';
   $('analysis-test-file-label').textContent = 'تقدم تنزيل الملف الحالي';
   $('analysis-test-file-bar').style.width = '0%';
   $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
-  pushAnalysisTestActivity(activity, 'بدأ اختبار Florence-2 وSigLIP على صورة مرجعية محفوظة');
+  pushAnalysisTestActivity(activity, automatic
+    ? 'بدأ اختبار الإقلاع المحلي؛ لا تُقرأ صور Telegram أو الصور المرجعية.'
+    : 'بدأ اختبار Florence-2 وSigLIP على صورة مرجعية محفوظة');
   const elapsedTimer = window.setInterval(() => {
     $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
   }, 1000);
 
-  busy(button, true, 'اختبار Florence-2 وSigLIP…');
-  status.textContent = 'جارٍ تحميل الصورة المرجعية…';
+  busy(button, true, automatic ? 'اختبار تلقائي…' : 'اختبار Florence-2 وSigLIP…');
+  status.textContent = automatic
+    ? 'جارٍ اختبار Florence-2 وSigLIP تلقائيًا على صورة محلية…'
+    : 'جارٍ تحميل الصورة المرجعية…';
   try {
-    const response = await fetch(
-      `/api/references/${encodeURIComponent(reference.id)}/image`,
-      { credentials: 'same-origin', cache: 'no-store' },
-    );
-    if (!response.ok) throw new Error(`تعذر تحميل صورة الاختبار: HTTP ${response.status}`);
-    const blob = await response.blob();
-    updateAnalysisTestProgress({
-      stage: 'image_ready',
-      message: `تم تحميل الصورة: ${reference.name || reference.id} · ${formatProgressBytes(blob.size)}`,
-    }, context);
-
-    $('analysis-test-stage').textContent = 'FashionCLIP · WebGPU';
-    $('analysis-test-detail').textContent = 'اختبار فعلي للـGlobal Embedding باستخدام WebGPU دون السماح بالتحويل إلى CPU';
-    pushAnalysisTestActivity(activity, 'بدء اختبار FashionCLIP على WebGPU');
-    await embedFashionImage(blob, { requireWebGPU: true });
-    const fashionClipRuntime = await getFashionClipRuntimeStatus();
-    if (fashionClipRuntime.provider !== 'webgpu') {
-      throw new Error('FashionCLIP لم يعمل على WebGPU. المحرك الفعلي: ' + fashionClipRuntime.provider);
+    let blob;
+    if (automatic) {
+      blob = await createAnalysisStartupSmokeImage();
+      updateAnalysisTestProgress({
+        stage: 'image_ready',
+        message: 'تم إنشاء عينة اختبار محلية ثابتة؛ لا يتم إرسالها إلى الخادم.',
+      }, context);
+    } else {
+      const response = await fetch(
+        '/api/references/' + encodeURIComponent(reference.id) + '/image',
+        { credentials: 'same-origin', cache: 'no-store' },
+      );
+      if (!response.ok) throw new Error('تعذر تحميل صورة الاختبار: HTTP ' + response.status);
+      blob = await response.blob();
+      updateAnalysisTestProgress({
+        stage: 'image_ready',
+        message: 'تم تحميل الصورة: ' + (reference.name || reference.id) + ' · ' + formatProgressBytes(blob.size),
+      }, context);
     }
 
+    let fashionClipRuntime = null;
     let modaRuntime = null;
-    if (state.modaAvailable) {
-      $('analysis-test-stage').textContent = 'MODA · WebGPU';
-      $('analysis-test-detail').textContent = 'اختبار MODA المحلي على WebGPU';
-      pushAnalysisTestActivity(activity, 'بدء اختبار MODA على WebGPU');
-      await embedModaImage(blob, { requireWebGPU: true });
-      modaRuntime = await getModaRuntimeStatus();
-      if (modaRuntime.provider !== 'webgpu') {
-        throw new Error('MODA لم يعمل على WebGPU. المحرك الفعلي: ' + modaRuntime.provider);
-      }
-    }
-
     let safetyRuntime = null;
-    if (state.safetyAvailable) {
-      $('analysis-test-stage').textContent = 'Image Safety · WebGPU';
-      $('analysis-test-detail').textContent = 'اختبار نموذج سلامة الصور المحلي على WebGPU';
-      pushAnalysisTestActivity(activity, 'بدء اختبار Image Safety على WebGPU');
-      await analyzeImageSafety(blob, { requireWebGPU: true });
-      safetyRuntime = await getImageSafetyRuntimeStatus();
-      if (safetyRuntime.provider !== 'webgpu') {
-        throw new Error('Image Safety لم يعمل على WebGPU. المحرك الفعلي: ' + safetyRuntime.provider);
+    if (!automatic) {
+      $('analysis-test-stage').textContent = 'FashionCLIP · WebGPU';
+      $('analysis-test-detail').textContent = 'اختبار فعلي للـGlobal Embedding باستخدام WebGPU دون السماح بالتحويل إلى CPU';
+      pushAnalysisTestActivity(activity, 'بدء اختبار FashionCLIP على WebGPU');
+      await embedFashionImage(blob, { requireWebGPU: true });
+      fashionClipRuntime = await getFashionClipRuntimeStatus();
+      if (fashionClipRuntime.provider !== 'webgpu') {
+        throw new Error('FashionCLIP لم يعمل على WebGPU. المحرك الفعلي: ' + fashionClipRuntime.provider);
+      }
+
+      if (state.modaAvailable) {
+        $('analysis-test-stage').textContent = 'MODA · WebGPU';
+        $('analysis-test-detail').textContent = 'اختبار MODA المحلي على WebGPU';
+        pushAnalysisTestActivity(activity, 'بدء اختبار MODA على WebGPU');
+        await embedModaImage(blob, { requireWebGPU: true });
+        modaRuntime = await getModaRuntimeStatus();
+        if (modaRuntime.provider !== 'webgpu') {
+          throw new Error('MODA لم يعمل على WebGPU. المحرك الفعلي: ' + modaRuntime.provider);
+        }
+      }
+
+      if (state.safetyAvailable) {
+        $('analysis-test-stage').textContent = 'Image Safety · WebGPU';
+        $('analysis-test-detail').textContent = 'اختبار نموذج سلامة الصور المحلي على WebGPU';
+        pushAnalysisTestActivity(activity, 'بدء اختبار Image Safety على WebGPU');
+        await analyzeImageSafety(blob, { requireWebGPU: true });
+        safetyRuntime = await getImageSafetyRuntimeStatus();
+        if (safetyRuntime.provider !== 'webgpu') {
+          throw new Error('Image Safety لم يعمل على WebGPU. المحرك الفعلي: ' + safetyRuntime.provider);
+        }
       }
     }
 
     $('analysis-test-stage').textContent = 'Florence-2 وSigLIP · WebGPU';
     $('analysis-test-detail').textContent = 'تشغيل التحليل الكامل مع منع التحويل إلى WASM CPU';
-    pushAnalysisTestActivity(activity, 'بدء Florence-2 وSigLIP على WebGPU');
+    pushAnalysisTestActivity(activity, automatic
+      ? 'اختبار تحميل واستدلال Florence-2 وSigLIP على WebGPU'
+      : 'بدء Florence-2 وSigLIP على WebGPU');
     const analysis = await analyzeFashionImage(blob, {
       deep: true,
       facets: true,
@@ -1599,8 +1688,11 @@ async function testAnalysisModels() {
       onProgress: (event) => updateAnalysisTestProgress(event, context),
     });
     const timing = analysis.performance || {};
-    $('analysis-test-detail').textContent = `زمن الاستدلال بعد تحميل النماذج: Florence ${(Number(timing.florence_ms || 0) / 1000).toFixed(1)} ث · SigLIP ${(Number(timing.siglip_ms || 0) / 1000).toFixed(1)} ث · تجهيز الصورة ${(Number(timing.image_preparation_ms || 0) / 1000).toFixed(1)} ث`;
-    const florenceReady = Object.keys(analysis.florence || {}).length > 0;
+    $('analysis-test-detail').textContent = 'زمن الاستدلال بعد تحميل النماذج: Florence '
+      + (Number(timing.florence_ms || 0) / 1000).toFixed(1) + ' ث · SigLIP '
+      + (Number(timing.siglip_ms || 0) / 1000).toFixed(1) + ' ث · تجهيز الصورة '
+      + (Number(timing.image_preparation_ms || 0) / 1000).toFixed(1) + ' ث';
+    const florenceReady = Object.keys(analysis.florence || {}).length >= 4;
     const siglipReady = Object.values(analysis.facets || {}).some(
       (values) => Array.isArray(values) && values.length > 0,
     );
@@ -1615,7 +1707,7 @@ async function testAnalysisModels() {
         + '، SigLIP=' + (siglipProvider || 'not initialized'));
     }
     const testedModels = [
-      'FashionCLIP: WebGPU',
+      ...(fashionClipRuntime ? ['FashionCLIP: WebGPU'] : []),
       'Florence-2: WebGPU',
       'SigLIP: WebGPU',
       ...(modaRuntime ? ['MODA: WebGPU'] : []),
@@ -1623,21 +1715,26 @@ async function testAnalysisModels() {
     ];
     const adapter = runtime.webgpu_adapter_info;
     const adapterLabel = adapter?.description || adapter?.device || adapter?.architecture || 'High-performance adapter';
-    status.textContent = 'نجح اختبار WebGPU الفعلي · ' + testedModels.join(' · ') + ' · ' + adapterLabel;
-    pushAnalysisTestActivity(activity, 'نجحت جميع اختبارات WebGPU المطلوبة دون تحويل إلى CPU');
-    notify('نجح اختبار الاستدلال الفعلي على WebGPU لكل النماذج المفعّلة.', 'success');
+    status.textContent = (automatic ? 'نجح الاختبار التلقائي · ' : 'نجح اختبار WebGPU الفعلي · ')
+      + testedModels.join(' · ') + ' · ' + adapterLabel;
+    pushAnalysisTestActivity(activity, 'نجحت اختبارات Florence-2 وSigLIP على WebGPU دون تحويل إلى CPU');
+    if (!automatic) notify('نجح اختبار الاستدلال الفعلي على WebGPU لكل النماذج المفعّلة.', 'success');
+    return true;
   } catch (error) {
-    status.textContent = 'فشل الاختبار الفعلي: ' + (error.message || 'خطأ غير معروف');
+    status.textContent = (automatic ? 'فشل الاختبار التلقائي: ' : 'فشل الاختبار الفعلي: ')
+      + (error.message || 'خطأ غير معروف');
     $('analysis-test-stage').textContent = 'فشل الاختبار';
     $('analysis-test-detail').textContent = error.message || 'خطأ غير معروف';
-    pushAnalysisTestActivity(activity, 'توقف الاختبار بسبب خطأ: ' + (error.message || 'خطأ غير معروف'));
-    notify('تعذر تشغيل اختبار Florence-2 وSigLIP: ' + error.message, 'error');
+    pushAnalysisTestActivity(activity, 'توقف الاختبار بسبب خطأ: ' + (error.message || String(error)));
+    if (!automatic) notify('تعذر تشغيل اختبار Florence-2 وSigLIP: ' + error.message, 'error');
+    return false;
   } finally {
     window.clearInterval(elapsedTimer);
     $('analysis-test-elapsed').textContent = formatElapsed(context.startedAt);
     busy(button, false);
   }
 }
+
 
 function messageImageMime(message) {
   const mime = message.document?.mimeType || message.media?.document?.mimeType || '';
@@ -2555,7 +2652,68 @@ async function restoreWorkspace(legacyPassphrase = '') {
     }
   } else {
     await startLaptopHost();
+    runAutomaticModelStartupChecks().catch((error) => {
+      state.modelStartupCheckRunning = false;
+      console.error('Automatic model startup checks failed', error);
+    });
   }
+}
+
+async function autoImportModaModelAtStartup() {
+  const status = $('moda-status');
+  status.textContent = 'جارٍ التحقق من ONNX + manifest المحفوظين محليًا…';
+  try {
+    if (await checkModaModel()) {
+      state.modaAvailable = true;
+      state.modaReady = true;
+      status.textContent = 'تم التحقق من ONNX + manifest المحفوظين محليًا · SHA-256 وتهيئة ONNX ناجحان';
+      await releaseModaModel();
+      renderReferences();
+      return true;
+    }
+  } catch (error) {
+    console.warn('Cached MODA startup validation failed', error);
+  }
+
+  status.textContent = 'لا توجد نسخة محلية صالحة؛ جارٍ جلب ONNX + manifest من ملفات التطبيق…';
+  try {
+    const result = await importModaBundleFromUrls();
+    state.modaAvailable = true;
+    state.modaReady = true;
+    status.textContent = 'تم الاستيراد التلقائي والتحقق · '
+      + (result.bytes / 1024 / 1024).toFixed(0) + 'MB · SHA-256 · 512D';
+    await releaseModaModel();
+    renderReferences();
+    return true;
+  } catch (error) {
+    state.modaAvailable = false;
+    state.modaReady = false;
+    status.textContent = 'تعذر الاستيراد التلقائي: ' + (error?.message || String(error))
+      + ' · يبقى الاستيراد اليدوي متاحًا.';
+    console.warn('Automatic MODA import is unavailable', error);
+    renderReferences();
+    return false;
+  }
+}
+
+let automaticModelStartupPromise = null;
+
+async function runAutomaticModelStartupChecks() {
+  if (isMobileAnalysisDevice()) return false;
+  if (automaticModelStartupPromise) return automaticModelStartupPromise;
+  state.modelStartupCheckRunning = true;
+  automaticModelStartupPromise = (async () => {
+    try {
+      await autoImportModaModelAtStartup();
+      // Release the safety session prepared by host startup before loading two large analysis models.
+      await releaseImageSafetyModel().catch(() => {});
+      return await testAnalysisModels({ automatic: true });
+    } finally {
+      state.modelStartupCheckRunning = false;
+      pollLaptopQueue().catch((error) => console.warn('Queue poll after model startup checks failed', error));
+    }
+  })();
+  return automaticModelStartupPromise;
 }
 
 async function unlockApp(event) {
@@ -2776,7 +2934,7 @@ function bindEvents() {
   });
   $('analyze-references').addEventListener('click', () => analyzeReferences());
   $('stop-reference-analysis').addEventListener('click', stopReferenceAnalysis);
-  $('test-analysis-models').addEventListener('click', testAnalysisModels);
+  $('test-analysis-models').addEventListener('click', () => testAnalysisModels({ automatic: false }));
   $('clear-references').addEventListener('click', async () => {
     const confirmation = await askUser(
       'حذف كل الصور المرجعية',
