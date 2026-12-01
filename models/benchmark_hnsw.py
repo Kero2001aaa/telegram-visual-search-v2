@@ -85,8 +85,19 @@ async def benchmark_size(
             async with connection.transaction():
                 await connection.execute("SET LOCAL enable_indexscan = on")
                 await connection.execute("SET LOCAL enable_bitmapscan = on")
+                await connection.execute("SET LOCAL enable_seqscan = off")
                 await connection.execute(f"SET LOCAL hnsw.ef_search = {int(ef_search)}")
                 await connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+                plan_rows = await connection.fetch(
+                    "EXPLAIN (FORMAT JSON) SELECT id FROM tvs_hnsw_benchmark ORDER BY embedding <=> $1::vector LIMIT $2",
+                    query, k,
+                )
+                plan_payload = plan_rows[0][0]
+                if isinstance(plan_payload, str):
+                    plan_payload = json.loads(plan_payload)
+                plan_text = json.dumps(plan_payload)
+                if "tvs_hnsw_benchmark_idx" not in plan_text:
+                    raise RuntimeError("ANN benchmark query did not use the HNSW index.")
                 started = time.perf_counter()
                 ann_rows = await connection.fetch(
                     "SELECT id FROM tvs_hnsw_benchmark ORDER BY embedding <=> $1::vector LIMIT $2",
