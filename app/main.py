@@ -1,7 +1,10 @@
 """FastAPI application composition and backwards-compatible exports."""
 from __future__ import annotations
+import hashlib
 import logging
 from pathlib import Path
+
+from PIL import Image, UnidentifiedImageError
 try:
     import asyncpg
 except ImportError:
@@ -14,6 +17,10 @@ from .api.dependencies import Access, HostToken, Pool, get_pool, require_access,
 from .lifecycle import create_lifespan
 from .schemas import *
 from .routers import core, references, assets, search, jobs, hosts, telegram, evaluation
+from .routers._common import (
+    EMBEDDING_MODEL_PROFILES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS,
+    MAX_TELEGRAM_PREVIEW_BYTES, MAX_TELEGRAM_PREVIEW_WIDTH, MAX_TELEGRAM_PREVIEW_HEIGHT,
+)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("telegram-visual-search-v2")
 BASE_DIR = Path(__file__).resolve().parent
