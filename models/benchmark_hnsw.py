@@ -44,6 +44,9 @@ async def benchmark_size(
 ) -> dict[str, Any]:
     rng = random.Random(seed + size)
     async with pool.acquire() as connection:
+        # Reuse the single benchmark connection across sizes without leaking the
+        # previous temporary table or its index into the next measurement.
+        await connection.execute("DROP TABLE IF EXISTS pg_temp.tvs_hnsw_benchmark")
         await connection.execute(
             "CREATE TEMP TABLE tvs_hnsw_benchmark (id BIGINT PRIMARY KEY, embedding VECTOR(512)) ON COMMIT PRESERVE ROWS"
         )
