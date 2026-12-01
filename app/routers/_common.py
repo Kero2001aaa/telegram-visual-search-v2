@@ -28,6 +28,25 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("telegram-visual-search-v2")
 BASE_DIR = Path(__file__).resolve().parents[1]
 settings = get_settings()
+
+MAX_REFERENCE_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_REFERENCE_IMAGE_PIXELS = 40_000_000
+MAX_TELEGRAM_PREVIEW_BYTES = 256 * 1024
+MAX_TELEGRAM_PREVIEW_WIDTH = 320
+MAX_TELEGRAM_PREVIEW_HEIGHT = 420
+
+EMBEDDING_MODEL_PROFILES = {
+    "fashionclip2_vision_512_v1": {
+        "model_key": "fashionclip2_vision_512_v1",
+        "model_revision": None,
+        "preprocessing_key": "fashionclip224_center_v1",
+    },
+    "moda_fashion_distilled_512d_v1": {
+        "model_key": "moda_fashion_distilled_512d_v1",
+        "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
+        "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
+    },
+}
 _unlock_failures: dict[str, list[float]] = {}
 _unlock_blocked_until: dict[str, float] = {}
 __all__ = [name for name in globals() if not name.startswith("_")]
