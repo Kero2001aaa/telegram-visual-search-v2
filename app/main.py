@@ -18,7 +18,7 @@ from .lifecycle import create_lifespan
 from .schemas import *
 from .routers import core, references, assets, search, jobs, hosts, telegram, evaluation
 from .routers._common import (
-    EMBEDDING_MODEL_PROFILES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS,
+    EMBEDDING_MODEL_PROFILES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS, REFERENCE_IMAGE_FORMATS,
     MAX_TELEGRAM_PREVIEW_BYTES, MAX_TELEGRAM_PREVIEW_WIDTH, MAX_TELEGRAM_PREVIEW_HEIGHT,
 )
 logging.basicConfig(level=logging.INFO)
