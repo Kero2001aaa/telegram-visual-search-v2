@@ -4,7 +4,7 @@ export function safeWebSocketTarget(rawUrl) {
   try {
     const url = new URL(String(rawUrl));
     // Never log query strings or fragments: transports may include opaque values.
-    return `${url.protocol}//${url.host}${url.pathname}`;
+    return url.protocol + '//' + url.host + url.pathname;
   } catch {
     return 'unparseable-websocket-url';
   }
@@ -61,5 +61,5 @@ export function formatQrExpiry(expires, now = Date.now()) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   const remainingSeconds = Math.max(0, Math.ceil((seconds * 1000 - now) / 1000));
   if (remainingSeconds <= 0) return 'انتهت صلاحية الرمز؛ جارٍ طلب رمز جديد…';
-  return `صلاحية الرمز: ${remainingSeconds} ثانية`;
+  return 'صلاحية الرمز: ' + remainingSeconds + ' ثانية';
 }
