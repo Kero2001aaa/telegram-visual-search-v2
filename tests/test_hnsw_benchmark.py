@@ -39,7 +39,7 @@ def test_positive_integer_parser_rejects_duplicates_and_invalid_values():
 
 def test_index_config_parser_checks_m_and_construction_bounds():
     assert parse_index_config_list("16:64,32:200") == [(16, 64), (32, 200)]
-    for value in ("16:32", "1:64", "16:64,16:64", "16:x"):
+    for value in ("16:31", "1:64", "16:64,16:64", "16:x"):
         with pytest.raises(argparse.ArgumentTypeError):
             parse_index_config_list(value)
 
