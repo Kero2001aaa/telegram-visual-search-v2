@@ -25,22 +25,15 @@ async def _lock_chat_asset_scope_in_transaction(connection: Any, chat_ids: list[
 
 @asynccontextmanager
 async def chat_asset_scope_lock(pool: asyncpg.Pool, chat_id: int):
-    """Hold the same chat-scope lock while checking jobs and deleting indexed assets."""
+    """Hold a transaction-scoped lock while checking and deleting one chat's index."""
     lock_name = _chat_asset_lock_name(chat_id)
     async with pool.acquire() as connection:
-        await connection.fetchval(
-            "SELECT pg_advisory_lock(hashtextextended($1, 0))",
-            lock_name,
-        )
-        try:
-            yield connection
-        finally:
-            released = await connection.fetchval(
-                "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+        async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                 lock_name,
             )
-            if released is False:
-                raise RuntimeError("Chat asset scope advisory lock was not held during release")
+            yield connection
 
 
 async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mode: str,
