@@ -9,13 +9,15 @@ const safety = await readFile(new URL('../src/inference_image_safety.js', import
 const webpack = await readFile(new URL('../webpack.config.js', import.meta.url), 'utf8');
 const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.url), 'utf8');
 const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
-const [appEntry, referenceLibrary, searchResults, telegramScan] = await Promise.all([
+const [appEntry, referenceLibrary, searchResults, telegramScan, modelAssetsController, laptopHostController] = await Promise.all([
   readFile(new URL('../src/app.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/reference_library.mjs', import.meta.url), 'utf8'),
   readFile(new URL('../src/search_results.mjs', import.meta.url), 'utf8'),
   readFile(new URL('../src/telegram_scan.mjs', import.meta.url), 'utf8'),
+  readFile(new URL('../src/model_assets_controller.mjs', import.meta.url), 'utf8'),
+  readFile(new URL('../src/laptop_host.mjs', import.meta.url), 'utf8'),
 ]);
-const app = [appEntry, referenceLibrary, searchResults, telegramScan].join('\\n');
+const app = [appEntry, referenceLibrary, searchResults, telegramScan, modelAssetsController, laptopHostController].join('\\n');
 const modelRuntime = await readFile(new URL('../src/model_runtime.mjs', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
 
