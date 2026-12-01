@@ -70,7 +70,7 @@ test('stale processing recovery and shared eligibility rules are wired into UI a
   assert.match(eligibility, /isReferenceAnalysisActive/);
   assert.match(workflow, /getReferenceAnalysisTargets\(state\.references/);
   assert.match(host, /items\.filter\(isStaleReferenceAnalysis\)/);
-  assert.match(app, /status: 'pending', error: null/);
+  assert.match(host, /status: 'pending', error: null/);
   assert.match(library, /isReferenceAnalysisActive\(item\)/);
   assert.match(db, /a\.analysis_status, a\.analysis_error, a\.analysis_updated_at/);
 });
