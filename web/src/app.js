@@ -454,7 +454,7 @@ async function buildClient(apiId, apiHash, session = '') {
   if (!Number.isInteger(id) || id <= 0 || !apiHash || apiHash.length < 20) {
     throw new Error('أدخل Telegram API ID وAPI HASH الصحيحين من my.telegram.org');
   }
-  const { TelegramClient, StringSession, DiagnosticWebSocketTransport } = await telegramRuntimeModule();
+  const { TelegramClient, StringSession, DiagnosticWebSocketTransport } = await getTelegramRuntime();
   const client = new TelegramClient(new StringSession(session), id, apiHash, {
     connectionRetries: 5,
     requestRetries: 2,
@@ -541,7 +541,7 @@ async function startQrLogin() {
       });
     }
 
-    const qrModule = await qrCodeModule();
+    const qrModule = await getQrCodeRuntime();
     const QRCode = qrModule.default || qrModule;
     const user = await client.signInUserWithQrCode(
       { apiId: Number(apiId), apiHash },
