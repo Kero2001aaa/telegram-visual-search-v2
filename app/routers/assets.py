@@ -34,31 +34,30 @@ async def upload_telegram_asset_preview(
         raise HTTPException(status_code=413, detail="أبعاد المعاينة أكبر من 320×420")
     digest = hashlib.sha256(content).hexdigest()
     storage_key = object_storage.build_preview_object_key(asset_id, digest)
+    await db.reserve_storage_cleanup(pool, "telegram_preview", storage_key, delay_seconds=900)
     try:
         await asyncio.to_thread(object_storage.upload_preview_object, storage_key, content)
         found, old_storage_key = await db.replace_telegram_asset_preview_key(
             pool, asset_id, storage_key
         )
         if not found:
-            await asyncio.to_thread(object_storage.delete_preview_object, storage_key)
+            await db.make_storage_cleanup_due(pool, "telegram_preview", storage_key)
             raise HTTPException(status_code=404, detail="صورة تيليجرام المفهرسة غير موجودة")
     except HTTPException:
         raise
     except Exception:
         logger.exception("Telegram result preview upload failed")
         try:
-            current_key = await db.get_telegram_asset_preview_key(pool, asset_id)
-            if current_key != storage_key:
-                await asyncio.to_thread(object_storage.delete_preview_object, storage_key)
+            await db.make_storage_cleanup_due(pool, "telegram_preview", storage_key)
         except Exception:
-            logger.warning("Could not clean up failed preview object", exc_info=True)
+            logger.exception("Could not schedule failed Telegram preview cleanup")
         raise HTTPException(status_code=500, detail="تعذر حفظ معاينة نتيجة البحث")
-    if old_storage_key and old_storage_key != storage_key:
-        try:
-            await asyncio.to_thread(object_storage.delete_preview_object, old_storage_key)
-        except Exception:
-            logger.exception("Replaced Telegram preview cleanup failed")
-    return {"ok": True, "asset_id": asset_id, "preview_bytes": len(content)}
+    return {
+        "ok": True,
+        "asset_id": asset_id,
+        "preview_bytes": len(content),
+        "old_preview_cleanup": "queued" if old_storage_key else "none",
+    }
 
 
 @router.get("/api/assets/{asset_id}/preview", dependencies=[Depends(require_access)])
