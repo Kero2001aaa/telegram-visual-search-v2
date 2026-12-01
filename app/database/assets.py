@@ -434,6 +434,11 @@ async def delete_all_reference_assets(pool: asyncpg.Pool) -> int:
     """Atomically remove references and enqueue all stored originals for deletion."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            # Prevent a concurrent reference insert from being deleted without its
+            # storage key having been captured in the cleanup outbox.
+            await connection.execute(
+                "LOCK TABLE visual_assets IN SHARE ROW EXCLUSIVE MODE"
+            )
             rows = await connection.fetch(
                 """SELECT storage_key FROM visual_assets
                    WHERE source_type='reference' AND storage_key IS NOT NULL
@@ -482,6 +487,11 @@ async def create_reference_asset(
     asset_key = f"ref:{reference_key}"
     async with pool.acquire() as connection:
         async with connection.transaction():
+            # Serialize replacement even when the reference row does not exist yet.
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                f"telegram-visual-search:reference:{reference_key}",
+            )
             old_row = await connection.fetchrow(
                 """SELECT storage_key FROM visual_assets
                    WHERE source_type='reference' AND reference_key=$1
