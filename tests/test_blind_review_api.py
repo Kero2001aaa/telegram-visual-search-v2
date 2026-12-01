@@ -42,6 +42,10 @@ def _paired_comparison() -> dict:
                 "retrieved_candidate_asset_ids": [101, 102],
                 "ranked_candidate_ids": [102, 101],
                 "items": [{"asset_id": 102, "ranking_score": 0.99}],
+                "ranking_evidence": {
+                    "101": {"ranking_score": 0.90, "score_components": {"global_image_cosine": 0.9, "mode_match": 1.0}},
+                    "102": {"ranking_score": 0.99, "score_components": {"global_image_cosine": 0.99, "mode_match": 1.0}},
+                },
                 "diagnostics": {"ranking_score": 0.99},
             },
             {
@@ -52,6 +56,10 @@ def _paired_comparison() -> dict:
                 "retrieved_candidate_asset_ids": [103, 101],
                 "ranked_candidate_ids": [103, 101],
                 "items": [{"asset_id": 103, "ranking_score": 0.91}],
+                "ranking_evidence": {
+                    "101": {"ranking_score": 0.88, "score_components": {"global_image_cosine": 0.88, "mode_match": 1.0}},
+                    "103": {"ranking_score": 0.91, "score_components": {"global_image_cosine": 0.91, "mode_match": 1.0}},
+                },
                 "diagnostics": {"ranking_score": 0.91},
             },
         ],
@@ -118,6 +126,9 @@ def test_blind_session_builds_candidate_pool_and_model_evidence_on_server(monkey
     assert stored["moda_ranked_candidate_ids"] == [103, 101]
     assert stored["fashionclip_model_revision"] == "main"
     assert stored["moda_model_revision"] == MODA_REVISION
+    assert stored["split"] == evaluation.evaluation_split_for_family("sha256:" + "c" * 64)
+    assert stored["ranking_evidence"]["fashionclip"]["101"]["ranking_score"] == 0.90
+    assert stored["ranking_evidence"]["moda"]["103"]["score_components"]["mode_match"] == 1.0
     assert payload["candidate_pool_sha256"] == stored["candidate_pool_sha256"]
 
 
@@ -187,3 +198,18 @@ def test_reference_search_and_coverage_are_blocked_during_active_blind_review(mo
 
     assert search.status_code == 409
     assert coverage.status_code == 409
+
+
+
+def test_evaluation_split_is_stable_and_grouped_by_query_family():
+    family_ids = [f"sha256:{index:064x}" for index in range(1000)]
+    assignments = {family: evaluation.evaluation_split_for_family(family) for family in family_ids}
+    assert set(assignments.values()) == {"train", "validation", "test"}
+    assert all(
+        evaluation.evaluation_split_for_family(family) == split
+        for family, split in assignments.items()
+    )
+    counts = {split: list(assignments.values()).count(split) for split in ("train", "validation", "test")}
+    assert 450 <= counts["train"] <= 550
+    assert 150 <= counts["validation"] <= 250
+    assert 250 <= counts["test"] <= 350

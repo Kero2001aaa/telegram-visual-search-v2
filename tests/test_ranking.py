@@ -1,5 +1,5 @@
 from app.core.ranking import (
-    attribute_similarity, candidate_pool_size, merge_attribute_payloads,
+    attribute_similarity, build_candidate_ranking_evidence, candidate_pool_size, merge_attribute_payloads,
     rank_candidates, region_attribute_match, region_attribute_similarity, rerank_candidate,
 )
 
@@ -379,3 +379,20 @@ def test_minimum_ranking_threshold_rejects_invalid_values():
         rank_candidates(candidates, {}, "exact_visual_match", 10, min_score=-0.1)
     with pytest.raises(ValueError):
         rank_candidates(candidates, {}, "exact_visual_match", 10, min_score=1.1)
+
+
+
+def test_candidate_ranking_evidence_retains_all_retrieved_candidates_and_score_components():
+    query = _query()
+    candidates = [
+        _candidate("match", cosine=0.90, category="a maxi dress", color="olive green",
+                   cut="ruched construction", style="elegant", crop=0.8),
+        _candidate("filtered", cosine=0.95, category="wide-leg trousers", color="red",
+                   cut="wide-leg cut", style="sporty", crop=0.1),
+    ]
+    evidence = build_candidate_ranking_evidence(candidates, query, "same_outfit")
+    assert set(evidence) == {"match", "filtered"}
+    assert evidence["match"]["score_components"]["mode_match"] == 1.0
+    assert evidence["filtered"]["score_components"]["mode_match"] == 0.0
+    assert 0.0 <= evidence["match"]["ranking_score"] <= 1.0
+    assert "attribute_category" in evidence["match"]["score_components"]

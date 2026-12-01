@@ -30,7 +30,7 @@ def test_postgres_schema_and_laptop_queue_round_trip():
                 migrations = await connection.fetch(
                     "SELECT version,schema_sha256 FROM schema_migrations ORDER BY version"
                 )
-            assert [row["version"] for row in migrations] == [1, 2, 3, 4]
+            assert [row["version"] for row in migrations] == [1, 2, 3, 4, 5]
             assert all(len(str(row["schema_sha256"]).strip()) == 64 for row in migrations)
 
             await db.register_processing_host(pool, host_hash, "CI laptop host")
@@ -511,6 +511,20 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 fashionclip_preprocessing_key="fashionclip224_center_v1",
                 moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
                 moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+                ranking_evidence={
+                    "fashionclip": {
+                        str(candidate_ids[0]): {
+                            "ranking_score": 0.82,
+                            "score_components": {"global_image_cosine": 0.9, "mode_match": 1.0},
+                        }
+                    },
+                    "moda": {
+                        str(candidate_ids[1]): {
+                            "ranking_score": 0.76,
+                            "score_components": {"global_image_cosine": 0.8, "mode_match": 1.0},
+                        }
+                    },
+                },
                 min_score_threshold=0.25,
             )
             assert await db.has_incomplete_evaluation_session(pool, reference_key) is True
@@ -547,6 +561,8 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert row["relevance_grades"][str(candidate_ids[1])] == 1
             assert row["candidate_pool_sha256"] == digest
             assert row["min_score_threshold"] == 0.25
+            assert row["ranking_evidence"]["fashionclip"][str(candidate_ids[0])]["ranking_score"] == 0.82
+            assert row["ranking_evidence"]["moda"][str(candidate_ids[1])]["score_components"]["mode_match"] == 1.0
             assert row["reviewer_ids"] == ["owner"]
             restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
             assert restored is not None
