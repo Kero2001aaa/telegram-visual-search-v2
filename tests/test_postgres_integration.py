@@ -561,6 +561,9 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert row["min_score_threshold"] == 0.25
             assert row["reviewer_ids"] == ["owner", "reviewer-02"]
             assert len(row["reviewer_judgments"]) == 2
+            assert row["relevant_candidate_ids"] == [str(candidate_ids[1])]
+            assert row["relevance_grades"][str(candidate_ids[0])] == 0
+            assert row["relevance_grades"][str(candidate_ids[1])] == 1
             restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
             assert restored is not None
             assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
