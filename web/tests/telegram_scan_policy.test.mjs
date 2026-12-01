@@ -99,6 +99,7 @@ test('network, FloodWait, rate-limit and server failures are classified as trans
 
 test('unknown errors require manual review and are not retried automatically', () => {
   assert.equal(classifyTelegramScanFailure(new Error('Unexpected data shape')), 'unknown');
+  assert.equal(classifyTelegramScanFailure(new TypeError('Cannot read properties of undefined')), 'unknown');
 });
 
 test('retry delay grows exponentially and honors a bounded server retry hint', () => {
