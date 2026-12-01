@@ -65,15 +65,16 @@ async def enqueue_storage_cleanup(
 
 async def cancel_staged_storage_cleanup(
     connection: Any, object_kind: str, object_key: str
-) -> None:
+) -> bool:
     kind, key = _validate_object(object_kind, object_key)
-    await connection.execute(
+    result = await connection.execute(
         """UPDATE object_storage_cleanup_outbox
            SET status='completed', completed_at=NOW(), lease_until=NULL,
                last_error=NULL, updated_at=NOW()
            WHERE object_kind=$1 AND object_key=$2 AND status='staged'""",
         kind, key,
     )
+    return result.endswith("1")
 
 
 async def make_storage_cleanup_due(
@@ -83,9 +84,11 @@ async def make_storage_cleanup_due(
     async with pool.acquire() as connection:
         result = await connection.execute(
             """UPDATE object_storage_cleanup_outbox
-               SET available_at=NOW(), updated_at=NOW()
+               SET status='pending', attempts=0, available_at=NOW(),
+                   lease_until=NULL, last_error=NULL, completed_at=NULL,
+                   updated_at=NOW()
                WHERE object_kind=$1 AND object_key=$2
-                 AND status='staged' AND completed_at IS NULL""",
+                 AND status IN ('staged','completed')""",
             kind, key,
         )
     return result.endswith("1")
@@ -123,6 +126,58 @@ async def claim_storage_cleanup_items(
                 limit, lease_seconds,
             )
     return [dict(row) for row in rows]
+
+
+async def process_storage_cleanup_item(
+    pool: asyncpg.Pool,
+    cleanup_id: int,
+    delete_object_async,
+) -> bool:
+    """Delete one claimed object while serializing against metadata changes.
+
+    The shared transaction-scoped advisory lock is also acquired by reference
+    uploads/deletes, preview replacement, and chat-index deletion. This closes
+    the race where an upload commits metadata while a cleanup is deleting its
+    newly uploaded object.
+    """
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
+            )
+            row = await connection.fetchrow(
+                """SELECT object_kind, object_key
+                   FROM object_storage_cleanup_outbox
+                   WHERE id=$1 AND status='pending'
+                     AND lease_until IS NOT NULL AND lease_until >= NOW()
+                   FOR UPDATE""",
+                cleanup_id,
+            )
+            if row is None:
+                return False
+
+            object_kind = str(row["object_kind"])
+            object_key = str(row["object_key"])
+            referenced = await connection.fetchval(
+                """SELECT EXISTS(
+                       SELECT 1 FROM visual_assets
+                       WHERE ($1='reference' AND source_type='reference' AND storage_key=$2)
+                          OR ($1='telegram_preview' AND source_type='telegram_message'
+                              AND preview_storage_key=$2)
+                   )""",
+                object_kind, object_key,
+            )
+            if not referenced:
+                await delete_object_async(object_kind, object_key)
+
+            await connection.execute(
+                """UPDATE object_storage_cleanup_outbox
+                   SET status='completed', completed_at=NOW(), lease_until=NULL,
+                       last_error=NULL, updated_at=NOW()
+                   WHERE id=$1""",
+                cleanup_id,
+            )
+            return True
 
 
 async def storage_object_is_referenced(
