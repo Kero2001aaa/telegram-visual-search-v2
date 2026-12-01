@@ -65,7 +65,7 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     services:
       postgres:
         image: pgvector/pgvector:0.8.7-pg17
@@ -92,3 +92,13 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt pytest
       - name: Apply schema twice and exercise real PostgreSQL queue
         run: python -m pytest -q tests/test_postgres_integration.py
+      - name: Benchmark exact search against HNSW on disposable PostgreSQL
+        env:
+          TVS_BENCHMARK_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tvs_test
+        run: python models/benchmark_hnsw.py --sizes 1000,10000 --queries 10 --k 10 --ef-search 200 > hnsw-benchmark-report.json
+      - name: Upload HNSW benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: hnsw-benchmark-report
+          path: hnsw-benchmark-report.json
+          if-no-files-found: error
