@@ -363,7 +363,11 @@ async function scanJob(jobId) {
   if (state.workerBusy || state.referenceAnalysisRunning || state.referencePollBusy) {
     throw new Error('اللابتوب ينفّذ عملية تحليل أخرى بالفعل.');
   }
-  if (!state.client || !(await state.client.checkAuthorization())) throw new Error('جلسة Telegram غير متصلة. أعد الاتصال أولًا.');
+  if (!state.client || !(await state.client.checkAuthorization())) {
+    const error = new Error('جلسة Telegram غير متصلة. أعد الاتصال أولًا.');
+    error.code = 'TELEGRAM_AUTH_REQUIRED';
+    throw error;
+  }
   state.workerBusy = true;
   let jobResult;
   try {
@@ -544,7 +548,10 @@ async function startNewScan() {
 async function resumeSavedJob() {
   const jobId = await localStore.getState('active-job');
   if (!jobId) return notify('لا توجد مهمة محفوظة للاستئناف.', 'error');
-  const data = await api(`/api/jobs/${jobId}`);
+  const data = await runWithBoundedRetry(
+    () => api(`/api/jobs/${jobId}`),
+    { maxAttempts: 3 },
+  );
   state.activeJobId = jobId;
   state.selectedChats = new Set(data.job.selected_chat_ids.map(String));
   renderChats();
