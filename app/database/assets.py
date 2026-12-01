@@ -19,7 +19,7 @@ async def get_reference_search_data(
     """Load one reference revision; None selects its newest persisted global-vector revision."""
     async with pool.acquire() as connection:
         rows = await connection.fetch(
-            """SELECT a.id AS asset_id, a.storage_key, a.analysis_status,
+            """SELECT a.id AS asset_id, a.storage_key, a.analysis_status, a.sha256,
                       a.annotation_json, a.attributes_json,
                       e.model_revision, e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
                FROM visual_assets a
@@ -66,6 +66,7 @@ async def get_reference_search_data(
         return None
     return {
         "asset_id": asset_id,
+        "sha256": str(dict(rows[0]).get("sha256") or ""),
         "query_embedding": global_vector,
         "query_crop_embeddings": crop_vectors[:6],
         "query_attributes": attributes,
