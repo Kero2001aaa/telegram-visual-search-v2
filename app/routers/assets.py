@@ -1,5 +1,6 @@
 """ASSETS API routes."""
 from ._common import *
+from ..object_storage_cleanup import discard_uncommitted_object
 
 router = APIRouter()
 
@@ -36,11 +37,11 @@ async def upload_telegram_asset_preview(
     storage_key = object_storage.build_preview_object_key(asset_id, digest)
     try:
         await asyncio.to_thread(object_storage.upload_preview_object, storage_key, content)
-        found, old_storage_key = await db.replace_telegram_asset_preview_key(
+        found, _old_storage_key = await db.replace_telegram_asset_preview_key(
             pool, asset_id, storage_key
         )
         if not found:
-            await asyncio.to_thread(object_storage.delete_preview_object, storage_key)
+            await discard_uncommitted_object(pool, "preview", storage_key, logger)
             raise HTTPException(status_code=404, detail="صورة تيليجرام المفهرسة غير موجودة")
     except HTTPException:
         raise
@@ -49,15 +50,18 @@ async def upload_telegram_asset_preview(
         try:
             current_key = await db.get_telegram_asset_preview_key(pool, asset_id)
             if current_key != storage_key:
-                await asyncio.to_thread(object_storage.delete_preview_object, storage_key)
+                await discard_uncommitted_object(pool, "preview", storage_key, logger)
         except Exception:
-            logger.warning("Could not clean up failed preview object", exc_info=True)
+            logger.warning(
+                "Could not determine whether failed preview upload was committed; "
+                "enqueueing idempotent cleanup for database reference check",
+                exc_info=True,
+            )
+            try:
+                await db.enqueue_object_cleanup(pool, "preview", storage_key)
+            except Exception:
+                logger.exception("Could not persist failed preview cleanup intent")
         raise HTTPException(status_code=500, detail="تعذر حفظ معاينة نتيجة البحث")
-    if old_storage_key and old_storage_key != storage_key:
-        try:
-            await asyncio.to_thread(object_storage.delete_preview_object, old_storage_key)
-        except Exception:
-            logger.exception("Replaced Telegram preview cleanup failed")
     return {"ok": True, "asset_id": asset_id, "preview_bytes": len(content)}
 
 
