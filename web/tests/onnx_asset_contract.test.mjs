@@ -9,7 +9,16 @@ const safety = await readFile(new URL('../src/inference_image_safety.js', import
 const webpack = await readFile(new URL('../webpack.config.js', import.meta.url), 'utf8');
 const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.url), 'utf8');
 const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
-const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+const [appEntry, referenceLibrary, searchResults, telegramScan, modelAssetsController, laptopHostController] = await Promise.all([
+  readFile(new URL('../src/app.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/reference_library.mjs', import.meta.url), 'utf8'),
+  readFile(new URL('../src/search_results.mjs', import.meta.url), 'utf8'),
+  readFile(new URL('../src/telegram_scan.mjs', import.meta.url), 'utf8'),
+  readFile(new URL('../src/model_assets_controller.mjs', import.meta.url), 'utf8'),
+  readFile(new URL('../src/laptop_host.mjs', import.meta.url), 'utf8'),
+]);
+const app = [appEntry, referenceLibrary, searchResults, telegramScan, modelAssetsController, laptopHostController].join('\\n');
+const modelRuntime = await readFile(new URL('../src/model_runtime.mjs', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
 
 
@@ -39,10 +48,11 @@ test('Transformers.js deep analysis uses locally served ONNX Runtime JSEP assets
   assert.ok(!analysis.includes('cdn.jsdelivr.net'));
 });
 
-test('laptop diagnostics run real Florence and SigLIP inference on a stored reference image', () => {
+test('laptop diagnostics can run a local Florence and SigLIP smoke test without stored references', () => {
   assert.ok(html.includes('id="test-analysis-models"'));
   assert.ok(html.includes('id="analysis-runtime-status"'));
-  assert.ok(app.includes('async function testAnalysisModels()'));
+  assert.ok(app.includes('async function testAnalysisModels({ automatic = false } = {})'));
+  assert.ok(app.includes('async function createAnalysisStartupSmokeImage()'));
   assert.ok(app.includes('makeCropEmbeddings: false'));
   assert.ok(app.includes('Object.keys(analysis.florence'));
   assert.ok(app.includes('Object.values(analysis.facets'));
@@ -105,11 +115,18 @@ test('all local ONNX models use the shared explicit WebGPU-first runtime', () =>
   assert.ok(sharedRuntime.includes("executionProviders: [provider]"));
 });
 
-test('Florence uses the documented mixed precision WebGPU profile', () => {
-  assert.ok(analysis.includes("embed_tokens: 'fp16'"));
-  assert.ok(analysis.includes("vision_encoder: 'fp16'"));
-  assert.ok(analysis.includes("encoder_model: 'q4'"));
-  assert.ok(analysis.includes("decoder_model_merged: 'q4'"));
+test('Florence uses the canonical registry mixed-precision profile for WebGPU and WASM', async () => {
+  const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  const profile = registry.analysis_model_manifest.models.florence;
+  assert.deepEqual(profile.webgpu_dtype, {
+    embed_tokens: 'fp16',
+    vision_encoder: 'fp16',
+    encoder_model: 'q4',
+    decoder_model_merged: 'q4',
+  });
+  assert.equal(profile.wasm_dtype, 'q4');
+  assert.ok(analysis.includes('ANALYSIS_MODEL_MANIFEST.models.florence.webgpuDtype'));
+  assert.ok(analysis.includes('ANALYSIS_MODEL_MANIFEST.models.florence.wasmDtype'));
 });
 
 
@@ -222,4 +239,148 @@ test('full deep reindex refreshes Telegram candidates and queues all references 
   assert.ok(body.includes("method: 'PATCH', body: { status: 'pending', error: null }"));
   assert.ok(body.includes('for (const item of state.references.slice())'));
   assert.ok(body.includes('if (referencesQueued) await analyzeReferences()'));
+});
+
+test('MODA ONNX and manifest are auto-imported from the same-origin static bundle on startup', () => {
+  assert.ok(modelRuntime.includes('export async function importModaBundleFromUrls'));
+  assert.ok(app.includes('async function autoImportModaModelAtStartup'));
+  assert.ok(app.includes('await importModaBundleFromUrls()'));
+  assert.ok(app.includes('runAutomaticModelStartupChecks()'));
+  assert.ok(moda.includes("const MODEL_PATH = '/api/models/moda/onnx'"));
+  assert.ok(moda.includes("const MANIFEST_PATH = '/api/models/moda/manifest'"));
+  assert.ok(moda.includes('const fileName = manifest.onnx_file;'));
+  assert.ok(moda.includes('export async function importModaBundleFromUrls'));
+  assert.ok(moda.includes("credentials: 'same-origin'"));
+  assert.ok(moda.includes("cache: 'no-store'"));
+  assert.ok(moda.includes('validateModaManifest(manifest, fileName, byteLength)'));
+  assert.ok(moda.includes('actualHash.toLowerCase() !== manifest.onnx_sha256.toLowerCase()'));
+});
+
+test('Florence-2 and SigLIP receive an automatic startup WebGPU smoke test without user images', () => {
+  assert.ok(app.includes('async function createAnalysisStartupSmokeImage()'));
+  assert.ok(app.includes('async function testAnalysisModels({ automatic = false } = {})'));
+  assert.ok(app.includes('testAnalysisModels({ automatic: true })'));
+  assert.ok(app.includes('if (!automatic) {'));
+  assert.ok(app.includes('requireWebGPU: true'));
+  assert.ok(app.includes('await startLaptopHost()'));
+  assert.ok(app.includes('state.modelStartupCheckRunning'));
+  assert.ok(html.includes('عينة محلية اصطناعية'));
+});
+
+
+test('MODA inference module imports without an initialization-time ReferenceError', async () => {
+  const module = await import('../src/inference_moda.js');
+  for (const name of [
+    'MODA_MODEL_ASSET_URL',
+    'MODA_MANIFEST_ASSET_URL',
+    'checkModaModel',
+    'hasModaBundle',
+    'importModaBundle',
+    'importModaBundleFromUrls',
+    'releaseModaModel',
+  ]) {
+    assert.ok(name in module, `Missing MODA export: ${name}`);
+  }
+});
+
+test('automatic MODA import fails closed when either same-origin asset is unavailable', async () => {
+  const module = await import('../src/inference_moda.js');
+  const calls = [];
+  await assert.rejects(
+    module.importModaBundleFromUrls({
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options });
+        return new Response('missing', { status: url === '/api/models/moda/onnx' ? 404 : 200 });
+      },
+    }),
+    /HTTP 404/,
+  );
+  assert.equal(calls.length, 2);
+  assert.ok(calls.some(({ url }) => url === '/api/models/moda/onnx'));
+  assert.ok(calls.some(({ url }) => url === '/api/models/moda/manifest'));
+  for (const { options } of calls) {
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.cache, 'no-store');
+  }
+});
+
+test('MODA refuses a cached bundle whose ONNX bytes do not match the manifest digest', async () => {
+  const module = await import('../src/inference_moda.js');
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  const manifest = {
+    schema_version: 1,
+    model_key: 'moda_fashion_distilled_512d_v1',
+    model_revision: '5db870476a54eb48b5c24b4e17243c953fd03056',
+    preprocessing_key: 'moda_siglip224_squash_bicubic_v1',
+    source_weights_sha256: '8d446aacfe9b396c2e0be1a94539058bcf9b32b0a178733922eb00951dc118d7',
+    onnx_file: 'moda-fashion-512d.onnx',
+    onnx_bytes: 3,
+    onnx_sha256: '0'.repeat(64),
+    input: {
+      name: 'pixel_values',
+      shape: [null, 3, 224, 224],
+      layout: 'NCHW',
+      dtype: 'float32',
+      range: [-1, 1],
+      rgb: true,
+      resize: 'squash',
+      interpolation: 'bicubic',
+      rescale: 1 / 255,
+      mean: [0.5, 0.5, 0.5],
+      std: [0.5, 0.5, 0.5],
+    },
+    output: {
+      name: 'image_embeds',
+      shape: [null, 512],
+      normalization: 'L2',
+    },
+    license: 'MIT',
+  };
+  const memoryCache = {
+    match: async (request) => request.url.endsWith('/onnx')
+      ? new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-length': '3' } })
+      : new Response(JSON.stringify(manifest), { headers: { 'content-type': 'application/json' } }),
+  };
+  try {
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { origin: 'https://visual-search.test' },
+    });
+    Object.defineProperty(globalThis, 'caches', {
+      configurable: true,
+      value: { open: async () => memoryCache },
+    });
+    assert.equal(await module.checkModaModel(), false);
+  } finally {
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation);
+    else delete globalThis.location;
+    if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
+    else delete globalThis.caches;
+  }
+});
+
+
+test('Florence-2 and SigLIP model, processor and tokenizer revisions come from the canonical registry', async () => {
+  const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  const manifest = registry.analysis_model_manifest;
+  for (const key of ['florence', 'siglip']) {
+    const model = manifest.models[key];
+    assert.match(model.revision, /^[a-f0-9]{40}$/);
+    assert.equal(model.processor_revision, model.revision);
+    assert.equal(model.tokenizer_revision, model.revision);
+    assert.ok(model.preprocessing_key);
+  }
+  assert.ok(analysis.includes('revision: FLORENCE_REVISION'));
+  assert.ok(analysis.includes('revision: SIGLIP_REVISION'));
+  assert.ok(analysis.includes('model_manifest_version: ANALYSIS_MODEL_MANIFEST.manifestVersion'));
+});
+
+test('automatic model smoke test reports the actual provider and accepts the explicit WASM fallback policy', async () => {
+  const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  assert.equal(registry.model_runtime_policy.preferred_execution_provider, 'webgpu');
+  assert.equal(registry.model_runtime_policy.fallback_execution_provider, 'wasm');
+  assert.equal(registry.model_runtime_policy.allow_wasm_fallback_after_webgpu_failure, true);
+  assert.ok(app.includes('const expectedProvider = automatic ? runtime.device : \'webgpu\''));
+  assert.ok(app.includes('getAnalysisResourceStatus'));
 });

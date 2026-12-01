@@ -6,7 +6,8 @@ on:
 
 jobs:
   python-and-web:
-    runs-on: ubuntu-latest
+    # Playwright 1.57 does not ship a Chromium build for Ubuntu 26.04 yet.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +33,10 @@ jobs:
         run: npm --prefix web test
       - name: Build browser application
         run: npm --prefix web run build
+      - name: Install Chromium for browser E2E
+        run: cd web && npx playwright install chromium
+      - name: Browser end-to-end smoke test
+        run: npm --prefix web run test:e2e
       - name: Verify ONNX Runtime assets are packaged and served
         run: |
           python - <<'PY'
@@ -61,7 +66,7 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     services:
       postgres:
         image: pgvector/pgvector:0.8.7-pg17
@@ -88,3 +93,13 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt pytest
       - name: Apply schema twice and exercise real PostgreSQL queue
         run: python -m pytest -q tests/test_postgres_integration.py
+      - name: Benchmark exact search against HNSW on disposable PostgreSQL
+        env:
+          TVS_BENCHMARK_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tvs_test
+        run: python models/benchmark_hnsw.py --sizes 1000,10000 --queries 10 --k 10 --ef-search 200 > hnsw-benchmark-report.json
+      - name: Upload HNSW benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: hnsw-benchmark-report
+          path: hnsw-benchmark-report.json
+          if-no-files-found: error

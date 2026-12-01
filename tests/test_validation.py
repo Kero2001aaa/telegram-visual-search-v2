@@ -271,3 +271,23 @@ def test_job_status_allows_requeue_for_mobile_resume():
     from app.main import JobStatusBody
 
     assert JobStatusBody(status="queued").status == "queued"
+
+
+def test_model_asset_download_routes_require_the_app_access_cookie():
+    client = TestClient(app)
+    assert client.get("/api/models/moda/manifest").status_code == 401
+    assert client.get("/api/models/moda/onnx").status_code == 401
+
+
+def test_models_endpoint_exposes_pinned_analysis_revisions_and_unaccepted_moda_state():
+    client = TestClient(app)
+    response = client.get("/api/models")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["analysis"][0]["revision"] == "e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f"
+    assert body["analysis"][1]["revision"] == "4649052661e53c7000355844105f8a1792088239"
+    moda = next(item for item in body["embedding_models"] if item["key"] == "moda_fashion_distilled_512d_v1")
+    assert moda["quality_accepted"] is False
+    assert moda["activation_status"] == "experimental_not_quality_accepted"
+    assert body["runtime_policy"]["preferred_execution_provider"] == "webgpu"
+    assert body["runtime_policy"]["fallback_execution_provider"] == "wasm"

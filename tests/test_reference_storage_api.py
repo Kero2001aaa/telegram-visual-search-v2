@@ -606,7 +606,7 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
     ]
     assert models[0]["available"] is True and models[0]["count"] == 1
     assert models[1]["available"] is False
-    assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 200)) == 1
+    assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 20)) == 1
     assert not any(call[0] == "search" and call[1] == "moda_fashion_distilled_512d_v1" for call in calls)
 
 

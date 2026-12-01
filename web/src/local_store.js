@@ -58,8 +58,8 @@ export const localStore = {
   deleteThumbnail: (key) => transaction('thumbnails', 'readwrite', (store) => store.delete(key)),
 };
 
-// Version 1 used the app password as a PBKDF2 passphrase. Keep this only for
-// one-time migration of existing installations to the non-extractable device key.
+// Vault v2 uses a non-extractable device key stored in IndexedDB. The application
+// unlock password does not derive or wrap this key. Keep PBKDF2 only to migrate v1 vaults.
 async function deriveLegacyKey(passphrase, salt) {
   const material = await crypto.subtle.importKey(
     'raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey'],
@@ -81,7 +81,8 @@ async function getOrCreateDeviceKey() {
   return key;
 }
 
-export async function encryptVault(_passphrase, payload) {
+export async function encryptVault(payload) {
+  if (payload === undefined) throw new TypeError('A Telegram vault payload is required.');
   const key = await getOrCreateDeviceKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
@@ -129,6 +130,6 @@ export async function decryptVault(passphrase = '') {
   } catch {
     throw new Error('تعذّر فك خزنة Telegram المحلية: كلمة المرور غير صحيحة أو البيانات تالفة');
   }
-  await encryptVault('', payload);
+  await encryptVault(payload);
   return payload;
 }

@@ -18,6 +18,8 @@ def _row(index: int, mode: str = "same_category") -> dict:
         "candidate_pool_candidate_ids": candidate_pool,
         "candidate_pool_sha256": candidate_pool_sha256(candidate_pool),
         "relevant_candidate_ids": ["match-a", "match-b"],
+        "fashionclip_retrieved_candidate_ids": ["wrong", "match-a"],
+        "moda_retrieved_candidate_ids": ["match-a", "match-b"],
         "fashionclip_ranked_candidate_ids": ["wrong", "match-a", "match-b"],
         "moda_ranked_candidate_ids": ["match-a", "match-b", "wrong"],
         "fashionclip_model_revision": "main",

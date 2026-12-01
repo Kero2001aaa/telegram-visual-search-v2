@@ -127,23 +127,63 @@ def _validate_rows(
             )
 
         relevant = row.get("relevant_candidate_ids")
-        if not isinstance(relevant, list) or not relevant:
-            raise ValueError(f"Row {index} must include at least one human-judged relevant candidate.")
+        if not isinstance(relevant, list) or (not relevant and row.get("fully_judged_negative") is not True):
+            raise ValueError(
+                f"Row {index} must include relevant candidates or explicitly declare a fully judged negative query."
+            )
         relevant_ids = [str(value) for value in relevant]
         if len(set(relevant_ids)) != len(relevant_ids):
             raise ValueError(f"Row {index} contains duplicate relevance labels.")
         if not set(relevant_ids).issubset(pool_ids):
             raise ValueError(f"Row {index} has relevance labels outside its candidate pool.")
 
+        grades = row.get("relevance_grades")
+        if grades is not None:
+            if not isinstance(grades, dict) or set(map(str, grades)) != set(pool_ids):
+                raise ValueError(f"Row {index} relevance_grades must cover the complete candidate pool.")
+            normalized_grades = {str(key): value for key, value in grades.items()}
+            if any(value not in (0, 1, 2) for value in normalized_grades.values()):
+                raise ValueError(f"Row {index} relevance grades must be 0, 1, or 2.")
+            graded_relevant = {key for key, value in normalized_grades.items() if value > 0}
+            if graded_relevant != set(relevant_ids):
+                raise ValueError(f"Row {index} relevant_candidate_ids disagree with relevance_grades.")
+
         for model, field in MODEL_FIELDS.items():
             ranked = row.get(field)
-            if not isinstance(ranked, list) or not ranked:
+            if not isinstance(ranked, list):
                 raise ValueError(f"Row {index} is missing {model} ranked candidates.")
             values = [str(value) for value in ranked]
             if len(set(values)) != len(values):
                 raise ValueError(f"Row {index} has duplicate {model} ranked candidates.")
             if not set(values).issubset(pool_ids):
                 raise ValueError(f"Row {index} {model} ranking contains IDs outside its candidate pool.")
+
+            retrieved = row.get(f"{model}_retrieved_candidate_ids")
+            if not isinstance(retrieved, list):
+                raise ValueError(f"Row {index} is missing {model} pre-reranking retrieval candidates.")
+            retrieved_values = [str(value) for value in retrieved]
+            if len(set(retrieved_values)) != len(retrieved_values):
+                raise ValueError(f"Row {index} has duplicate {model} retrieved candidates.")
+            if not set(retrieved_values).issubset(pool_ids):
+                raise ValueError(f"Row {index} {model} retrieval contains IDs outside its candidate pool.")
+
+        reviewer_judgments = row.get("reviewer_judgments")
+        if reviewer_judgments is not None:
+            if not isinstance(reviewer_judgments, list) or not reviewer_judgments:
+                raise ValueError(f"Row {index} reviewer_judgments must be a non-empty list.")
+            judged_by = set()
+            for judgment in reviewer_judgments:
+                reviewer_id = str(judgment.get("reviewer_id", "")).strip()
+                reviewer_grades = judgment.get("relevance_grades")
+                if not reviewer_id or reviewer_id in judged_by:
+                    raise ValueError(f"Row {index} has a missing or duplicate reviewer judgment.")
+                if not isinstance(reviewer_grades, dict) or set(map(str, reviewer_grades)) != set(pool_ids):
+                    raise ValueError(f"Row {index} reviewer {reviewer_id} did not judge the complete candidate pool.")
+                if any(value not in (0, 1, 2) for value in reviewer_grades.values()):
+                    raise ValueError(f"Row {index} reviewer grades must be 0, 1, or 2.")
+                judged_by.add(reviewer_id)
+            if judged_by != set(reviewers):
+                raise ValueError(f"Row {index} reviewer_judgments do not match reviewer_ids.")
 
         identity = (
             str(row.get("fashionclip_model_revision", "")),
@@ -170,23 +210,124 @@ def _validate_rows(
             )
 
 
-def _query_metrics(ranked: list[str], relevant: set[str], k: int) -> dict[str, float]:
+def _query_metrics(
+    ranked: list[str], relevant: set[str], k: int, relevance_grades: dict[str, int] | None = None
+) -> dict[str, float]:
+    grades = relevance_grades or {candidate: 1 for candidate in relevant}
+    relevant_ids = {candidate for candidate, grade in grades.items() if grade > 0}
     top = ranked[:k]
     hits = 0
     precision_sum = 0.0
     dcg = 0.0
     for rank, candidate in enumerate(top, start=1):
-        if candidate in relevant:
+        grade = int(grades.get(candidate, 0))
+        if grade > 0:
             hits += 1
             precision_sum += hits / rank
-            dcg += 1.0 / math.log2(rank + 1)
-    ideal_hits = min(len(relevant), k)
-    idcg = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal_hits + 1))
+            dcg += (2 ** grade - 1) / math.log2(rank + 1)
+    ideal_gains = sorted((2 ** int(grade) - 1 for grade in grades.values() if grade > 0), reverse=True)[:k]
+    idcg = sum(gain / math.log2(rank + 1) for rank, gain in enumerate(ideal_gains, start=1))
     return {
         "precision": hits / k,
-        "recall": hits / len(relevant),
-        "map": precision_sum / ideal_hits if ideal_hits else 0.0,
+        "recall": hits / len(relevant_ids) if relevant_ids else 0.0,
+        "map": precision_sum / min(len(relevant_ids), k) if relevant_ids else 0.0,
         "ndcg": dcg / idcg if idcg else 0.0,
+    }
+
+
+def _candidate_recall(retrieved: list[str], relevant: set[str]) -> float:
+    return len(set(retrieved) & relevant) / len(relevant) if relevant else 0.0
+
+
+def _candidate_recall_report(
+    rows: list[dict[str, Any]], bootstrap_samples: int
+) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for model in MODEL_FIELDS:
+        stages: dict[str, Any] = {}
+        for stage, field in (
+            ("before_reranking", f"{model}_retrieved_candidate_ids"),
+            ("after_reranking", MODEL_FIELDS[model]),
+        ):
+            values = []
+            for row in rows:
+                relevant = set(str(value) for value in row.get("relevant_candidate_ids", []))
+                if relevant:
+                    retrieved = [str(value) for value in row[field]]
+                    values.append(_candidate_recall(retrieved, relevant))
+            stages[stage] = {
+                "candidate_recall": round(_mean(values), 6) if values else None,
+                "bootstrap_95_ci": [
+                    round(value, 6) for value in _bootstrap_ci(values, bootstrap_samples)
+                ] if values else None,
+                "positive_query_families": len(values),
+                "fully_judged_negative_queries_excluded": len(rows) - len(values),
+            }
+        result[model] = stages
+    return result
+
+
+def _fleiss_kappa_for_query(judgments: list[dict[str, Any]], candidate_ids: list[str]) -> float | None:
+    rater_count = len(judgments)
+    if rater_count < 2 or not candidate_ids:
+        return None
+    category_count = 3
+    proportions = [0.0] * category_count
+    item_agreements = []
+    for candidate in candidate_ids:
+        ratings = [int(judgment["relevance_grades"][candidate]) for judgment in judgments]
+        counts = [ratings.count(category) for category in range(category_count)]
+        for category in range(category_count):
+            proportions[category] += counts[category]
+        item_agreements.append(
+            (sum(value * value for value in counts) - rater_count)
+            / (rater_count * (rater_count - 1))
+        )
+    total_ratings = rater_count * len(candidate_ids)
+    proportions = [value / total_ratings for value in proportions]
+    expected = sum(value * value for value in proportions)
+    observed = _mean(item_agreements)
+    if abs(1.0 - expected) < 1e-12:
+        return 1.0 if abs(observed - 1.0) < 1e-12 else 0.0
+    return (observed - expected) / (1.0 - expected)
+
+
+def _reviewer_agreement_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    values = []
+    two_rater_queries = 0
+    multi_rater_queries = 0
+    not_estimable = 0
+    for row in rows:
+        judgments = row.get("reviewer_judgments")
+        if not judgments:
+            not_estimable += 1
+            continue
+        if len(judgments) < 2:
+            not_estimable += 1
+            continue
+        pool = [str(value) for value in row["candidate_pool_candidate_ids"]]
+        kappa = _fleiss_kappa_for_query(judgments, pool)
+        if kappa is not None:
+            values.append(kappa)
+            if len(judgments) == 2:
+                two_rater_queries += 1
+            else:
+                multi_rater_queries += 1
+    if not values:
+        return {
+            "status": "not_estimable_single_or_missing_reviewer",
+            "mean_kappa": None,
+            "queries_with_multiple_reviewers": 0,
+            "single_or_missing_reviewer_queries": not_estimable,
+        }
+    return {
+        "status": "estimated",
+        "method": "Fleiss_kappa",
+        "mean_kappa": round(_mean(values), 6),
+        "queries_with_multiple_reviewers": len(values),
+        "two_rater_queries": two_rater_queries,
+        "multi_rater_queries": multi_rater_queries,
+        "single_or_missing_reviewer_queries": not_estimable,
     }
 
 
@@ -223,7 +364,8 @@ def _metric_report(
         for row in rows:
             relevant = {str(value) for value in row["relevant_candidate_ids"]}
             for model, field in MODEL_FIELDS.items():
-                metrics = _query_metrics([str(value) for value in row[field]], relevant, k)
+                metrics = _query_metrics([str(value) for value in row[field]], relevant, k,
+                                         {str(key): int(value) for key, value in row.get("relevance_grades", {}).items()} if row.get("relevance_grades") else None)
                 for metric in METRICS:
                     model_values[model][metric].append(metrics[metric])
         k_result: dict[str, Any] = {}
@@ -351,6 +493,9 @@ def compare_rows(
         "metrics_scope": "pooled_diagnostic_only",
         "delta_direction": "MODA minus FashionCLIP; positive favors MODA",
         "metrics": _metric_report(rows, ks, bootstrap_samples),
+        "candidate_recall": _candidate_recall_report(rows, bootstrap_samples),
+        "candidate_recall_scope": "conditional_on_union_of_model_retrieved_candidate_pools",
+        "reviewer_agreement": _reviewer_agreement_report(rows),
         "quality_gate": _precision_at_five_quality_gate(
             by_mode,
             target_precision=float(target_precision_at_5),
@@ -362,6 +507,9 @@ def compare_rows(
                 "queries": len(mode_rows),
                 "independent_query_families": len({str(row["query_family_id"]) for row in mode_rows}),
                 "metrics": _metric_report(mode_rows, ks, bootstrap_samples),
+                "candidate_recall": _candidate_recall_report(mode_rows, bootstrap_samples),
+                "candidate_recall_scope": "conditional_on_union_of_model_retrieved_candidate_pools",
+                "reviewer_agreement": _reviewer_agreement_report(mode_rows),
             }
             for mode, mode_rows in by_mode.items()
         },
