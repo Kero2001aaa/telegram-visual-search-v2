@@ -1,4 +1,3 @@
-import { MODA_MODEL_KEY } from './moda_contract.mjs';
 import { createTelegramAccountController } from './telegram_account.mjs';
 import { createTelegramScanController } from './telegram_scan.mjs';
 import { createSearchResultsController } from './search_results.mjs';
@@ -6,7 +5,6 @@ import { createReferenceLibraryController } from './reference_library.mjs';
 import { createModelAssetsController } from './model_assets_controller.mjs';
 import { createLaptopHostController } from './laptop_host.mjs';
 import {
-  getTelegramRuntime, getQrCodeRuntime,
   embedFashionImage, getFashionClipRuntimeStatus, releaseFashionClip,
   checkModaModel, embedModaImage, getModaRuntimeStatus, hasModaBundle,
   importModaBundle, importModaBundleFromUrls, releaseModaModel,
@@ -15,38 +13,8 @@ import {
   analyzeFashionImage, getAnalysisRuntimeStatus, getAnalysisResourceStatus,
   releaseAnalysisModels,
 } from './model_runtime.mjs';
-import { isFreshThumbnailCache, buildVersionedPreviewUrl } from './result_thumbnail_cache.mjs';
 import { formatApiErrorDetail } from './api_error.mjs';
-import { createModelEmbeddings } from './embedding_payload.mjs';
-import {
-  getTelegramScanModelPolicy,
-  shouldPreserveExistingEnrichment,
-  getTelegramScanPageLimit,
-  getTelegramScanProgressPercent,
-} from './telegram_scan_policy.mjs';
-import { AnalysisCancelledError, throwIfCancelled } from './analysis_cancel.mjs';
-import { collapseExactDuplicateReviewCandidates, shuffleReviewCandidates } from './blind_review.mjs';
-import {
-  getReferenceAnalysisTargets,
-  isReferenceAnalysisActive,
-  isStaleReferenceAnalysis,
-} from './reference_analysis_state.mjs';
-
 import { decryptVault, encryptVault, localStore } from './local_store.js';
-import { bytesToBase64Url, describeTelegramError, formatQrExpiry } from './telegram_diagnostics.mjs';
-import {
-  FASHIONCLIP_MANIFEST_PATH,
-  FASHIONCLIP_MODEL_CACHE,
-  FASHIONCLIP_MODEL_PATH,
-  createLegacyFashionClipManifest,
-  createPinnedFashionClipManifest,
-  resolveFashionClipArtifact,
-  pinnedFashionClipUrl,
-  readCachedFashionClipManifest,
-  validateFashionClipManifest,
-  writeCachedFashionClipManifest,
-} from './fashionclip_versioning.mjs';
-
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -90,6 +58,14 @@ const state = {
   hostStatusTimer: null,
   referencePollBusy: false,
   editingReferenceId: null,
+};
+
+let monitorQueuedJobImpl = null;
+const monitorQueuedJob = (...args) => {
+  if (typeof monitorQueuedJobImpl !== 'function') {
+    throw new Error('Laptop host job monitor is not initialized');
+  }
+  return monitorQueuedJobImpl(...args);
 };
 
 const modelAssets = createModelAssetsController({
@@ -156,8 +132,9 @@ const laptopHost = createLaptopHostController({
 });
 const {
   createLaptopHostToken, hostApi, refreshHostStatus, processPendingReferenceAnalyses,
-  pollLaptopQueue, startLaptopHost, monitorQueuedJob,
+  pollLaptopQueue, startLaptopHost, monitorQueuedJob: hostMonitorQueuedJob,
 } = laptopHost;
+monitorQueuedJobImpl = hostMonitorQueuedJob;
 
 function notify(message, type = '') {
   const box = $('notice');
