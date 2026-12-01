@@ -106,11 +106,18 @@ test('all local ONNX models use the shared explicit WebGPU-first runtime', () =>
   assert.ok(sharedRuntime.includes("executionProviders: [provider]"));
 });
 
-test('Florence uses the documented mixed precision WebGPU profile', () => {
-  assert.ok(analysis.includes("embed_tokens: 'fp16'"));
-  assert.ok(analysis.includes("vision_encoder: 'fp16'"));
-  assert.ok(analysis.includes("encoder_model: 'q4'"));
-  assert.ok(analysis.includes("decoder_model_merged: 'q4'"));
+test('Florence uses the canonical registry mixed-precision profile for WebGPU and WASM', async () => {
+  const registry = JSON.parse(await readFile(new URL('../../models/model_registry.json', import.meta.url), 'utf8'));
+  const profile = registry.analysis_model_manifest.models.florence;
+  assert.deepEqual(profile.webgpu_dtype, {
+    embed_tokens: 'fp16',
+    vision_encoder: 'fp16',
+    encoder_model: 'q4',
+    decoder_model_merged: 'q4',
+  });
+  assert.equal(profile.wasm_dtype, 'q4');
+  assert.ok(analysis.includes('ANALYSIS_MODEL_MANIFEST.models.florence.webgpuDtype'));
+  assert.ok(analysis.includes('ANALYSIS_MODEL_MANIFEST.models.florence.wasmDtype'));
 });
 
 
