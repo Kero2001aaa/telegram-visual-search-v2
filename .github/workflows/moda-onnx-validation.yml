@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/moda-onnx-encoder
+      - feat/personal-workstation-hardening
     paths:
       - .github/workflows/moda-onnx-validation.yml
       - models/export_moda_onnx.py
