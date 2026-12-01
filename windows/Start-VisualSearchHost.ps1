@@ -102,7 +102,7 @@ Write-Host ''
 $browserProcess = Start-Process -FilePath $browser -ArgumentList $arguments -PassThru
 if ($KeepAwake) {
     # ES_CONTINUOUS | ES_SYSTEM_REQUIRED. Display sleep remains allowed.
-    # This is a process-scoped request; it does not modify the user's power plan.
+    # SetThreadExecutionState applies to the calling thread; this launcher keeps that thread alive while the browser runs.
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
