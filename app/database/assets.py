@@ -7,6 +7,7 @@ import json
 import math
 
 from .common import asyncpg, _json_object, _parse_vector, vector_literal
+from .storage_cleanup import enqueue_object_cleanup_on_connection
 from ..core.ranking import merge_attribute_payloads
 
 async def get_reference_search_data(
@@ -403,15 +404,22 @@ async def get_search_index_coverage(
     return data
 
 async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool:
-    """Delete one reference image record, its vectors and its reference feedback."""
+    """Atomically remove reference metadata and persist its external-object cleanup intent."""
     async with pool.acquire() as connection:
         async with connection.transaction():
-            exists = await connection.fetchval(
-                "SELECT 1 FROM visual_assets WHERE source_type='reference' AND reference_key=$1",
+            row = await connection.fetchrow(
+                """SELECT storage_key FROM visual_assets
+                   WHERE source_type='reference' AND reference_key=$1
+                   FOR UPDATE""",
                 reference_key,
             )
-            if not exists:
+            if row is None:
                 return False
+            storage_key = row["storage_key"]
+            if storage_key:
+                await enqueue_object_cleanup_on_connection(
+                    connection, "reference", str(storage_key)
+                )
             await connection.execute(
                 "DELETE FROM relevance_feedback WHERE reference_key=$1", reference_key
             )
@@ -423,9 +431,18 @@ async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool
 
 
 async def delete_all_reference_assets(pool: asyncpg.Pool) -> int:
-    """Delete references and reference feedback; Telegram candidate rows stay intact."""
+    """Atomically remove references and enqueue all stored originals for deletion."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            rows = await connection.fetch(
+                """SELECT storage_key FROM visual_assets
+                   WHERE source_type='reference' AND storage_key IS NOT NULL
+                   FOR UPDATE"""
+            )
+            for row in rows:
+                await enqueue_object_cleanup_on_connection(
+                    connection, "reference", str(row["storage_key"])
+                )
             await connection.execute(
                 "DELETE FROM relevance_feedback WHERE reference_key IN "
                 "(SELECT reference_key FROM visual_assets WHERE source_type='reference')"
@@ -464,32 +481,44 @@ async def create_reference_asset(
 ) -> int:
     asset_key = f"ref:{reference_key}"
     async with pool.acquire() as connection:
-        row = await connection.fetchrow(
-            """INSERT INTO visual_assets (
-                   asset_key, source_type, reference_key, mime_type, width, height,
-                   byte_size, sha256, storage_key, original_filename,
-                   analysis_status, annotation_json, attributes_json
-               ) VALUES ($1,'reference',$2,$3,$4,$5,$6,$7,$8,$9,'pending','{}'::jsonb,'{}'::jsonb)
-               ON CONFLICT (asset_key) DO UPDATE SET
-                   mime_type=EXCLUDED.mime_type,
-                   width=EXCLUDED.width,
-                   height=EXCLUDED.height,
-                   byte_size=EXCLUDED.byte_size,
-                   sha256=EXCLUDED.sha256,
-                   storage_key=EXCLUDED.storage_key,
-                   original_filename=EXCLUDED.original_filename,
-                   analysis_status='pending',
-                   analysis_error=NULL,
-                   analysis_updated_at=NOW(),
-                   updated_at=NOW()
-               WHERE visual_assets.source_type='reference'
-                 AND visual_assets.reference_key=EXCLUDED.reference_key
-               RETURNING id""",
-            asset_key, reference_key, mime_type, width, height, byte_size,
-            sha256, storage_key, original_filename,
-        )
-    if row is None:
-        raise ValueError("Reference key belongs to a different asset identity")
+        async with connection.transaction():
+            old_row = await connection.fetchrow(
+                """SELECT storage_key FROM visual_assets
+                   WHERE source_type='reference' AND reference_key=$1
+                   FOR UPDATE""",
+                reference_key,
+            )
+            old_storage_key = old_row["storage_key"] if old_row else None
+            row = await connection.fetchrow(
+                """INSERT INTO visual_assets (
+                       asset_key, source_type, reference_key, mime_type, width, height,
+                       byte_size, sha256, storage_key, original_filename,
+                       analysis_status, annotation_json, attributes_json
+                   ) VALUES ($1,'reference',$2,$3,$4,$5,$6,$7,$8,$9,'pending','{}'::jsonb,'{}'::jsonb)
+                   ON CONFLICT (asset_key) DO UPDATE SET
+                       mime_type=EXCLUDED.mime_type,
+                       width=EXCLUDED.width,
+                       height=EXCLUDED.height,
+                       byte_size=EXCLUDED.byte_size,
+                       sha256=EXCLUDED.sha256,
+                       storage_key=EXCLUDED.storage_key,
+                       original_filename=EXCLUDED.original_filename,
+                       analysis_status='pending',
+                       analysis_error=NULL,
+                       analysis_updated_at=NOW(),
+                       updated_at=NOW()
+                   WHERE visual_assets.source_type='reference'
+                     AND visual_assets.reference_key=EXCLUDED.reference_key
+                   RETURNING id""",
+                asset_key, reference_key, mime_type, width, height, byte_size,
+                sha256, storage_key, original_filename,
+            )
+            if row is None:
+                raise ValueError("Reference key belongs to a different asset identity")
+            if old_storage_key and str(old_storage_key) != storage_key:
+                await enqueue_object_cleanup_on_connection(
+                    connection, "reference", str(old_storage_key)
+                )
     return int(row["id"])
 
 
@@ -573,7 +602,7 @@ async def update_reference_analysis_status(
 async def replace_telegram_asset_preview_key(
     pool: asyncpg.Pool, asset_id: int, storage_key: str
 ) -> tuple[bool, str | None]:
-    """Atomically replace a Telegram asset preview key and return its previous key."""
+    """Atomically replace a preview key and enqueue the previous object for cleanup."""
     async with pool.acquire() as connection:
         async with connection.transaction():
             row = await connection.fetchrow(
@@ -591,6 +620,10 @@ async def replace_telegram_asset_preview_key(
                    WHERE id=$1 AND source_type='telegram_message'""",
                 asset_id, storage_key,
             )
+            if previous_key and str(previous_key) != storage_key:
+                await enqueue_object_cleanup_on_connection(
+                    connection, "preview", str(previous_key)
+                )
     return True, previous_key
 
 
