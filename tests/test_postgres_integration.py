@@ -689,7 +689,13 @@ def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
             reclaimed = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
             reclaimed_preview = next(item for item in reclaimed if item["object_key"] == preview_key)
             assert reclaimed_preview["attempts"] == 2
-            assert await db.complete_storage_cleanup(pool, int(reclaimed_preview["id"]))
+            deleted_objects = []
+            async def delete_object(kind, key):
+                deleted_objects.append((kind, key))
+            assert await db.process_storage_cleanup_item(
+                pool, int(reclaimed_preview["id"]), delete_object
+            )
+            assert deleted_objects == [("telegram_preview", preview_key)]
 
             # New uploads reserve cleanup intent first. The metadata transaction
             # atomically cancels that staged cleanup; later deletion re-queues it.
@@ -704,6 +710,7 @@ def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
                 byte_size=100,
                 sha256="a" * 64,
                 storage_key=reference_key_path,
+                require_staged=True,
             )
             async with pool.acquire() as connection:
                 staged = await connection.fetchrow(
@@ -722,6 +729,13 @@ def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
                 )
                 assert pending["status"] == "pending"
 
+            reference_claims = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
+            reference_claim = next(item for item in reference_claims if item["object_key"] == reference_key_path)
+            assert await db.process_storage_cleanup_item(
+                pool, int(reference_claim["id"]), delete_object
+            )
+            assert deleted_objects[-1] == ("reference", reference_key_path)
+
             await db.reserve_storage_cleanup(pool, "reference", bulk_reference_path)
             await db.create_reference_asset(
                 pool,
@@ -733,6 +747,7 @@ def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
                 byte_size=100,
                 sha256="b" * 64,
                 storage_key=bulk_reference_path,
+                require_staged=True,
             )
             assert await db.delete_all_reference_assets(pool) == 1
             async with pool.acquire() as connection:
@@ -742,6 +757,12 @@ def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
                     bulk_reference_path,
                 )
                 assert bulk_pending["status"] == "pending"
+            bulk_claims = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
+            bulk_claim = next(item for item in bulk_claims if item["object_key"] == bulk_reference_path)
+            assert await db.process_storage_cleanup_item(
+                pool, int(bulk_claim["id"]), delete_object
+            )
+            assert deleted_objects[-1] == ("reference", bulk_reference_path)
         finally:
             async with pool.acquire() as connection:
                 await connection.execute("DELETE FROM search_jobs WHERE id=$1", job_id)
