@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import re
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import boto3
 from botocore.config import Config
@@ -49,15 +49,20 @@ def _bucket() -> str:
     return settings.reference_storage_bucket
 
 
-def build_reference_object_key(reference_key: str, digest: str, extension: str) -> str:
-    """Build a traversal-safe object key from a UUID and verified digest."""
+def build_reference_object_key(
+    reference_key: str, digest: str, extension: str, version_id: str | None = None
+) -> str:
+    """Build a unique, traversal-safe key for one uploaded reference-image version."""
     normalized_id = str(UUID(reference_key))
     if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
         raise ValueError("Invalid SHA-256 digest")
     suffix = extension.lower()
     if suffix not in {".jpg", ".png", ".webp"}:
         raise ValueError("Unsupported reference image extension")
-    return f"references/{normalized_id}/{digest.lower()}{suffix}"
+    version = version_id or uuid4().hex
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", version):
+        raise ValueError("Invalid object version identifier")
+    return f"references/{normalized_id}/{digest.lower()}-{version.lower()}{suffix}"
 
 
 def upload_reference_object(object_key: str, content: bytes, content_type: str) -> None:
@@ -88,13 +93,18 @@ def delete_reference_object(object_key: str) -> None:
 
 
 
-def build_preview_object_key(asset_id: int, digest: str) -> str:
-    """Build an opaque key for a recompressed Telegram result preview."""
+def build_preview_object_key(
+    asset_id: int, digest: str, version_id: str | None = None
+) -> str:
+    """Build a unique opaque key for one recompressed Telegram preview version."""
     if not isinstance(asset_id, int) or asset_id <= 0:
         raise ValueError("Invalid asset ID")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
         raise ValueError("Invalid SHA-256 digest")
-    return f"telegram-previews/{asset_id}/{digest.lower()}.jpg"
+    version = version_id or uuid4().hex
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", version):
+        raise ValueError("Invalid object version identifier")
+    return f"telegram-previews/{asset_id}/{digest.lower()}-{version.lower()}.jpg"
 
 
 def upload_preview_object(object_key: str, content: bytes) -> None:
