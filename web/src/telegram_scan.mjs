@@ -92,12 +92,7 @@ async function processTelegramImage(message, chat, analysisDepth = 'deep', onPro
 
   report('media_download', 'تنزيل الصورة من Telegram');
   const downloadStartedAt = now();
-  let blob;
-  try { blob = await downloadMessageBlob(message, mime); }
-  catch (error) {
-    console.warn('Media download skipped', chat.title, message.id, error?.message);
-    return { kind: 'skipped' };
-  }
+  const blob = await downloadMessageBlob(message, mime);
   timings.media_download_ms = Math.round(now() - downloadStartedAt);
   if (!blob) return { kind: 'skipped' };
   report('media_download_done', `اكتمل تنزيل الصورة خلال ${duration(downloadStartedAt)}`);
@@ -372,7 +367,10 @@ async function scanJob(jobId) {
   state.workerBusy = true;
   let jobResult;
   try {
-    jobResult = await api(`/api/jobs/${jobId}`);
+    jobResult = await runWithBoundedRetry(
+      () => api(`/api/jobs/${jobId}`),
+      { maxAttempts: 3 },
+    );
   } catch (error) {
     state.workerBusy = false;
     throw error;
