@@ -5,18 +5,20 @@
   "scripts": {
     "build": "webpack --mode production",
     "build:dev": "webpack --mode development",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:e2e": "node tests/e2e/smoke.mjs"
   },
   "dependencies": {
-    "@huggingface/transformers": "^3.8.1",
+    "@huggingface/transformers": "3.8.1",
     "buffer": "^6.0.3",
-    "onnxruntime-web": "^1.23.2",
+    "onnxruntime-web": "1.23.2",
     "qrcode": "^1.5.4",
     "teleproto": "^1.234.0"
   },
   "devDependencies": {
     "copy-webpack-plugin": "^12.0.2",
     "webpack": "^5.102.1",
-    "webpack-cli": "^6.0.1"
+    "webpack-cli": "^6.0.1",
+    "playwright": "1.57.0"
   }
 }

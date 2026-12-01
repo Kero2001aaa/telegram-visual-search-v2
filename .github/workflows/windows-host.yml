@@ -32,7 +32,7 @@ jobs:
             throw 'Windows bootstrapper is missing.'
           }
           $cmd = Get-Content -LiteralPath $cmdPath -Raw
-          foreach ($required in @('G:\Visual Search', 'Start-VisualSearchHost.ps1', 'Invoke-WebRequest', 'ExecutionPolicy Bypass', 'main/windows/Start-VisualSearchHost.ps1')) {
+          foreach ($required in @('G:\Visual Search', 'Start-VisualSearchHost.ps1', 'Invoke-WebRequest', 'ExecutionPolicy Bypass', 'main/windows/Start-VisualSearchHost.ps1', '-KeepAwake')) {
             if (-not $cmd.Contains($required)) {
               throw "Bootstrapper is missing required content: $required"
             }
@@ -46,6 +46,12 @@ jobs:
           foreach ($byte in $bytes) {
             if ($byte -gt 127) {
               throw 'Launcher must remain ASCII-only for Windows PowerShell 5.1 compatibility.'
+            }
+          }
+          $script = Get-Content -LiteralPath $scriptPath -Raw
+          foreach ($required in @('[switch]$KeepAwake', 'SetThreadExecutionState', 'ES_CONTINUOUS', 'ES_SYSTEM_REQUIRED')) {
+            if (-not $script.Contains($required)) {
+              throw "Launcher is missing required KeepAwake behavior: $required"
             }
           }
           $tokens = $null

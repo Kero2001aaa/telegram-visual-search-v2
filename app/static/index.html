@@ -27,7 +27,7 @@
     <section id="unlock-panel" class="panel auth-panel">
       <div class="eyebrow">PRIVATE WORKSPACE</div>
       <h2>فتح مساحة البحث</h2>
-      <p class="muted">كلمة المرور تحمي الوصول إلى التطبيق، وتُستخدم محليًا لاشتقاق مفتاح تشفير جلسة Telegram المحفوظة على هذا الجهاز.</p>
+      <p class="muted">كلمة المرور تفتح مساحة العمل فقط. تُشفّر خزنة Telegram محليًا بمفتاح AES-GCM غير قابل للتصدير محفوظ في ملف المتصفح على هذا الجهاز؛ كلمة مرور التطبيق لا تُشتق منها هذه المفتاح. حذف بيانات الموقع أو ملف المتصفح قد يفقد المفتاح والجلسة.</p>
       <form id="unlock-form" class="stack">
         <label for="app-password">كلمة مرور التطبيق</label>
         <input id="app-password" type="password" minlength="16" autocomplete="current-password" required placeholder="16 حرفًا على الأقل">
@@ -105,8 +105,17 @@
           <div class="grid two"><div><label for="search-mode">نوع التشابه</label><select id="search-mode">
             <option value="exact_visual_match">تطابق بصري دقيق</option><option value="same_outfit" selected>نفس الطقم</option><option value="same_category">نفس فئة الملابس</option><option value="similar_style">ستايل مشابه</option><option value="same_color_palette">نفس لوحة الألوان</option><option value="same_cut_different_color">نفس القَصّة مع لون مختلف</option><option value="garment_specific">قطعة ملابس محددة</option>
           </select><p id="search-mode-description" class="fine-print">يقارن الطقم ككل: مزيج القطع، الفئات، الألوان، القصّات، النقشات والستايل.</p></div><div><label for="result-limit">عدد النتائج</label><select id="result-limit"><option>20</option><option selected>60</option><option>100</option><option>200</option><option>500</option></select></div></div>
+          <div class="grid two">
+            <div>
+              <label for="min-ranking-score">الحد الأدنى لدرجة الترتيب (0–1)</label>
+              <input id="min-ranking-score" type="number" min="0" max="1" step="0.05" value="0">
+              <p class="fine-print">هذه عتبة لدرجة ترتيب غير معايرة وليست نسبة احتمال. اتركها 0 لعرض أقرب النتائج دون حد إضافي.</p>
+            </div>
+          </div>
           <label>نطاق البحث</label><div id="search-chat-summary" class="fine-print">من دون تحديد مجموعات، سيبحث في كل الصور المفهرسة. يمكنك تضييق النطاق بتحديد مجموعات من قسم الفحص على جهاز متصل بتيليجرام.</div>
           <div class="actions"><button id="run-search" class="primary" disabled>تنفيذ البحث</button><button id="run-compare" class="secondary">مقارنة FashionCLIP وMODA</button></div>
+          <div class="actions"><button id="blind-review-start" class="secondary" type="button" disabled>بدء المراجعة البشرية المعماة</button><button id="export-review-data" class="link-button" type="button">تصدير أحكام التقييم (JSON)</button></div>
+          <p class="fine-print">المراجعة المعماة تخلط مجموعة المرشحين وتخفي درجات وأسماء النماذج. يجب تقييم كل المرشحين؛ الجلسة غير المكتملة لا تدخل في التصدير.</p>
         </div>
         <div id="results-meta" class="results-meta"></div>
         <div id="results-grid" class="results-grid"><p class="empty-state">لا توجد نتائج بعد.</p></div>
@@ -120,11 +129,12 @@
           <div>
             <strong>MODA Fashion Distilled 512D</strong>
             <small>Local ONNX · 512D · model input is not uploaded to the server</small>
-            <small id="moda-status" class="model-status">جارٍ فحص التخزين المحلي…</small>
+            <small id="moda-status" class="model-status">سيتم التحقق والاستيراد تلقائيًا من إصدار MODA الثابت عند بدء مساحة العمل على اللابتوب.</small>
+            <small>المصدر التلقائي: إصدار MODA الثابت عبر /api/models/moda/onnx و/api/models/moda/manifest. يتحقق التطبيق من هوية النموذج والحجم وSHA-256 قبل الحفظ المحلي؛ ويظل الاستيراد اليدوي متاحًا.</small>
           </div>
           <div class="actions">
             <input id="moda-model-files" type="file" accept=".onnx,.json" multiple hidden>
-            <button id="import-moda" class="secondary" type="button">استيراد ONNX + manifest</button>
+            <button id="import-moda" class="secondary" type="button">استيراد يدوي / إعادة محاولة</button>
           </div>
         </div>
         <div class="model-card analysis-model-card">
@@ -132,9 +142,9 @@
             <strong>Florence-2-base-ft + SigLIP base patch16 224</strong>
             <small>تحليل تفصيلي · وصف ومناطق وOCR واكتشاف عناصر · تصنيف فئات الملابس والألوان والخصائص</small>
             <small id="analysis-runtime-status" class="model-status">لم يتم تشغيل اختبار استدلال فعلي بعد.</small>
-            <small>يختبر الزر النموذجين على صورة مرجعية محفوظة، دون تعديلها أو إنشاء Embeddings جديدة.</small>
+            <small>يُنفذ اختبار تلقائي عند فتح مساحة العمل على اللابتوب باستخدام عينة محلية اصطناعية، دون قراءة صور Telegram أو رفع أي صورة. ويمكن إعادة الاختبار يدويًا.</small>
           </div>
-          <div class="actions"><button id="test-analysis-models" class="secondary" type="button">اختبار Florence-2 وSigLIP</button></div>
+          <div class="actions"><button id="test-analysis-models" class="secondary" type="button">إعادة اختبار Florence-2 وSigLIP</button></div>
           <div id="analysis-test-progress" class="analysis-test-progress hidden" role="status" aria-live="polite">
             <div class="progress-meta"><span id="analysis-test-stage">لم يبدأ الاختبار</span><b id="analysis-test-percent">0%</b></div>
             <small class="analysis-progress-caption">تقدم مراحل الاختبار</small>

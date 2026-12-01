@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const source = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+const [app, runtime] = await Promise.all([
+  readFile(new URL('../src/app.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/model_runtime.mjs', import.meta.url), 'utf8'),
+]);
+const source = `${app}\\n${runtime}`;
 
 test('inference, Telegram and QR runtimes are loaded lazily', () => {
   const eagerImports = [
