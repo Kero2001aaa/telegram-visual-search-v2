@@ -173,7 +173,18 @@ async function api(path, options = {}) {
   try { data = await response.json(); } catch { /* non-JSON response */ }
   if (!response.ok) {
     const detail = formatApiErrorDetail(data?.detail ?? data?.message);
-    throw new Error(detail || ('HTTP ' + response.status));
+    const error = new Error(detail || ('HTTP ' + response.status));
+    error.status = response.status;
+    const retryAfter = response.headers.get('Retry-After');
+    if (retryAfter) {
+      const seconds = Number(retryAfter);
+      const dateDelay = Date.parse(retryAfter) - Date.now();
+      error.retryAfterMs = Number.isFinite(seconds)
+        ? Math.max(0, seconds * 1000)
+        : (Number.isFinite(dateDelay) ? Math.max(0, dateDelay) : 0);
+    }
+    if (typeof data?.code === 'string') error.code = data.code;
+    throw error;
   }
   return data;
 }
