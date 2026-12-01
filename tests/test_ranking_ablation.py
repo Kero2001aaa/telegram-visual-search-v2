@@ -63,20 +63,29 @@ def test_ablation_uses_production_ranker_and_isolates_global_signal():
 def test_ablation_reports_mode_specific_attribute_signals_and_holds_candidates_fixed():
     row = _row([
         _candidate(
-            "category-match", global_score=0.30, crop_score=0.20, grade=2,
-            attributes={"garment_categories": ["dress"]},
+            "category-match", global_score=0.50, crop_score=0.20, grade=2,
+            attributes={
+                "garment_categories": ["dress"],
+                "style_tags": ["elegant"],
+            },
         ),
         _candidate(
-            "other-category", global_score=0.95, crop_score=0.20, grade=0,
-            attributes={"garment_categories": ["trousers"]},
+            "other-category", global_score=0.51, crop_score=0.20, grade=0,
+            attributes={
+                "garment_categories": ["trousers"],
+                "style_tags": ["elegant"],
+            },
         ),
-    ], mode="same_category")
-    row["query_attributes"] = {"garment_categories": ["dress"]}
+    ], mode="similar_style")
+    row["query_attributes"] = {
+        "garment_categories": ["dress"],
+        "style_tags": ["elegant"],
+    }
 
     result = module.compare_rows(
         [row], k=1, minimum_queries_per_mode=1, bootstrap_samples=100
     )
-    report = result["by_search_mode"]["same_category"]
+    report = result["by_search_mode"]["similar_style"]
 
     assert "category" in report["active_signals"]
     assert report["baseline"]["precision_at_k"]["mean"] == 1.0
