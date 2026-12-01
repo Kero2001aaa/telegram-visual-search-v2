@@ -531,7 +531,6 @@ async def create_reference_asset(
     byte_size: int,
     sha256: str,
     storage_key: str,
-    *,
     require_staged: bool = False,
 ) -> int:
     asset_key = f"ref:{reference_key}"
