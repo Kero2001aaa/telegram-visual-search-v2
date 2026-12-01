@@ -79,7 +79,7 @@ def create_lifespan(settings, db, asyncpg, logger, object_storage=None):
                     await db.initialize(pool)
                     application.state.db_pool = pool
                     logger.info("Database pool ready; schema checked")
-                    if object_storage is not None:
+                    if object_storage is not None and object_storage.is_configured():
                         cleanup_task = asyncio.create_task(
                             _storage_cleanup_loop(pool, db, object_storage, logger),
                             name="visual-search-object-storage-cleanup",
