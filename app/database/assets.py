@@ -458,6 +458,9 @@ async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool
     """Delete reference metadata and enqueue its object in the same transaction."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-reference-assets', 0))"
+            )
             row = await connection.fetchrow(
                 """SELECT storage_key FROM visual_assets
                    WHERE source_type='reference' AND reference_key=$1
@@ -483,6 +486,9 @@ async def delete_all_reference_assets(pool: asyncpg.Pool) -> int:
     """Delete references and enqueue every stored object atomically."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-reference-assets', 0))"
+            )
             rows = await connection.fetch(
                 """SELECT storage_key FROM visual_assets
                    WHERE source_type='reference' AND storage_key IS NOT NULL
@@ -529,6 +535,9 @@ async def create_reference_asset(
     asset_key = f"ref:{reference_key}"
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-reference-assets', 0))"
+            )
             existing = await connection.fetchrow(
                 """SELECT storage_key FROM visual_assets
                    WHERE source_type='reference' AND reference_key=$1
