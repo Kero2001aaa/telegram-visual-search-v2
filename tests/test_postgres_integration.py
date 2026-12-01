@@ -583,3 +583,64 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             await pool.close()
 
     asyncio.run(exercise())
+
+
+
+def test_postgres_chat_asset_deletion_lock_serializes_new_scan_jobs():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        job_id = uuid4()
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        job_task = None
+        try:
+            await db.initialize(pool)
+            async with db.chat_asset_scope_lock(pool, chat_id) as connection:
+                active = await connection.fetchval(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM search_jobs
+                         WHERE status IN ('queued','running','paused')
+                           AND $1=ANY(selected_chat_ids)
+                       )""",
+                    chat_id,
+                )
+                assert active is False
+
+                job_task = asyncio.create_task(
+                    db.create_job(
+                        pool,
+                        job_id=job_id,
+                        title="Concurrent chat deletion test",
+                        search_mode="same_outfit",
+                        selected_chat_ids=[chat_id],
+                        requested_since=None,
+                        top_k=10,
+                        max_messages=100,
+                        analysis_depth="fast",
+                    )
+                )
+                # create_job must wait on the matching transaction-scoped advisory lock.
+                await asyncio.sleep(0.1)
+                assert not job_task.done()
+
+                assert await db.delete_telegram_assets_for_chat_on_connection(
+                    connection, chat_id
+                ) == 0
+
+            await asyncio.wait_for(job_task, timeout=5)
+            created = await db.get_job(pool, job_id)
+            assert created is not None
+            assert created["status"] == "queued"
+            assert created["selected_chat_ids"] == [str(chat_id)]
+        finally:
+            if job_task is not None and not job_task.done():
+                job_task.cancel()
+                await asyncio.gather(job_task, return_exceptions=True)
+            async with pool.acquire() as connection:
+                await connection.execute("DELETE FROM search_jobs WHERE id=$1", job_id)
+            await pool.close()
+
+    asyncio.run(exercise())
