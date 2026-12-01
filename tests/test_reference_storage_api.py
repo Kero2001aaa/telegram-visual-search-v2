@@ -31,7 +31,10 @@ def test_reference_upload_stores_valid_image_and_returns_shared_metadata(monkeyp
 
     saved = {}
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(None))
+    async def reserve_cleanup(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main.db, "reserve_storage_cleanup", reserve_cleanup)
 
     def upload(key, content, content_type):
         saved.update(key=key, content=content, content_type=content_type)
@@ -148,14 +151,17 @@ def test_reference_status_updates_are_persisted(monkeypatch):
 
 
 
-def test_replacing_reference_image_deletes_old_object_only_after_metadata_update(monkeypatch):
+def test_replacing_reference_image_enqueues_old_object_without_inline_delete(monkeypatch):
     import app.main as main
 
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
-    old_key = f"references/{reference_id}/old.png"
     events = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(old_key))
+
+    async def reserve_cleanup(pool, kind, key, **kwargs):
+        events.append(("reserve", kind, key))
+
+    monkeypatch.setattr(main.db, "reserve_storage_cleanup", reserve_cleanup)
     monkeypatch.setattr(
         main.object_storage, "upload_reference_object",
         lambda key, content, mime: events.append(("upload", key)),
@@ -166,10 +172,8 @@ def test_replacing_reference_image_deletes_old_object_only_after_metadata_update
         return 31
 
     monkeypatch.setattr(main.db, "create_reference_asset", save_reference)
-    monkeypatch.setattr(
-        main.object_storage, "delete_reference_object",
-        lambda key: events.append(("delete", key)),
-    )
+    deleted = []
+    monkeypatch.setattr(main.object_storage, "delete_reference_object", lambda key: deleted.append(key))
     client = client_with_test_dependencies()
     try:
         response = client.post(
@@ -182,25 +186,32 @@ def test_replacing_reference_image_deletes_old_object_only_after_metadata_update
         reset_dependencies()
 
     assert response.status_code == 200
-    assert [event[0] for event in events] == ["upload", "save", "delete"]
-    assert events[-1] == ("delete", old_key)
+    assert [event[0] for event in events] == ["reserve", "upload", "save"]
+    assert events[0][1] == "reference"
+    assert events[0][2] == events[1][1] == events[2][1]
+    assert deleted == []
 
 
-def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
+def test_failed_reference_upload_schedules_staged_object_cleanup(monkeypatch):
     import app.main as main
 
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
-    digest = main.hashlib.sha256(png_bytes()).hexdigest()
-    same_key = main.object_storage.build_reference_object_key(reference_id, digest, ".png")
-    deleted = []
+    events = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(same_key))
-    monkeypatch.setattr(main.object_storage, "upload_reference_object", lambda *args: None)
+    async def reserve_cleanup(pool, kind, key, **kwargs):
+        events.append(("reserve", kind, key))
+    async def make_due(pool, kind, key):
+        events.append(("due", kind, key))
+        return True
+    monkeypatch.setattr(main.db, "reserve_storage_cleanup", reserve_cleanup)
+    monkeypatch.setattr(main.db, "make_storage_cleanup_due", make_due)
+    monkeypatch.setattr(main.object_storage, "upload_reference_object", lambda *args: events.append(("upload", args[0])))
 
     async def fail_save(*args, **kwargs):
         raise RuntimeError("simulated database failure")
 
     monkeypatch.setattr(main.db, "create_reference_asset", fail_save)
+    deleted = []
     monkeypatch.setattr(main.object_storage, "delete_reference_object", lambda key: deleted.append(key))
     client = client_with_test_dependencies()
     try:
@@ -214,6 +225,8 @@ def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
         reset_dependencies()
 
     assert response.status_code == 500
+    assert [event[0] for event in events] == ["reserve", "upload", "due"]
+    assert events[0][2] == events[1][1] == events[2][2]
     assert deleted == []
 
 
@@ -457,11 +470,14 @@ def jpeg_bytes(width: int = 120, height: int = 160) -> bytes:
     return buffer.getvalue()
 
 
-def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
+def test_telegram_preview_upload_enqueues_old_object_without_inline_delete(monkeypatch):
     import app.main as main
 
     events = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
+    async def reserve_cleanup(pool, kind, key, **kwargs):
+        events.append(("reserve", kind, key))
+    monkeypatch.setattr(main.db, "reserve_storage_cleanup", reserve_cleanup)
     monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda key, content: events.append(("upload", key, content)))
 
     async def replace_key(pool, asset_id, key):
@@ -469,7 +485,8 @@ def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
         return True, "telegram-previews/27/old.jpg"
 
     monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", replace_key)
-    monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: events.append(("delete", key)))
+    deleted = []
+    monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: deleted.append(key))
     client = client_with_test_dependencies()
     try:
         response = client.put("/api/assets/27/preview", files={"file": ("preview.jpg", jpeg_bytes(), "image/jpeg")})
@@ -480,10 +497,11 @@ def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
     assert response.status_code == 200
     assert response.json()["asset_id"] == 27
     assert response.json()["preview_bytes"] == len(jpeg_bytes())
-    assert events[0][0] == "upload"
-    assert events[0][1].startswith("telegram-previews/27/")
-    assert events[1] == ("db", 27, events[0][1])
-    assert events[2] == ("delete", "telegram-previews/27/old.jpg")
+    assert response.json()["old_preview_cleanup"] == "queued"
+    assert [event[0] for event in events] == ["reserve", "upload", "db"]
+    assert events[0][1:] == ("telegram_preview", events[1][1])
+    assert events[1][1] == events[2][2]
+    assert deleted == []
 
 
 def test_telegram_preview_upload_rejects_non_jpeg(monkeypatch):
@@ -510,16 +528,24 @@ def test_telegram_preview_upload_rejects_oversized_file(monkeypatch):
     assert response.status_code == 413
 
 
-def test_telegram_preview_upload_rejects_unknown_asset_and_cleans_object(monkeypatch):
+def test_telegram_preview_upload_rejects_unknown_asset_and_queues_orphan_cleanup(monkeypatch):
     import app.main as main
-    deleted = []
+    events = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda *args: None)
+    async def reserve_cleanup(pool, kind, key, **kwargs):
+        events.append(("reserve", key))
+    async def make_due(pool, kind, key):
+        events.append(("due", key))
+        return True
+    monkeypatch.setattr(main.db, "reserve_storage_cleanup", reserve_cleanup)
+    monkeypatch.setattr(main.db, "make_storage_cleanup_due", make_due)
+    monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda *args: events.append(("upload", args[0])))
 
     async def missing_asset(pool, asset_id, key):
         return False, None
 
     monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", missing_asset)
+    deleted = []
     monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: deleted.append(key))
     client = client_with_test_dependencies()
     try:
@@ -528,8 +554,9 @@ def test_telegram_preview_upload_rejects_unknown_asset_and_cleans_object(monkeyp
         client.close()
         reset_dependencies()
     assert response.status_code == 404
-    assert len(deleted) == 1
-    assert deleted[0].startswith("telegram-previews/999/")
+    assert [event[0] for event in events] == ["reserve", "upload", "due"]
+    assert events[0][1] == events[1][1] == events[2][1]
+    assert deleted == []
 
 
 def test_telegram_preview_download_uses_authenticated_private_response(monkeypatch):
