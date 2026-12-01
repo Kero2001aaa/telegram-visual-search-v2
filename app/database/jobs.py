@@ -20,7 +20,7 @@ async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mod
                     """SELECT pg_advisory_xact_lock(
                            hashtextextended('visual-search-chat-index:' || $1::text, 0)
                        )""",
-                    chat_id,
+                    str(chat_id),
                 )
             await connection.execute(
                 """INSERT INTO search_jobs(
