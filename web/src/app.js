@@ -92,6 +92,13 @@ const state = {
   editingReferenceId: null,
 };
 
+const modelAssets = createModelAssetsController({
+  $, busy, notify, state, releaseFashionClip, releaseModaModel,
+  releaseImageSafetyModel, releaseAnalysisModels,
+});
+const { modelCache, checkModel, downloadFashionClipModel, releaseModels } = modelAssets;
+
+
 const telegramAccount = createTelegramAccountController({
   state, $, api, notify, busy, askUser, localStore, encryptVault,
   persistTelegramVault, setConnection,
@@ -140,12 +147,6 @@ const {
   toggleBlindReview, runCompareSearch, appendText, renderAnalysisDetails,
   renderResults, sendFeedback, deepInspect,
 } = searchResults;
-
-const modelAssets = createModelAssetsController({
-  $, busy, notify, state, releaseFashionClip, releaseModaModel,
-  releaseImageSafetyModel, releaseAnalysisModels,
-});
-const { modelCache, checkModel, downloadFashionClipModel, releaseModels } = modelAssets;
 
 const laptopHost = createLaptopHostController({
   state, $, api, notify, localStore, isMobileAnalysisDevice,
