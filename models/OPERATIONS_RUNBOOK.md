@@ -23,7 +23,7 @@ The worker is intentionally single-concurrency:
 
 ## Sleep and host shutdown
 
-The installer starts the host with `-KeepAwake`. This uses the Windows `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` request while the launcher waits for the dedicated browser process. It suppresses system sleep but allows the display to turn off. It does not modify the user's power plan; the request is cleared when the browser process exits.
+The installer starts the host with `-KeepAwake`. This uses the Windows `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` request on the launcher thread while it waits for the dedicated browser process. The request is thread-scoped, not process-scoped; the launcher keeps the calling thread alive until the browser exits. It suppresses system sleep but allows the display to turn off. It does not modify the user's power plan; the request is cleared when the launcher thread exits.
 
 If the computer sleeps, the browser JavaScript and heartbeat stop. The current job lease remains valid for at most 60 seconds after its last renewal, then becomes reclaimable. Reopen the dedicated browser profile; workspace restoration re-registers the host, restores Telegram from the local encrypted vault, and the queue can reclaim the saved job from its last committed checkpoint. A sleep/force-shutdown can interrupt the current image/page; only successfully committed checkpoints are guaranteed.
 
