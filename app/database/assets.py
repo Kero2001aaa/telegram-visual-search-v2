@@ -459,7 +459,7 @@ async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool
     async with pool.acquire() as connection:
         async with connection.transaction():
             await connection.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-reference-assets', 0))"
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
             )
             row = await connection.fetchrow(
                 """SELECT storage_key FROM visual_assets
@@ -487,7 +487,7 @@ async def delete_all_reference_assets(pool: asyncpg.Pool) -> int:
     async with pool.acquire() as connection:
         async with connection.transaction():
             await connection.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-reference-assets', 0))"
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
             )
             rows = await connection.fetch(
                 """SELECT storage_key FROM visual_assets
@@ -531,12 +531,14 @@ async def create_reference_asset(
     byte_size: int,
     sha256: str,
     storage_key: str,
+    *,
+    require_staged: bool = False,
 ) -> int:
     asset_key = f"ref:{reference_key}"
     async with pool.acquire() as connection:
         async with connection.transaction():
             await connection.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-reference-assets', 0))"
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
             )
             existing = await connection.fetchrow(
                 """SELECT storage_key FROM visual_assets
@@ -570,7 +572,11 @@ async def create_reference_asset(
                 sha256, storage_key, original_filename,
             )
             if row is not None:
-                await cancel_staged_storage_cleanup(connection, "reference", storage_key)
+                reservation_cancelled = await cancel_staged_storage_cleanup(
+                    connection, "reference", storage_key
+                )
+                if require_staged and not reservation_cancelled:
+                    raise ValueError("Reference upload reservation expired; retry the upload")
                 if previous_storage_key and previous_storage_key != storage_key:
                     await enqueue_storage_cleanup(connection, "reference", previous_storage_key)
     if row is None:
@@ -656,11 +662,14 @@ async def update_reference_analysis_status(
 
 
 async def replace_telegram_asset_preview_key(
-    pool: asyncpg.Pool, asset_id: int, storage_key: str
+    pool: asyncpg.Pool, asset_id: int, storage_key: str, *, require_staged: bool = False
 ) -> tuple[bool, str | None]:
     """Atomically replace a Telegram asset preview key and return its previous key."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
+            )
             row = await connection.fetchrow(
                 """SELECT preview_storage_key FROM visual_assets
                    WHERE id=$1 AND source_type='telegram_message'
@@ -676,7 +685,11 @@ async def replace_telegram_asset_preview_key(
                    WHERE id=$1 AND source_type='telegram_message'""",
                 asset_id, storage_key,
             )
-            await cancel_staged_storage_cleanup(connection, "telegram_preview", storage_key)
+            reservation_cancelled = await cancel_staged_storage_cleanup(
+                connection, "telegram_preview", storage_key
+            )
+            if require_staged and not reservation_cancelled:
+                raise ValueError("Preview upload reservation expired; retry the upload")
             if previous_key and str(previous_key) != storage_key:
                 await enqueue_storage_cleanup(connection, "telegram_preview", str(previous_key))
     return True, previous_key
