@@ -61,7 +61,11 @@ Acceptance: regression tests cover crop-heavy assets, duplicate families, sparse
 - Apply the same lifecycle pattern to single and bulk reference deletion and replaced preview objects.
 - Add idempotency, retry, reconciliation and PostgreSQL concurrency tests.
 
-Acceptance: injected DB/storage failures and racing job/delete operations leave no dangling references or untracked objects; retrying cleanup converges to a consistent state.
+Status: IMPLEMENTATION COMPLETE; operational observation on the real object-storage provider remains pending. CI run `46715398756` passed both `python-and-web` and `postgres-integration` on commit `dfdbe6972a4f3c5a9f0c20f6dfad3f4ba4477908`. Added migration 4 and a durable Outbox with staged/pending/completed states, bounded leases, retry backoff and worker processing. Reference and preview uploads reserve cleanup before upload; metadata changes cancel the staged record under a shared PostgreSQL lifecycle lock; replacement/deletion enqueues old objects in the same DB transaction. Chat deletion and job creation serialize on per-chat advisory locks; active jobs block deletion with HTTP 409. The cleanup worker rechecks references and deletes outside the API request path. PostgreSQL integration covers migration idempotency, job/delete lock contention, active-job conflict, enqueue, retry/reclaim and actual cleanup callback processing. API tests verify no inline external deletion.
+
+Important limits: the worker makes storage deletion durable and retryable, but no live S3/Neon Object Storage end-to-end failure-injection test was run; the PostgreSQL test uses a deterministic delete callback. Multi-instance concurrency is covered at the DB lock/lease layer, but a production provider run is still needed. No production DB migration or object deletion was executed.
+
+Acceptance: injected DB/storage failures and racing job/delete operations leave no dangling references or untracked objects; retrying cleanup converges to a consistent state. This stage is code/CI complete; real-provider validation is an operational gate for Stage 4/8.
 
 ## Stage 4 — Operational readiness, retries and recovery evidence
 
