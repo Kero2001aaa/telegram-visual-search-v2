@@ -23,6 +23,8 @@ A failing gate blocks the next stage. Fix the failure in the same stage and reru
 - Keep all work on a dedicated repair branch; do not write to `main`.
 - Record unavailable local hardware checks separately instead of presenting CI as a substitute.
 
+Status: COMPLETE. Baseline workflow `46703805134` passed both `python-and-web` and `postgres-integration` jobs. The baseline commit remains `fd1da5294e954711ac36be7d31d588ee0b4ec4e3`.
+
 Acceptance: clean baseline, identifiable test commands, and no unreviewed changes included in the repair branch.
 
 ## Stage 1 — Make human relevance evaluation methodologically valid
@@ -33,6 +35,8 @@ Acceptance: clean baseline, identifiable test commands, and no unreviewed change
 - Keep the ordinary diagnostic comparison separate from the blind-review session.
 - Replace the fixed reviewer label in the browser with an explicit, stable reviewer identifier and use it consistently for session restore, feedback and export. Document that an identifier is not proof of a person's identity until authentication is separately implemented.
 - Test that session creation, session restore, multiple reviewer records, completion, exports and duplicate-family constraints behave correctly.
+
+Status: COMPLETE. CI run `46706508448` passed both `python-and-web` and `postgres-integration` on commit `d21193555c7fbdf0ee2eebb4c5bee4fbe41eba84`. The new blind-review route returns only sanitized candidate fields; model-specific candidate lists and revisions remain server-side. Multiple reviewer labels are supported by the existing persistence model. Reviewer IDs are labels, not authenticated identities; that authentication aspect remains deferred with the security scope. Existing legacy session routes remain available for compatibility.
 
 Acceptance: blind-review payloads contain no model-attributable fields; multiple reviewers can submit independent judgments; exported data retains the comparison metadata and reviewer-level judgments; existing review sessions remain readable where schema compatibility permits.
 
@@ -73,7 +77,7 @@ Acceptance: readiness reports actual dependencies, retry rules are deterministic
 - Expand HNSW benchmarks beyond the current 1k/10k, low-query CI sample.
 - Compare exact and ANN latency and Recall@K on seeded workloads at configurable 1k, 10k, 50k and larger sizes when CI budget permits.
 - Add workload profiles for chat filtering, duplicate-heavy corpora and crop-heavy assets.
-- Record p50/p95, build time, recall, vector count, query count, (k), and ef_search.
+- Record p50/p95, build time, recall, vector count, query count, k, and ef_search.
 - Keep large stress runs opt-in/disposable; do not run benchmarks against production.
 
 Acceptance: benchmark CI verifies the harness and a bounded performance profile; larger reports are reproducible and explicitly marked as synthetic until tested on representative user data.
