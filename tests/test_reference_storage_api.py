@@ -188,7 +188,15 @@ def test_replacing_reference_image_defers_old_object_cleanup_to_database_outbox(
 
 def test_failed_reference_upload_cleans_only_its_unique_new_object(monkeypatch):
     import app.main as main
+    from app import object_storage_cleanup
 
+    async def object_not_referenced(pool, kind, key):
+        return False
+
+    monkeypatch.setattr(
+        object_storage_cleanup.storage_cleanup, "object_key_is_referenced",
+        object_not_referenced,
+    )
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
     digest = main.hashlib.sha256(png_bytes()).hexdigest()
     previous_key = main.object_storage.build_reference_object_key(
@@ -515,6 +523,15 @@ def test_telegram_preview_upload_rejects_oversized_file(monkeypatch):
 
 def test_telegram_preview_upload_rejects_unknown_asset_and_cleans_object(monkeypatch):
     import app.main as main
+    from app import object_storage_cleanup
+
+    async def object_not_referenced(pool, kind, key):
+        return False
+
+    monkeypatch.setattr(
+        object_storage_cleanup.storage_cleanup, "object_key_is_referenced",
+        object_not_referenced,
+    )
     deleted = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
     monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda *args: None)
