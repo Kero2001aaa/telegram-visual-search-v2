@@ -78,8 +78,11 @@ test('stale processing recovery and shared eligibility rules are wired into UI a
 test('blind review persists its randomized order and resumes after workspace restore', async () => {
   const search = await readFile(searchUrl, 'utf8');
   assert.match(search, /async function restoreBlindReviewSession\(\)/);
-  assert.match(search, /api\('\/api\/evaluation\/sessions\/' \+ encodeURIComponent\(saved\.session_id\)\)/);
+  assert.match(search, /api\('\/api\/evaluation\/sessions\/' \+ encodeURIComponent\(saved\.session_id\) \+ '\?reviewer_id=' \+ reviewerId\)/);
   assert.match(search, /review_candidate_order_ids/);
+  assert.match(search, /blind-review'/);
+  assert.match(search, /reviewer_id: getReviewerId\(\)/);
+  assert.doesNotMatch(search, /collapseExactDuplicateReviewCandidates|shuffleReviewCandidates/);
   assert.match(search, /reviewed_candidate_asset_ids/);
   assert.match(search, /localStore\.putState\('blind-review-session'/);
   assert.match(search, /localStore\.deleteState\('blind-review-session'/);
