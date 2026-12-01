@@ -7,6 +7,10 @@ import json
 import math
 
 from .common import asyncpg, _json_object, _parse_vector, vector_literal
+
+# One global vector is stored per asset; ingestion caps a complete set at 12 vectors.
+# Therefore an asset can contribute at most 11 crop vectors to a single model profile.
+MAX_CROP_EMBEDDINGS_PER_ASSET = 11
 from .storage_cleanup import enqueue_object_cleanup_on_connection
 
 
@@ -294,39 +298,65 @@ async def search_assets(
                 add_row(row)
             # Region queries are issued independently so pgvector's HNSW index can
             # retrieve nearest crop vectors before collapsing them by asset.
+            # The crop ANN index contains one row per crop, not per asset. A fixed
+            # small row window lets multi-crop assets crowd out distinct images.
+            # Grow the window only when the grouped result has too few unique assets.
+            initial_crop_row_limit = max(raw_candidate_limit * 2, 100)
+            maximum_crop_row_limit = min(
+                44_000,
+                max(raw_candidate_limit * MAX_CROP_EMBEDDINGS_PER_ASSET, 100),
+            )
             for crop_vector in crop_vectors[:6]:
-                crop_rows = await connection.fetch(
-                    """WITH nearest AS (
-                         SELECT e.asset_id, e.embedding <=> $1::vector AS distance
-                         FROM visual_asset_embeddings e
-                         JOIN visual_assets scope_asset ON scope_asset.id=e.asset_id
-                         WHERE e.model_key=$2 AND e.model_revision=$3
-                           AND e.preprocessing_key=$4
-                           AND e.embedding_kind IN ('garment_crop','region_crop')
-                           AND scope_asset.source_type='telegram_message'
-                           AND (cardinality($6::bigint[]) = 0 OR scope_asset.chat_id=ANY($6::bigint[]))
-                         ORDER BY e.embedding <=> $1::vector
-                         LIMIT $5
-                       ), best AS (
-                         SELECT asset_id, MIN(distance) AS distance
-                         FROM nearest GROUP BY asset_id
-                       )
-                       SELECT a.id AS asset_id, a.asset_key, a.chat_id, a.message_id,
-                              a.chat_title, a.message_date, a.message_url, a.message_caption,
-                              a.mime_type, a.sha256, a.width, a.height, a.byte_size,
-                              a.annotation_json, a.attributes_json, 1-best.distance AS crop_similarity,
-                              CASE WHEN ge.embedding IS NULL THEN 0.0
-                                   ELSE 1 - (ge.embedding <=> $8::vector) END AS cosine_similarity
-                       FROM best JOIN visual_assets a ON a.id=best.asset_id
-                       LEFT JOIN visual_asset_embeddings ge ON ge.asset_id=a.id
-                         AND ge.model_key=$2 AND ge.model_revision=$3
-                         AND ge.preprocessing_key=$4 AND ge.embedding_kind='global'
-                       WHERE a.source_type='telegram_message'
-                         AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
-                       ORDER BY best.distance LIMIT $7""",
-                    vector_literal(crop_vector), model_key, model_revision,
-                    preprocessing_key, max(raw_candidate_limit * 2, 100), chat_ids, raw_candidate_limit, vector_literal(query_vector),
-                )
+                crop_row_limit = min(initial_crop_row_limit, maximum_crop_row_limit)
+                while True:
+                    crop_rows = await connection.fetch(
+                        """WITH nearest AS MATERIALIZED (
+                             SELECT e.asset_id, e.embedding <=> $1::vector AS distance
+                             FROM visual_asset_embeddings e
+                             JOIN visual_assets scope_asset ON scope_asset.id=e.asset_id
+                             WHERE e.model_key=$2 AND e.model_revision=$3
+                               AND e.preprocessing_key=$4
+                               AND e.embedding_kind IN ('garment_crop','region_crop')
+                               AND scope_asset.source_type='telegram_message'
+                               AND (cardinality($6::bigint[]) = 0 OR scope_asset.chat_id=ANY($6::bigint[]))
+                             ORDER BY e.embedding <=> $1::vector
+                             LIMIT $5
+                           ), nearest_stats AS (
+                             SELECT COUNT(*)::int AS fetched_row_count FROM nearest
+                           ), best AS (
+                             SELECT asset_id, MIN(distance) AS distance
+                             FROM nearest GROUP BY asset_id
+                           )
+                           SELECT a.id AS asset_id, a.asset_key, a.chat_id, a.message_id,
+                                  a.chat_title, a.message_date, a.message_url, a.message_caption,
+                                  a.mime_type, a.sha256, a.width, a.height, a.byte_size,
+                                  a.annotation_json, a.attributes_json, 1-best.distance AS crop_similarity,
+                                  CASE WHEN ge.embedding IS NULL THEN 0.0
+                                       ELSE 1 - (ge.embedding <=> $8::vector) END AS cosine_similarity,
+                                  nearest_stats.fetched_row_count
+                           FROM best
+                           JOIN visual_assets a ON a.id=best.asset_id
+                           CROSS JOIN nearest_stats
+                           LEFT JOIN visual_asset_embeddings ge ON ge.asset_id=a.id
+                             AND ge.model_key=$2 AND ge.model_revision=$3
+                             AND ge.preprocessing_key=$4 AND ge.embedding_kind='global'
+                           WHERE a.source_type='telegram_message'
+                             AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
+                           ORDER BY best.distance LIMIT $7""",
+                        vector_literal(crop_vector), model_key, model_revision,
+                        preprocessing_key, crop_row_limit, chat_ids, raw_candidate_limit, vector_literal(query_vector),
+                    )
+                    if not crop_rows:
+                        break
+                    fetched_row_count = int(crop_rows[0]["fetched_row_count"])
+                    if (
+                        len(crop_rows) >= raw_candidate_limit
+                        or fetched_row_count < crop_row_limit
+                        or crop_row_limit >= maximum_crop_row_limit
+                    ):
+                        break
+                    crop_row_limit = min(maximum_crop_row_limit, crop_row_limit * 2)
+
                 for row in crop_rows:
                     item = dict(row)
                     asset_id = int(item["asset_id"])

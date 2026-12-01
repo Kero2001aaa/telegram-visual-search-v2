@@ -903,3 +903,99 @@ def test_postgres_bulk_reference_delete_does_not_orphan_concurrent_upload():
             await pool.close()
 
     asyncio.run(exercise())
+
+
+def test_postgres_crop_retrieval_expands_for_unique_asset_diversity():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        model_key = "fashionclip2_vision_512_v1"
+        model_revision = "main"
+        preprocessing_key = "fashionclip224_center_v1"
+        query_global = [1.0] + [0.0] * 511
+        query_crop = [0.0, 1.0] + [0.0] * 510
+        distant_global = [0.0, 0.0, 1.0] + [0.0] * 509
+        near_crop = [0.01, (1.0 - 0.01 ** 2) ** 0.5] + [0.0] * 510
+        inserted_asset_ids: list[int] = []
+        single_crop_asset_ids: list[int] = []
+
+        def embedding(kind: str, crop_index: int, vector: list[float]) -> dict:
+            return {
+                "model_key": model_key,
+                "model_revision": model_revision,
+                "preprocessing_key": preprocessing_key,
+                "embedding_kind": kind,
+                "crop_index": crop_index,
+                "crop_label": None,
+                "vector": vector,
+                "is_l2_normalized": True,
+            }
+
+        async def insert_asset(connection, message_id: int, crop_count: int, global_vector: list[float], crop_vector: list[float]) -> int:
+            embeddings = [embedding("global", -1, global_vector)]
+            embeddings.extend(
+                embedding("region_crop", crop_index, crop_vector)
+                for crop_index in range(crop_count)
+            )
+            asset_id = await db._upsert_asset_on_connection(connection, {
+                "asset_key": f"tg:{chat_id}:{message_id}",
+                "source_type": "telegram_message",
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "message_caption": "",
+                "annotation": {},
+                "attributes": {},
+                "embeddings": embeddings,
+            })
+            inserted_asset_ids.append(asset_id)
+            return asset_id
+
+        try:
+            await db.initialize(pool)
+            async with pool.acquire() as connection:
+                async with connection.transaction():
+                    # These 20 assets fill global retrieval, but have no crop vectors.
+                    for index in range(20):
+                        await insert_asset(connection, 100_000 + index, 0, query_global, query_crop)
+
+                    # Ten near-identical multi-crop assets contribute 110 nearest rows.
+                    # A 100-row ANN window therefore sees almost no other distinct assets.
+                    for index in range(10):
+                        await insert_asset(connection, 200_000 + index, 11, distant_global, query_crop)
+
+                    # Twenty single-crop assets are slightly farther by vector distance,
+                    # but should still contribute distinct candidates after adaptive expansion.
+                    for index in range(20):
+                        asset_id = await insert_asset(
+                            connection, 300_000 + index, 1, distant_global, near_crop
+                        )
+                        single_crop_asset_ids.append(asset_id)
+
+            results = await db.search_assets(
+                pool,
+                query_global,
+                [query_crop],
+                [chat_id],
+                model_key,
+                model_revision,
+                preprocessing_key,
+                candidate_limit=10,
+            )
+            retrieved_ids = {int(item["asset_id"]) for item in results}
+            diverse_retrieved = retrieved_ids.intersection(single_crop_asset_ids)
+
+            assert len(results) >= 30
+            assert len(diverse_retrieved) >= 10
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE id=ANY($1::bigint[])",
+                    inserted_asset_ids,
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
