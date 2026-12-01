@@ -33,7 +33,7 @@ from .database.hosts import (
 )
 from .database.storage_cleanup import (
     reserve_storage_cleanup, make_storage_cleanup_due,
-    claim_storage_cleanup_items, storage_object_is_referenced,
+    claim_storage_cleanup_items, storage_object_is_referenced, process_storage_cleanup_item,
     complete_storage_cleanup, retry_storage_cleanup,
 )
 from .database.telegram import (
