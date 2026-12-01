@@ -57,18 +57,19 @@ test('analysis lock is acquired before asynchronous model checks and is shared b
 });
 
 test('stale processing recovery and shared eligibility rules are wired into UI and execution', async () => {
-  const [app, library, db, eligibility] = await Promise.all([
+  const [app, library, host, db, eligibility] = await Promise.all([
     readFile(appUrl, 'utf8'),
     readFile(libraryUrl, 'utf8'),
+    readFile(hostUrl, 'utf8'),
     readFile(new URL('../../app/database/assets.py', import.meta.url), 'utf8'),
     readFile(new URL('../src/reference_analysis_state.mjs', import.meta.url), 'utf8'),
   ]);
-  const workflow = app + '\n' + library;
+  const workflow = app + '\n' + library + '\n' + host;
   assert.match(eligibility, /REFERENCE_ANALYSIS_STALE_MS = 15 \* 60 \* 1000/);
   assert.match(eligibility, /isStaleReferenceAnalysis/);
   assert.match(eligibility, /isReferenceAnalysisActive/);
   assert.match(workflow, /getReferenceAnalysisTargets\(state\.references/);
-  assert.match(app, /items\.filter\(isStaleReferenceAnalysis\)/);
+  assert.match(host, /items\.filter\(isStaleReferenceAnalysis\)/);
   assert.match(app, /status: 'pending', error: null/);
   assert.match(library, /isReferenceAnalysisActive\(item\)/);
   assert.match(db, /a\.analysis_status, a\.analysis_error, a\.analysis_updated_at/);
