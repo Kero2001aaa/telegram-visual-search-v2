@@ -21,7 +21,7 @@ from .database.assets import (
 )
 from .database.jobs import (
     create_job, get_job, checkpoint_chat, request_job_pause, requeue_job,
-    set_job_status, claim_next_job,
+    set_job_status, claim_next_job, chat_asset_scope_lock,
 )
 from .database.evaluation import (
     create_evaluation_session, get_evaluation_session, save_feedback,
@@ -32,7 +32,8 @@ from .database.hosts import (
     get_processing_host_status,
 )
 from .database.telegram import (
-    list_telegram_preview_keys_for_chat, delete_telegram_assets_for_chat,
+    list_telegram_preview_keys_for_chat, list_telegram_preview_keys_for_chat_on_connection,
+    delete_telegram_assets_for_chat, delete_telegram_assets_for_chat_on_connection,
     replace_telegram_dialogs, list_telegram_dialogs,
 )
 
