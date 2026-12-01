@@ -9,6 +9,28 @@ from . import object_storage
 from .database import storage_cleanup
 
 
+async def discard_uncommitted_object(
+    pool: Any, object_kind: str, object_key: str, logger: logging.Logger
+) -> None:
+    """Best-effort compensation with a durable retry record when object deletion fails."""
+    delete_object = (
+        object_storage.delete_reference_object
+        if object_kind == "reference"
+        else object_storage.delete_preview_object
+    )
+    try:
+        await asyncio.to_thread(delete_object, object_key)
+    except Exception as error:
+        logger.warning(
+            "Immediate cleanup failed; storing durable retry intent kind=%s error_type=%s",
+            object_kind, type(error).__name__,
+        )
+        try:
+            await storage_cleanup.enqueue_object_cleanup(pool, object_kind, object_key)
+        except Exception:
+            logger.exception("Could not persist uncommitted object cleanup intent")
+
+
 async def process_pending_object_cleanup_once(
     pool: Any, logger: logging.Logger, *, batch_size: int = 25
 ) -> dict[str, int]:
