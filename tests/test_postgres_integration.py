@@ -640,7 +640,7 @@ def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
                         """SELECT pg_advisory_xact_lock(
                                hashtextextended('visual-search-chat-index:' || $1::text, 0)
                            )""",
-                        chat_id,
+                        str(chat_id),
                     )
                     creation = asyncio.create_task(
                         db.create_job(
