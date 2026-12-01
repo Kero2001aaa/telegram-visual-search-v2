@@ -26,7 +26,7 @@ function formatModelIndexCoverage(modelKey, coverage) {
 
 function getReviewerId() {
   const input = $('blind-reviewer-id');
-  const reviewerId = String(input?.value || 'owner').trim();
+  const reviewerId = input ? String(input.value).trim() : 'owner';
   if (!reviewerId || reviewerId.length > 80) {
     throw new Error('أدخل معرّف مراجع من 1 إلى 80 حرفًا.');
   }
@@ -163,9 +163,9 @@ async function toggleBlindReview() {
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   if (!reference) return notify('اختر صورة مرجعية أولًا.', 'error');
 
-  const reviewerId = getReviewerId();
-  busy(button, true, 'إنشاء جلسة مراجعة معماة على الخادم…');
   try {
+    getReviewerId();
+    busy(button, true, 'إنشاء جلسة مراجعة معماة على الخادم…');
     const selectedChatIds = Array.from(state.selectedChats).map(Number);
     const session = await api(
       '/api/references/' + encodeURIComponent(reference.id) + '/blind-review',
