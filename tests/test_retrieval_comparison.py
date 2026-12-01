@@ -286,9 +286,8 @@ def test_corpus_recall_is_explicitly_not_measured_without_exhaustive_labels():
 
 def test_corpus_recall_reports_partial_audit_coverage_without_hiding_missing_rows():
     rows = _add_complete_corpus_audit(_rows())
-    rows.pop(0)
     for row in rows:
-        if row["query_id"] == _rows()[1]["query_id"]:
+        if row["query_id"] == _rows()[0]["query_id"]:
             row.pop("retrieval_corpus_judged_complete")
             row.pop("retrieval_corpus_candidate_ids")
             row.pop("retrieval_corpus_candidate_ids_sha256")
@@ -296,7 +295,7 @@ def test_corpus_recall_reports_partial_audit_coverage_without_hiding_missing_row
             break
     report = module.compare_rows(rows, ks=(1,), bootstrap_samples=20)["corpus_candidate_recall"]
     assert report["status"] == "partial"
-    assert report["audited_query_families"] == 208
+    assert report["audited_query_families"] == 209
     assert report["unaudited_query_families"] == 1
 
 
