@@ -93,29 +93,32 @@ async def create_evaluation_session(
                     "it cannot be moved to another evaluation split."
                 )
             existing_family = await connection.fetchval(
-            """SELECT 1 FROM search_evaluation_sessions
-               WHERE query_family_id=$1 AND search_mode=$2 AND split=$3""",
-            query_family_id, search_mode, split,
-        )
-            if existing_family:
-                raise ValueError("This independent query family has already been reviewed in this search mode and split.")
-            await connection.execute(
-            """INSERT INTO search_evaluation_sessions(
-                 id,reference_key,query_family_id,search_mode,split,
-                 judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
-                 review_candidate_order_ids,fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
-                 fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
-                 fashionclip_model_revision,fashionclip_preprocessing_key,
-                 moda_model_revision,moda_preprocessing_key,min_score_threshold,ranking_evidence)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)""",
-            session_id, reference_key, query_family_id, search_mode, split,
-            judgment_guideline_version, pool_ids, expected_digest,
-            review_order, fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
-            fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
-            fashionclip_model_revision, fashionclip_preprocessing_key,
-            moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
-            json.dumps(normalized_evidence, ensure_ascii=False, separators=(",", ":")),
+                """SELECT 1 FROM search_evaluation_sessions
+                   WHERE query_family_id=$1 AND search_mode=$2 AND split=$3""",
+                query_family_id, search_mode, split,
             )
+            if existing_family:
+                raise ValueError(
+                    "This independent query family has already been reviewed in this search mode and split."
+                )
+            await connection.execute(
+                """INSERT INTO search_evaluation_sessions(
+                     id,reference_key,query_family_id,search_mode,split,
+                     judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
+                     review_candidate_order_ids,fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
+                     fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
+                     fashionclip_model_revision,fashionclip_preprocessing_key,
+                     moda_model_revision,moda_preprocessing_key,min_score_threshold,ranking_evidence)
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)""",
+                session_id, reference_key, query_family_id, search_mode, split,
+                judgment_guideline_version, pool_ids, expected_digest,
+                review_order, fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
+                fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
+                fashionclip_model_revision, fashionclip_preprocessing_key,
+                moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
+                json.dumps(normalized_evidence, ensure_ascii=False, separators=(",", ":")),
+            )
+
 
 
 async def get_evaluation_split(pool: asyncpg.Pool, query_family_id: str) -> str | None:
