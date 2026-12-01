@@ -786,3 +786,110 @@ def test_postgres_object_storage_cleanup_lease_and_retry_are_idempotent():
             await pool.close()
 
     asyncio.run(exercise())
+
+
+
+def test_postgres_concurrent_reference_replacements_queue_previous_version():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        reference_id = str(uuid4())
+        version_a = f"references/{reference_id}/a-" + "a" * 32 + ".jpg"
+        version_b = f"references/{reference_id}/b-" + "b" * 32 + ".jpg"
+        object_keys = [version_a, version_b]
+        try:
+            await db.initialize(pool)
+            await asyncio.gather(
+                db.create_reference_asset(
+                    pool, reference_key=reference_id, original_filename="a.jpg",
+                    mime_type="image/jpeg", width=20, height=30, byte_size=100,
+                    sha256="a" * 64, storage_key=version_a,
+                ),
+                db.create_reference_asset(
+                    pool, reference_key=reference_id, original_filename="b.jpg",
+                    mime_type="image/jpeg", width=20, height=30, byte_size=100,
+                    sha256="b" * 64, storage_key=version_b,
+                ),
+            )
+            async with pool.acquire() as connection:
+                current_key = await connection.fetchval(
+                    """SELECT storage_key FROM visual_assets
+                       WHERE source_type='reference' AND reference_key=$1""",
+                    reference_id,
+                )
+                queued_keys = await connection.fetch(
+                    """SELECT object_key FROM pending_object_storage_cleanup
+                       WHERE object_kind='reference' AND object_key=ANY($1::text[])""",
+                    object_keys,
+                )
+            assert current_key in object_keys
+            assert {row["object_key"] for row in queued_keys} == (
+                set(object_keys) - {current_key}
+            )
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM pending_object_storage_cleanup WHERE object_key=ANY($1::text[])",
+                    object_keys,
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE reference_key=$1", reference_id
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_bulk_reference_delete_does_not_orphan_concurrent_upload():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        reference_id = str(uuid4())
+        object_key = f"references/{reference_id}/race-" + "f" * 32 + ".jpg"
+        try:
+            await db.initialize(pool)
+            await asyncio.gather(
+                db.delete_all_reference_assets(pool),
+                db.create_reference_asset(
+                    pool, reference_key=reference_id, original_filename="race.jpg",
+                    mime_type="image/jpeg", width=20, height=30, byte_size=100,
+                    sha256="f" * 64, storage_key=object_key,
+                ),
+            )
+            async with pool.acquire() as connection:
+                is_referenced = await connection.fetchval(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM visual_assets
+                         WHERE source_type='reference' AND reference_key=$1
+                           AND storage_key=$2
+                       )""",
+                    reference_id, object_key,
+                )
+                is_queued = await connection.fetchval(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM pending_object_storage_cleanup
+                         WHERE object_kind='reference' AND object_key=$1
+                       )""",
+                    object_key,
+                )
+            # The only valid outcomes are: the upload committed after the bulk delete,
+            # or the bulk delete included it and queued the exact object key.
+            assert (bool(is_referenced), bool(is_queued)) in {(True, False), (False, True)}
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM pending_object_storage_cleanup WHERE object_key=$1",
+                    object_key,
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE reference_key=$1", reference_id
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
