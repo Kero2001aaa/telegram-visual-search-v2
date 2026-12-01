@@ -37,7 +37,7 @@ from .database.storage_cleanup import (
     complete_storage_cleanup, retry_storage_cleanup,
 )
 from .database.telegram import (
-    list_telegram_preview_keys_for_chat, delete_telegram_assets_for_chat,
+    ActiveTelegramChatJobError, list_telegram_preview_keys_for_chat, delete_telegram_assets_for_chat,
     replace_telegram_dialogs, list_telegram_dialogs,
 )
 
