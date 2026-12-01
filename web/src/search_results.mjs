@@ -37,8 +37,6 @@ async function runSearch() {
   state.blindReviewMode = false;
   state.reviewSessionPayload = null;
   state.reviewSessionId = null;
-  $('blind-review-start').disabled = true;
-  $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   const modelKey = $('search-model').value;
   if (!referenceHasModel(reference, modelKey)) {
@@ -236,8 +234,6 @@ async function runCompareSearch() {
   state.reviewPoolSha256 = null;
   state.reviewSessionPayload = null;
   state.blindReviewedCandidateIds = new Set();
-  $('blind-review-start').disabled = true;
-  $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
   try {
     const selectedChatIds = Array.from(state.selectedChats).map(Number);
     const [response, coverageResponse] = await Promise.all([
