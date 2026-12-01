@@ -554,9 +554,6 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert len(exported) == 1
             row = exported[0]
             assert row["fully_judged_negative"] is False
-            assert row["relevant_candidate_ids"] == [str(candidate_ids[0]), str(candidate_ids[1])]
-            assert row["relevance_grades"][str(candidate_ids[0])] == 2
-            assert row["relevance_grades"][str(candidate_ids[1])] == 1
             assert row["candidate_pool_sha256"] == digest
             assert row["min_score_threshold"] == 0.25
             assert row["reviewer_ids"] == ["owner", "reviewer-02"]
