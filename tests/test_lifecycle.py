@@ -19,6 +19,14 @@ class FakeCleanupDB:
     async def storage_object_is_referenced(self, pool, kind, key):
         return key in self.referenced
 
+    async def process_storage_cleanup_item(self, pool, cleanup_id, delete_object_async):
+        item = next(item for item in self.items if int(item["id"]) == cleanup_id)
+        kind, key = item["object_kind"], item["object_key"]
+        if key not in self.referenced:
+            await delete_object_async(kind, key)
+        self.completed.append(cleanup_id)
+        return True
+
     async def complete_storage_cleanup(self, pool, cleanup_id):
         self.completed.append(cleanup_id)
         return True
