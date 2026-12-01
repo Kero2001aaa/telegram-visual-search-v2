@@ -480,7 +480,8 @@ def test_telegram_preview_upload_enqueues_old_object_without_inline_delete(monke
     monkeypatch.setattr(main.db, "reserve_storage_cleanup", reserve_cleanup)
     monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda key, content: events.append(("upload", key, content)))
 
-    async def replace_key(pool, asset_id, key):
+    async def replace_key(pool, asset_id, key, *, require_staged=False):
+        assert require_staged is True
         events.append(("db", asset_id, key))
         return True, "telegram-previews/27/old.jpg"
 
@@ -541,7 +542,8 @@ def test_telegram_preview_upload_rejects_unknown_asset_and_queues_orphan_cleanup
     monkeypatch.setattr(main.db, "make_storage_cleanup_due", make_due)
     monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda *args: events.append(("upload", args[0])))
 
-    async def missing_asset(pool, asset_id, key):
+    async def missing_asset(pool, asset_id, key, *, require_staged=False):
+        assert require_staged is True
         return False, None
 
     monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", missing_asset)
@@ -699,3 +701,92 @@ def test_reference_index_coverage_reports_each_registered_model(monkeypatch):
     assert all(item["coverage"]["candidate_asset_count"] == 100 for item in body["models"])
     assert len([call for call in calls if call[0] == "coverage"]) == 2
 
+
+
+def test_reference_delete_queues_cleanup_without_inline_object_delete(monkeypatch):
+    import app.main as main
+
+    calls = []
+    async def delete_reference(pool, reference_key):
+        calls.append(reference_key)
+        return True
+    monkeypatch.setattr(main.db, "delete_reference_asset", delete_reference)
+    deleted_objects = []
+    monkeypatch.setattr(main.object_storage, "delete_reference_object", lambda key: deleted_objects.append(key))
+    client = client_with_test_dependencies()
+    try:
+        response = client.delete("/api/references/123e4567-e89b-12d3-a456-426614174000")
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert response.json()["object_cleanup"] == "queued"
+    assert calls == ["123e4567-e89b-12d3-a456-426614174000"]
+    assert deleted_objects == []
+
+
+def test_bulk_reference_delete_queues_cleanup_without_inline_object_delete(monkeypatch):
+    import app.main as main
+
+    calls = []
+    async def delete_all(pool):
+        calls.append(True)
+        return 3
+    monkeypatch.setattr(main.db, "delete_all_reference_assets", delete_all)
+    deleted_objects = []
+    monkeypatch.setattr(main.object_storage, "delete_reference_object", lambda key: deleted_objects.append(key))
+    client = client_with_test_dependencies()
+    try:
+        response = client.delete("/api/references")
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert response.json()["deleted"] == 3
+    assert response.json()["object_cleanup"] == "queued"
+    assert calls == [True]
+    assert deleted_objects == []
+
+
+def test_chat_index_delete_is_transactional_and_does_not_delete_previews_inline(monkeypatch):
+    import app.main as main
+
+    calls = []
+    async def delete_chat(pool, chat_id):
+        calls.append(chat_id)
+        return {"deleted_assets": 4, "queued_previews": 3}
+    monkeypatch.setattr(main.db, "delete_telegram_assets_for_chat", delete_chat)
+    deleted_objects = []
+    monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: deleted_objects.append(key))
+    client = client_with_test_dependencies()
+    try:
+        response = client.delete("/api/telegram/chats/-100123/indexed-assets")
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 200
+    assert response.json()["deleted_assets"] == 4
+    assert response.json()["queued_previews"] == 3
+    assert response.json()["preview_cleanup"] == "queued"
+    assert response.json()["telegram_messages_untouched"] is True
+    assert calls == [-100123]
+    assert deleted_objects == []
+
+
+def test_chat_index_delete_returns_conflict_when_a_scan_job_is_active(monkeypatch):
+    import app.main as main
+
+    async def active_job(pool, chat_id):
+        raise main.db.ActiveTelegramChatJobError("active job")
+    monkeypatch.setattr(main.db, "delete_telegram_assets_for_chat", active_job)
+    client = client_with_test_dependencies()
+    try:
+        response = client.delete("/api/telegram/chats/-100123/indexed-assets")
+    finally:
+        client.close()
+        reset_dependencies()
+
+    assert response.status_code == 409
