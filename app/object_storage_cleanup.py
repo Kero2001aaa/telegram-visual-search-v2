@@ -12,7 +12,29 @@ from .database import storage_cleanup
 async def discard_uncommitted_object(
     pool: Any, object_kind: str, object_key: str, logger: logging.Logger
 ) -> None:
-    """Best-effort compensation with a durable retry record when object deletion fails."""
+    """Compensate an uncommitted upload without deleting an object still referenced by DB."""
+    try:
+        if await storage_cleanup.object_key_is_referenced(pool, object_kind, object_key):
+            logger.warning(
+                "Skipped compensation because the uploaded object is referenced kind=%s",
+                object_kind,
+            )
+            return
+    except Exception:
+        # The write may have committed even if its response was lost. Do not delete
+        # until a later worker pass can successfully check DB references.
+        logger.warning(
+            "Could not verify object references; persisting cleanup intent without deletion "
+            "kind=%s",
+            object_kind,
+            exc_info=True,
+        )
+        try:
+            await storage_cleanup.enqueue_object_cleanup(pool, object_kind, object_key)
+        except Exception:
+            logger.exception("Could not persist uncommitted object cleanup intent")
+        return
+
     delete_object = (
         object_storage.delete_reference_object
         if object_kind == "reference"
