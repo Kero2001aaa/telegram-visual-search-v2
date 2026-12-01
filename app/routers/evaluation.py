@@ -85,7 +85,7 @@ async def create_server_blind_evaluation_session(
         review_order = candidate_ids[:]
         random.SystemRandom().shuffle(review_order)
         digest = hashlib.sha256(
-            "\n".join(str(value) for value in candidate_ids).encode("utf-8")
+            "\n".join(sorted(str(value) for value in candidate_ids)).encode("utf-8")
         ).hexdigest()
         query_family_id = (
             f"sha256:{reference_digest}"
