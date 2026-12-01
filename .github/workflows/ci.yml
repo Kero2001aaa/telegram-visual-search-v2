@@ -32,6 +32,10 @@ jobs:
         run: npm --prefix web test
       - name: Build browser application
         run: npm --prefix web run build
+      - name: Install Chromium for browser E2E
+        run: cd web && npx playwright install --with-deps chromium
+      - name: Browser end-to-end smoke test
+        run: npm --prefix web run test:e2e
       - name: Verify ONNX Runtime assets are packaged and served
         run: |
           python - <<'PY'
