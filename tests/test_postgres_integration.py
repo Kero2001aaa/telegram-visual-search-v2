@@ -534,6 +534,19 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 reviewer_id="owner", review_session_id=session_id,
                 reviewed_candidate_order=0, candidate_pool_sha256=digest,
             )
+            # A second reviewer records an independent complete set of judgments.
+            await db.save_feedback(
+                pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
+                rating="irrelevant", reason=None, search_mode="same_outfit",
+                reviewer_id="reviewer-02", review_session_id=session_id,
+                reviewed_candidate_order=1, candidate_pool_sha256=digest,
+            )
+            await db.save_feedback(
+                pool, reference_key=reference_key, candidate_asset_id=candidate_ids[1],
+                rating="relevant", reason=None, search_mode="same_outfit",
+                reviewer_id="reviewer-02", review_session_id=session_id,
+                reviewed_candidate_order=0, candidate_pool_sha256=digest,
+            )
             exported = [
                 row for row in await db.export_evaluation_rows(pool)
                 if row["query_id"] == str(session_id)
@@ -546,12 +559,18 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert row["relevance_grades"][str(candidate_ids[1])] == 1
             assert row["candidate_pool_sha256"] == digest
             assert row["min_score_threshold"] == 0.25
-            assert row["reviewer_ids"] == ["owner"]
+            assert row["reviewer_ids"] == ["owner", "reviewer-02"]
+            assert len(row["reviewer_judgments"]) == 2
             restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
             assert restored is not None
             assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
             assert restored["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             assert [item["asset_id"] for item in restored["review_candidate_items"]] == candidate_ids[::-1]
+            restored_second_reviewer = await db.get_evaluation_session(
+                pool, session_id, reviewer_id="reviewer-02"
+            )
+            assert restored_second_reviewer is not None
+            assert restored_second_reviewer["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             with pytest.raises(ValueError, match="already been reviewed"):
                 await db.create_evaluation_session(
                     pool,
