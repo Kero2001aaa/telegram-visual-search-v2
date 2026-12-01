@@ -115,6 +115,8 @@ async def set_reference_analysis_status(
 
 @router.post("/api/references/{reference_key}/search", dependencies=[Depends(require_access)])
 async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, pool: Pool):
+    if await db.has_incomplete_evaluation_session(pool, str(reference_key)):
+        raise HTTPException(status_code=409, detail="لا يمكن كشف نتائج البحث أثناء جلسة المراجعة المعماة")
     """Search from persisted reference vectors; the browser sends only an ID and options."""
     profile = EMBEDDING_MODEL_PROFILES[body.model_key]
     try:
@@ -150,9 +152,8 @@ async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, po
     }
 
 
-@router.post("/api/references/{reference_key}/compare", dependencies=[Depends(require_access)])
-async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBody, pool: Pool):
-    """Run both encoders on the same persisted reference and candidate scope."""
+async def _run_reference_model_comparison(reference_key: UUID, body: ReferenceCompareBody, pool: Pool):
+    """Run paired retrieval for internal evaluation use; never expose this payload directly."""
     labels = {
         "fashionclip2_vision_512_v1": "FashionCLIP 2.0",
         "moda_fashion_distilled_512d_v1": "MODA Fashion Distilled 512D",
@@ -188,9 +189,8 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
                 if asset_id not in review_candidate_by_id:
                     review_candidate_by_id[asset_id] = {
                         key: candidate.get(key) for key in (
-                            "asset_id", "asset_key", "chat_id", "message_id", "chat_title",
-                            "message_date", "message_url", "message_caption", "mime_type",
-                            "sha256", "width", "height", "byte_size", "annotation_json", "attributes_json",
+                            "asset_id", "asset_key", "sha256", "mime_type",
+                            "width", "height", "byte_size",
                         )
                     }
             results.append({
@@ -205,16 +205,37 @@ async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBo
             logger.exception("Paired reference model comparison failed for %s", model_key)
             raise HTTPException(status_code=500, detail="فشل تشغيل مقارنة محركي البحث")
     return {
-        "ok": True, "models": results, "mode": body.search_mode,
+        "ok": True, "models": results,
         "review_candidate_items": list(review_candidate_by_id.values()),
         "scope": "selected_chats" if body.selected_chat_ids else "all_indexed_chats",
         "evaluation_candidate_pool_limit_per_model": 20,
-        "score_semantics": "mode_weighted_ranking_signal_not_probability",
+    }
+
+
+@router.post("/api/references/{reference_key}/compare", dependencies=[Depends(require_access)])
+async def compare_reference_models(reference_key: UUID, body: ReferenceCompareBody, pool: Pool):
+    """Return neutral candidate material only; paired model evidence stays server-side."""
+    if await db.has_incomplete_evaluation_session(pool, str(reference_key)):
+        raise HTTPException(status_code=409, detail="يجب إنهاء جلسة المراجعة المعماة الحالية أولًا")
+    result = await _run_reference_model_comparison(reference_key, body, pool)
+    candidate_items = [
+        {key: item.get(key) for key in (
+            "asset_id", "asset_key", "sha256", "mime_type", "width", "height", "byte_size"
+        )}
+        for item in result["review_candidate_items"]
+    ]
+    return {
+        "ok": True,
+        "candidate_items": candidate_items,
+        "candidate_count": len(candidate_items),
+        "scope": result["scope"],
     }
 
 
 @router.post("/api/references/{reference_key}/coverage", dependencies=[Depends(require_access)])
 async def reference_index_coverage(reference_key: UUID, body: ReferenceCoverageBody, pool: Pool):
+    if await db.has_incomplete_evaluation_session(pool, str(reference_key)):
+        raise HTTPException(status_code=409, detail="لا يمكن عرض تغطية النماذج أثناء جلسة المراجعة المعماة")
     """Return indexed-image coverage for both models using the selected reference's exact identities."""
     labels = {
         "fashionclip2_vision_512_v1": "FashionCLIP 2.0",

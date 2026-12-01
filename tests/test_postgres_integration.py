@@ -513,6 +513,7 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
                 min_score_threshold=0.25,
             )
+            assert await db.has_incomplete_evaluation_session(pool, reference_key) is True
             with pytest.raises(ValueError, match="persisted blind-review order"):
                 await db.save_feedback(
                     pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
@@ -552,6 +553,15 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
             assert restored["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             assert [item["asset_id"] for item in restored["review_candidate_items"]] == candidate_ids[::-1]
+            allowed_review_fields = {
+                "asset_id", "asset_key", "sha256", "mime_type", "width", "height", "byte_size"
+            }
+            assert all(set(item).issubset(allowed_review_fields) for item in restored["review_candidate_items"])
+            assert all(
+                not ({"annotation_json", "attributes_json", "chat_id", "message_id", "ranking_score"} & set(item))
+                for item in restored["review_candidate_items"]
+            )
+            assert await db.has_incomplete_evaluation_session(pool, reference_key) is False
             with pytest.raises(ValueError, match="already been reviewed"):
                 await db.create_evaluation_session(
                     pool,

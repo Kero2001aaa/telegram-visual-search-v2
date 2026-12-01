@@ -1,6 +1,5 @@
 import { MODA_MODEL_KEY } from './moda_contract.mjs';
 import { isFreshThumbnailCache, buildVersionedPreviewUrl } from './result_thumbnail_cache.mjs';
-import { collapseExactDuplicateReviewCandidates, shuffleReviewCandidates } from './blind_review.mjs';
 
 /** Search, blind evaluation, result rendering, feedback, and deep inspection. */
 export function createSearchResultsController(dependencies) {
@@ -26,6 +25,9 @@ function formatModelIndexCoverage(modelKey, coverage) {
 }
 
 async function runSearch() {
+  if (await localStore.getState('blind-review-session')) {
+    return notify('لديك جلسة مراجعة معماة غير مكتملة. استكملها أو أنهِها قبل بدء بحث جديد.', 'error');
+  }
   state.blindReviewMode = false;
   state.reviewSessionPayload = null;
   state.reviewSessionId = null;
@@ -146,150 +148,55 @@ async function toggleBlindReview() {
     if (reference) await renderResults(reference);
     return;
   }
-  if (state.reviewSessionId) {
-    const saved = await localStore.getState('blind-review-session');
-    if (saved?.session_id) {
-      const restored = await restoreBlindReviewSession();
-      if (restored) return;
-    }
+  const saved = await localStore.getState('blind-review-session');
+  if (saved?.session_id) {
+    const restored = await restoreBlindReviewSession();
+    if (restored) return;
   }
-  if (!state.reviewSessionPayload || !state.reviewCandidates.length) {
-    return notify('نفّذ مقارنة FashionCLIP وMODA أولًا، وتأكد من توفر متجهات المرجع للنموذجين.', 'error');
-  }
-  busy(button, true, 'إنشاء جلسة المراجعة…');
-  try {
-    const order = shuffleReviewCandidates(
-      state.reviewCandidates.map((item) => Number(item.asset_id)),
-    );
-    state.reviewSessionPayload.review_candidate_order_ids = order;
-    const session = await api('/api/evaluation/sessions', {
-      method: 'POST',
-      body: state.reviewSessionPayload,
-    });
-    state.reviewSessionId = session.session_id;
-    state.reviewPoolSha256 = session.candidate_pool_sha256;
-    state.blindReviewOrder = order;
-    state.blindReviewedCandidateIds = new Set();
-    await localStore.putState('blind-review-session', {
-      session_id: session.session_id,
-      reference_key: state.reviewSessionPayload.reference_key,
-      saved_at: new Date().toISOString(),
-    });
-    const reviewReferenceKey = encodeURIComponent(state.reviewSessionPayload.reference_key);
-    const referenceResponse = await fetch(
-      '/api/references/' + reviewReferenceKey + '/image',
-      { credentials: 'same-origin', cache: 'no-store' },
-    );
-    if (!referenceResponse.ok) throw new Error('تعذر تحميل صورة المرجع لعرض المراجعة المعماة.');
-    if (state.blindReferenceObjectUrl) URL.revokeObjectURL(state.blindReferenceObjectUrl);
-    state.blindReferenceObjectUrl = URL.createObjectURL(await referenceResponse.blob());
-    state.currentMode = state.reviewSessionPayload.search_mode;
-    state.blindReviewMode = true;
-    button.textContent = 'إنهاء المراجعة المعماة';
-    $('results-model-badge').textContent = 'مراجعة بشرية معماة';
-    $('results-meta').textContent =
-      'مراجعة معماة بدأت · ' + session.candidate_count + ' مرشحًا · قيّم جميع المرشحين حتى تُحتسب الجلسة.';
-    const reference = state.references.find((entry) => entry.id === state.reviewSessionPayload.reference_key);
-    if (reference) await renderResults(reference);
-  } catch (error) {
-    notify(error.message || 'تعذر إنشاء جلسة المراجعة المعماة', 'error');
-  } finally {
-    busy(button, false);
-  }
+  return notify('لا توجد جلسة مراجعة محفوظة لاستكمالها.', 'error');
 }
 
 async function runCompareSearch() {
   if (await localStore.getState('blind-review-session')) {
-    return notify('لديك جلسة مراجعة معماة غير مكتملة. استكملها أو أنهِها قبل بدء مقارنة جديدة.', 'error');
+    return notify('لديك جلسة مراجعة معماة غير مكتملة. استكملها أو أنهِها قبل بدء جلسة جديدة.', 'error');
   }
   const reference = state.references.find((item) => item.id === $('query-reference').value);
   if (!reference) return notify('اختر صورة مرجعية أولًا.', 'error');
   const button = $('run-compare');
-  busy(button, true, 'مقارنة FashionCLIP وMODA…');
+  busy(button, true, 'إنشاء جلسة مراجعة معماة…');
   state.blindReviewMode = false;
   state.reviewSessionId = null;
   state.reviewPoolSha256 = null;
   state.reviewSessionPayload = null;
+  state.reviewCandidates = [];
+  state.blindReviewOrder = [];
   state.blindReviewedCandidateIds = new Set();
+  state.comparisonMode = false;
+  state.results = [];
+  state.searchDiagnostics = null;
   $('blind-review-start').disabled = true;
   $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
   try {
-    const selectedChatIds = Array.from(state.selectedChats).map(Number);
-    const [response, coverageResponse] = await Promise.all([
-      api('/api/references/' + encodeURIComponent(reference.id) + '/compare', {
-        method: 'POST',
-        body: {
-          selected_chat_ids: selectedChatIds,
-          search_mode: $('search-mode').value,
-          top_k: Number($('result-limit').value),
-          min_score: Number($('min-ranking-score').value || 0),
-        },
-      }),
-      api('/api/references/' + encodeURIComponent(reference.id) + '/coverage', {
-        method: 'POST',
-        body: { selected_chat_ids: selectedChatIds },
-      }).catch(() => null),
-    ]);
-    const coverageByModel = new Map((coverageResponse?.models || []).map((model) => [model.model_key, model.coverage]));
-    state.currentMode = $('search-mode').value;
-    const byModelKey = new Map((response.models || []).map((model) => [model.model_key, model]));
-    const reviewFamilies = collapseExactDuplicateReviewCandidates(response.review_candidate_items || []);
-    state.reviewCandidates = reviewFamilies.items;
-    const fashionclip = byModelKey.get('fashionclip2_vision_512_v1');
-    const moda = byModelKey.get('moda_fashion_distilled_512d_v1');
-    state.comparisonMode = true;
-    $('results-model-badge').textContent = 'مقارنة FashionCLIP + MODA';
-    state.searchDiagnostics = (response.models || []).map((model) => ({
-      label: model.label,
-      diagnostics: { ...(model.diagnostics || {}), index_coverage: coverageByModel.get(model.model_key) || null },
-    }));
-    state.results = [];
-    const lines = [];
-    for (const model of response.models || []) {
-      if (!model.available) {
-        lines.push(model.label + ': المتجه المرجعي غير مفهرس');
-        continue;
-      }
-      const diagnostics = model.diagnostics || {};
-      lines.push(model.label + ': ' + model.count + ' نتيجة (' + (diagnostics.eligible_count ?? model.count)
-        + '/' + (diagnostics.candidate_count ?? '?') + ' اجتازوا النمط) · '
-        + formatModelIndexCoverage(model.model_key, coverageByModel.get(model.model_key) || null));
-      state.results.push(...(model.items || []).map((item) => ({
-        ...item,
-        comparison_model_key: model.model_key,
-        comparison_model_label: model.label,
-      })));
-    }
-    if (fashionclip?.available && moda?.available && state.reviewCandidates.length) {
-      const candidateIds = state.reviewCandidates.map((item) => Number(item.asset_id)).sort((left, right) => left - right);
-      state.reviewSessionPayload = {
+    const session = await api('/api/evaluation/sessions', {
+      method: 'POST',
+      body: {
         reference_key: reference.id,
-        query_family_id: reference.sha256
-          ? `sha256:${String(reference.sha256).toLowerCase()}`
-          : `reference:${reference.id}`,
+        selected_chat_ids: Array.from(state.selectedChats).map(Number),
         search_mode: $('search-mode').value,
+        top_k: Number($('result-limit').value),
         min_score_threshold: Number($('min-ranking-score').value || 0),
-        candidate_pool_candidate_ids: candidateIds,
-        fashionclip_retrieved_candidate_ids: reviewFamilies.remapIds(fashionclip.retrieved_candidate_asset_ids || []),
-        moda_retrieved_candidate_ids: reviewFamilies.remapIds(moda.retrieved_candidate_asset_ids || []),
-        fashionclip_ranked_candidate_ids: reviewFamilies.remapIds(fashionclip.ranked_candidate_ids || []),
-        moda_ranked_candidate_ids: reviewFamilies.remapIds(moda.ranked_candidate_ids || []),
-        fashionclip_model_revision: fashionclip.model_revision,
-        fashionclip_preprocessing_key: fashionclip.preprocessing_key,
-        moda_model_revision: moda.model_revision,
-        moda_preprocessing_key: moda.preprocessing_key,
-      };
-      $('blind-review-start').disabled = false;
-      $('blind-review-start').textContent = 'بدء المراجعة البشرية المعماة';
+      },
+    });
+    await localStore.putState('blind-review-session', {
+      session_id: session.session_id,
+      reference_key: reference.id,
+      saved_at: new Date().toISOString(),
+    });
+    if (!await restoreBlindReviewSession()) {
+      throw new Error('تعذر تحميل المرشحين المعمّين للجلسة الجديدة.');
     }
-    const scope = response.scope === 'all_indexed_chats'
-      ? 'كل المجموعات المفهرسة'
-      : state.selectedChats.size + ' مجموعة محددة';
-    $('results-meta').textContent = 'مقارنة على نفس الصورة والنطاق · ' + scope + ' · ' + lines.join(' | ');
-    await renderResults(reference);
-    showTab('results');
   } catch (error) {
-    notify(error.message || 'فشلت مقارنة محركي البحث', 'error');
+    notify(error.message || 'تعذر إنشاء جلسة المراجعة المعماة', 'error');
   } finally {
     busy(button, false);
   }

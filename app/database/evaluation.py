@@ -89,10 +89,8 @@ async def get_evaluation_session(
         if not record:
             return None
         rows = await connection.fetch(
-            """SELECT a.id AS asset_id,a.asset_key,a.sha256,a.chat_id,a.message_id,
-                      a.chat_title,a.message_date,a.message_url,a.message_caption,
-                      a.mime_type,a.width,a.height,a.byte_size,a.annotation_json,
-                      a.attributes_json
+            """SELECT a.id AS asset_id,a.asset_key,a.sha256,
+                      a.mime_type,a.width,a.height,a.byte_size
                FROM visual_assets a
                WHERE a.id=ANY($1::bigint[])""",
             record["candidate_pool_candidate_ids"],
@@ -106,17 +104,6 @@ async def get_evaluation_session(
     by_id = {int(row["asset_id"]): dict(row) for row in rows}
     ordered_ids = [int(value) for value in record["review_candidate_order_ids"]]
     candidates = [by_id[value] for value in ordered_ids if value in by_id]
-    for item in candidates:
-        for key in ("annotation_json", "attributes_json"):
-            if isinstance(item.get(key), str):
-                try:
-                    item[key] = json.loads(item[key])
-                except json.JSONDecodeError:
-                    item[key] = {}
-        if item.get("chat_id") is not None:
-            item["chat_id"] = str(item["chat_id"])
-        if item.get("message_id") is not None:
-            item["message_id"] = str(item["message_id"])
     return {
         "session_id": str(record["id"]),
         "reference_key": str(record["reference_key"]),
@@ -130,6 +117,27 @@ async def get_evaluation_session(
         "reviewed_candidate_asset_ids": [int(row["candidate_asset_id"]) for row in feedback],
         "candidate_count": len(ordered_ids),
     }
+
+
+
+async def has_incomplete_evaluation_session(
+    pool: asyncpg.Pool, reference_key: str
+) -> bool:
+    """Prevent model-specific APIs from exposing results during an active blind session."""
+    async with pool.acquire() as connection:
+        return bool(await connection.fetchval(
+            """SELECT EXISTS(
+                 SELECT 1
+                 FROM search_evaluation_sessions s
+                 WHERE s.reference_key=$1
+                   AND (
+                     SELECT COUNT(DISTINCT f.candidate_asset_id)
+                     FROM relevance_feedback f
+                     WHERE f.review_session_id=s.id AND f.reviewer_id='owner'
+                   ) < cardinality(s.review_candidate_order_ids)
+               )""",
+            reference_key,
+        ))
 
 
 async def save_feedback(
