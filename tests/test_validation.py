@@ -50,7 +50,8 @@ def test_health_endpoint_is_available_without_database_driver_or_database():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["ok"] is True
-    assert response.json()["database_connected"] is False
+    assert "database_connected" not in response.json()
+    assert response.json()["ok"] is True
 
 
 def test_private_api_routes_require_access_cookie():
