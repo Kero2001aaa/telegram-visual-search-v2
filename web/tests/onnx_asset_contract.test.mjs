@@ -10,6 +10,7 @@ const webpack = await readFile(new URL('../webpack.config.js', import.meta.url),
 const analysis = await readFile(new URL('../src/image_analysis.js', import.meta.url), 'utf8');
 const siglipScoring = await readFile(new URL('../src/siglip_scoring.mjs', import.meta.url), 'utf8');
 const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+const modelRuntime = await readFile(new URL('../src/model_runtime.mjs', import.meta.url), 'utf8');
 const html = await readFile(new URL('../../app/static/index.html', import.meta.url), 'utf8');
 
 
@@ -233,7 +234,7 @@ test('full deep reindex refreshes Telegram candidates and queues all references 
 });
 
 test('MODA ONNX and manifest are auto-imported from the same-origin static bundle on startup', () => {
-  assert.ok(app.includes('async function importModaBundleFromUrls'));
+  assert.ok(modelRuntime.includes('export async function importModaBundleFromUrls'));
   assert.ok(app.includes('async function autoImportModaModelAtStartup'));
   assert.ok(app.includes('await importModaBundleFromUrls()'));
   assert.ok(app.includes('runAutomaticModelStartupChecks()'));
