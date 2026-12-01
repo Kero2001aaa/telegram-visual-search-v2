@@ -29,7 +29,8 @@ from .database.storage_cleanup import (
     complete_object_cleanup, retry_object_cleanup,
 )
 from .database.evaluation import (
-    create_evaluation_session, get_evaluation_session, has_incomplete_evaluation_session,
+    create_evaluation_session, get_evaluation_split, get_evaluation_session,
+    has_incomplete_evaluation_session,
     save_feedback, export_evaluation_rows,
 )
 from .database.hosts import (

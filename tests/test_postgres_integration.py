@@ -527,6 +527,28 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 },
                 min_score_threshold=0.25,
             )
+            assert await db.get_evaluation_split(pool, reference_key) == "test"
+            with pytest.raises(ValueError, match="already assigned to test"):
+                await db.create_evaluation_session(
+                    pool,
+                    session_id=uuid4(),
+                    reference_key=reference_key,
+                    query_family_id=reference_key,
+                    search_mode="same_color_palette",
+                    split="train",
+                    judgment_guideline_version="fashion-relevance-v1",
+                    candidate_pool_candidate_ids=candidate_ids,
+                    review_candidate_order_ids=candidate_ids[::-1],
+                    candidate_pool_sha256=digest,
+                    fashionclip_retrieved_candidate_ids=candidate_ids,
+                    moda_retrieved_candidate_ids=candidate_ids[::-1],
+                    fashionclip_ranked_candidate_ids=candidate_ids,
+                    moda_ranked_candidate_ids=candidate_ids[::-1],
+                    fashionclip_model_revision="main",
+                    fashionclip_preprocessing_key="fashionclip224_center_v1",
+                    moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
+                    moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+                )
             assert await db.has_incomplete_evaluation_session(pool, reference_key) is True
             with pytest.raises(ValueError, match="persisted blind-review order"):
                 await db.save_feedback(

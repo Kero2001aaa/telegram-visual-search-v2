@@ -117,6 +117,9 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             moda["ranked_candidate_ids"], representative_by_asset_id
         )
 
+        existing_split = await db.get_evaluation_split(pool, query_family_id)
+        assigned_split = existing_split or evaluation_split_for_family(query_family_id)
+
         review_order = candidate_pool_ids.copy()
         secrets.SystemRandom().shuffle(review_order)
         digest = hashlib.sha256(
@@ -129,7 +132,7 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             reference_key=str(reference_uuid),
             query_family_id=query_family_id,
             search_mode=body.search_mode,
-            split=evaluation_split_for_family(query_family_id),
+            split=assigned_split,
             min_score_threshold=body.min_score_threshold,
             judgment_guideline_version=body.judgment_guideline_version,
             candidate_pool_candidate_ids=candidate_pool_ids,

@@ -92,12 +92,16 @@ def test_blind_session_builds_candidate_pool_and_model_evidence_on_server(monkey
     async def list_references(pool):
         return [{"id": REFERENCE_KEY, "sha256": "c" * 64}]
 
+    async def get_existing_split(pool, query_family_id):
+        return None
+
     async def create_session(pool, **kwargs):
         captured["session"] = kwargs
 
     monkeypatch.setattr(evaluation, "_run_reference_model_comparison", compare)
     monkeypatch.setattr(evaluation.db, "list_reference_assets", list_references)
     monkeypatch.setattr(evaluation.db, "create_evaluation_session", create_session)
+    monkeypatch.setattr(evaluation.db, "get_evaluation_split", get_existing_split)
     client = _client()
     try:
         response = client.post("/api/evaluation/sessions", json={

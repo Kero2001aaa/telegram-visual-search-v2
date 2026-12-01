@@ -77,14 +77,29 @@ async def create_evaluation_session(
             }
         normalized_evidence[model_name] = normalized_model
     async with pool.acquire() as connection:
-        existing_family = await connection.fetchval(
+        async with connection.transaction():
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('evaluation-family:' || $1, 0))",
+                query_family_id,
+            )
+            assigned_split = await connection.fetchval(
+                """SELECT split FROM search_evaluation_sessions
+                   WHERE query_family_id=$1 LIMIT 1""",
+                query_family_id,
+            )
+            if assigned_split is not None and str(assigned_split) != split:
+                raise ValueError(
+                    f"This independent query family is already assigned to {assigned_split}; "
+                    "it cannot be moved to another evaluation split."
+                )
+            existing_family = await connection.fetchval(
             """SELECT 1 FROM search_evaluation_sessions
                WHERE query_family_id=$1 AND search_mode=$2 AND split=$3""",
             query_family_id, search_mode, split,
         )
-        if existing_family:
-            raise ValueError("This independent query family has already been reviewed in this search mode and split.")
-        await connection.execute(
+            if existing_family:
+                raise ValueError("This independent query family has already been reviewed in this search mode and split.")
+            await connection.execute(
             """INSERT INTO search_evaluation_sessions(
                  id,reference_key,query_family_id,search_mode,split,
                  judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
@@ -100,7 +115,17 @@ async def create_evaluation_session(
             fashionclip_model_revision, fashionclip_preprocessing_key,
             moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
             json.dumps(normalized_evidence, ensure_ascii=False, separators=(",", ":")),
+            )
+
+
+async def get_evaluation_split(pool: asyncpg.Pool, query_family_id: str) -> str | None:
+    """Return the immutable split already assigned to a query family, if any."""
+    async with pool.acquire() as connection:
+        value = await connection.fetchval(
+            "SELECT split FROM search_evaluation_sessions WHERE query_family_id=$1 LIMIT 1",
+            query_family_id,
         )
+    return str(value) if value is not None else None
 
 
 async def get_evaluation_session(
