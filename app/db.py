@@ -10,10 +10,10 @@ from .database.connection import (
     BASE_DIR, SCHEMA_FILE, FEEDBACK_MODE_MIGRATION_FILE,
     BLIND_REVIEW_MIGRATION_FILE, open_pool, initialize,
 )
+from .database import assets as _assets
 from .database.assets import (
     get_reference_search_data, _should_preserve_existing_enrichment,
-    _upsert_asset_on_connection, upsert_asset_and_embeddings,
-    upsert_assets_batch, search_assets, get_search_index_coverage,
+    upsert_asset_and_embeddings, search_assets, get_search_index_coverage,
     delete_reference_asset, delete_all_reference_assets, update_asset_annotation,
     create_reference_asset, list_reference_assets, get_reference_storage_key,
     list_reference_storage_keys, update_reference_analysis_status,
@@ -35,5 +35,15 @@ from .database.telegram import (
     list_telegram_preview_keys_for_chat, delete_telegram_assets_for_chat,
     replace_telegram_dialogs, list_telegram_dialogs,
 )
+
+_upsert_asset_on_connection = _assets._upsert_asset_on_connection
+
+
+async def upsert_assets_batch(pool, payloads):
+    """Keep the historical monkeypatchable write hook for callers/tests."""
+    return await _assets.upsert_assets_batch(
+        pool, payloads, upsert_fn=_upsert_asset_on_connection,
+    )
+
 
 __all__ = [name for name in globals() if not name.startswith("__")]
