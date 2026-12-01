@@ -125,10 +125,6 @@ async def set_reference_analysis_status(
     return {"ok": True, "status": body.status}
 
 
-MAX_TELEGRAM_PREVIEW_BYTES = 256 * 1024
-MAX_TELEGRAM_PREVIEW_WIDTH = 320
-MAX_TELEGRAM_PREVIEW_HEIGHT = 420
-
 
 @router.post("/api/references/{reference_key}/search", dependencies=[Depends(require_access)])
 async def search_by_reference(reference_key: UUID, body: ReferenceSearchBody, pool: Pool):
