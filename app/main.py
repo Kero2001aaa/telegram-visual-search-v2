@@ -25,7 +25,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("telegram-visual-search-v2")
 BASE_DIR = Path(__file__).resolve().parent
 settings = get_settings()
-lifespan = create_lifespan(settings, db, asyncpg, logger)
+lifespan = create_lifespan(settings, db, asyncpg, logger, object_storage)
 app = FastAPI(title="Telegram Visual Search", version="2.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 
