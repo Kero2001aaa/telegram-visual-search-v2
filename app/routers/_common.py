@@ -31,6 +31,11 @@ settings = get_settings()
 
 MAX_REFERENCE_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_REFERENCE_IMAGE_PIXELS = 40_000_000
+REFERENCE_IMAGE_FORMATS = {
+    "JPEG": ("image/jpeg", ".jpg"),
+    "PNG": ("image/png", ".png"),
+    "WEBP": ("image/webp", ".webp"),
+}
 MAX_TELEGRAM_PREVIEW_BYTES = 256 * 1024
 MAX_TELEGRAM_PREVIEW_WIDTH = 320
 MAX_TELEGRAM_PREVIEW_HEIGHT = 420
