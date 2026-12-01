@@ -38,7 +38,7 @@ async def upload_telegram_asset_preview(
     try:
         await asyncio.to_thread(object_storage.upload_preview_object, storage_key, content)
         found, old_storage_key = await db.replace_telegram_asset_preview_key(
-            pool, asset_id, storage_key
+            pool, asset_id, storage_key, require_staged=True
         )
         if not found:
             await db.make_storage_cleanup_due(pool, "telegram_preview", storage_key)
