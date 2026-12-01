@@ -10,6 +10,8 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 SCHEMA_FILE = BASE_DIR / "sql" / "001_initial.sql"
 FEEDBACK_MODE_MIGRATION_FILE = BASE_DIR / "sql" / "002_feedback_per_mode.sql"
 BLIND_REVIEW_MIGRATION_FILE = BASE_DIR / "sql" / "003_blind_review_sessions.sql"
+OBJECT_STORAGE_CLEANUP_MIGRATION_FILE = BASE_DIR / "sql" / "004_object_storage_cleanup.sql"
+RANKING_EVIDENCE_MIGRATION_FILE = BASE_DIR / "sql" / "005_ranking_evidence.sql"
 
 async def open_pool(database_url: str) -> asyncpg.Pool:
     if asyncpg is None:
@@ -29,6 +31,8 @@ async def initialize(pool: asyncpg.Pool) -> None:
         (1, SCHEMA_FILE),
         (2, FEEDBACK_MODE_MIGRATION_FILE),
         (3, BLIND_REVIEW_MIGRATION_FILE),
+        (4, OBJECT_STORAGE_CLEANUP_MIGRATION_FILE),
+        (5, RANKING_EVIDENCE_MIGRATION_FILE),
     )
     async with pool.acquire() as connection:
         async with connection.transaction():

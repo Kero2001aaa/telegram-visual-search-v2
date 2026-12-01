@@ -30,7 +30,7 @@ def test_postgres_schema_and_laptop_queue_round_trip():
                 migrations = await connection.fetch(
                     "SELECT version,schema_sha256 FROM schema_migrations ORDER BY version"
                 )
-            assert [row["version"] for row in migrations] == [1, 2, 3]
+            assert [row["version"] for row in migrations] == [1, 2, 3, 4, 5]
             assert all(len(str(row["schema_sha256"]).strip()) == 64 for row in migrations)
 
             await db.register_processing_host(pool, host_hash, "CI laptop host")
@@ -511,8 +511,45 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 fashionclip_preprocessing_key="fashionclip224_center_v1",
                 moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
                 moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+                ranking_evidence={
+                    "fashionclip": {
+                        str(candidate_ids[0]): {
+                            "ranking_score": 0.82,
+                            "score_components": {"global_image_cosine": 0.9, "mode_match": 1.0},
+                        }
+                    },
+                    "moda": {
+                        str(candidate_ids[1]): {
+                            "ranking_score": 0.76,
+                            "score_components": {"global_image_cosine": 0.8, "mode_match": 1.0},
+                        }
+                    },
+                },
                 min_score_threshold=0.25,
             )
+            assert await db.get_evaluation_split(pool, reference_key) == "test"
+            with pytest.raises(ValueError, match="already assigned to test"):
+                await db.create_evaluation_session(
+                    pool,
+                    session_id=uuid4(),
+                    reference_key=reference_key,
+                    query_family_id=reference_key,
+                    search_mode="same_color_palette",
+                    split="train",
+                    judgment_guideline_version="fashion-relevance-v1",
+                    candidate_pool_candidate_ids=candidate_ids,
+                    review_candidate_order_ids=candidate_ids[::-1],
+                    candidate_pool_sha256=digest,
+                    fashionclip_retrieved_candidate_ids=candidate_ids,
+                    moda_retrieved_candidate_ids=candidate_ids[::-1],
+                    fashionclip_ranked_candidate_ids=candidate_ids,
+                    moda_ranked_candidate_ids=candidate_ids[::-1],
+                    fashionclip_model_revision="main",
+                    fashionclip_preprocessing_key="fashionclip224_center_v1",
+                    moda_model_revision="5db870476a54eb48b5c24b4e17243c953fd03056",
+                    moda_preprocessing_key="moda_siglip224_squash_bicubic_v1",
+                )
+            assert await db.has_incomplete_evaluation_session(pool, reference_key) is True
             with pytest.raises(ValueError, match="persisted blind-review order"):
                 await db.save_feedback(
                     pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
@@ -546,12 +583,23 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert row["relevance_grades"][str(candidate_ids[1])] == 1
             assert row["candidate_pool_sha256"] == digest
             assert row["min_score_threshold"] == 0.25
+            assert row["ranking_evidence"]["fashionclip"][str(candidate_ids[0])]["ranking_score"] == 0.82
+            assert row["ranking_evidence"]["moda"][str(candidate_ids[1])]["score_components"]["mode_match"] == 1.0
             assert row["reviewer_ids"] == ["owner"]
             restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
             assert restored is not None
             assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
             assert restored["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             assert [item["asset_id"] for item in restored["review_candidate_items"]] == candidate_ids[::-1]
+            allowed_review_fields = {
+                "asset_id", "asset_key", "sha256", "mime_type", "width", "height", "byte_size"
+            }
+            assert all(set(item).issubset(allowed_review_fields) for item in restored["review_candidate_items"])
+            assert all(
+                not ({"annotation_json", "attributes_json", "chat_id", "message_id", "ranking_score"} & set(item))
+                for item in restored["review_candidate_items"]
+            )
+            assert await db.has_incomplete_evaluation_session(pool, reference_key) is False
             with pytest.raises(ValueError, match="already been reviewed"):
                 await db.create_evaluation_session(
                     pool,
@@ -580,6 +628,412 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 await connection.execute("DELETE FROM search_evaluation_sessions WHERE id=$1", session_id)
                 if candidate_ids:
                     await connection.execute("DELETE FROM visual_assets WHERE id=ANY($1::bigint[])", candidate_ids)
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+
+def test_postgres_chat_asset_deletion_lock_serializes_new_scan_jobs():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        job_id = uuid4()
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        job_task = None
+        try:
+            await db.initialize(pool)
+            async with db.chat_asset_scope_lock(pool, chat_id) as connection:
+                active = await connection.fetchval(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM search_jobs
+                         WHERE status IN ('queued','running','paused')
+                           AND $1=ANY(selected_chat_ids)
+                       )""",
+                    chat_id,
+                )
+                assert active is False
+
+                job_task = asyncio.create_task(
+                    db.create_job(
+                        pool,
+                        job_id=job_id,
+                        title="Concurrent chat deletion test",
+                        search_mode="same_outfit",
+                        selected_chat_ids=[chat_id],
+                        requested_since=None,
+                        top_k=10,
+                        max_messages=100,
+                        analysis_depth="fast",
+                    )
+                )
+                # create_job must wait on the matching transaction-scoped advisory lock.
+                await asyncio.sleep(0.1)
+                assert not job_task.done()
+
+                assert await db.delete_telegram_assets_for_chat_on_connection(
+                    connection, chat_id
+                ) == (0, 0)
+
+            await asyncio.wait_for(job_task, timeout=5)
+            created = await db.get_job(pool, job_id)
+            assert created is not None
+            assert created["status"] == "queued"
+            assert created["selected_chat_ids"] == [str(chat_id)]
+        finally:
+            if job_task is not None and not job_task.done():
+                job_task.cancel()
+                await asyncio.gather(job_task, return_exceptions=True)
+            async with pool.acquire() as connection:
+                await connection.execute("DELETE FROM search_jobs WHERE id=$1", job_id)
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+
+def test_postgres_object_storage_cleanup_intents_commit_with_metadata_changes():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        reference_id = str(uuid4())
+        bulk_reference_id = str(uuid4())
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        message_id = int(uuid4().int % 2_000_000_000) + 1
+        old_reference_key = f"references/{reference_id}/old-" + "a" * 32 + ".png"
+        new_reference_key = f"references/{reference_id}/new-" + "b" * 32 + ".png"
+        bulk_reference_key = f"references/{bulk_reference_id}/bulk-" + "c" * 32 + ".jpg"
+        old_preview_key = f"telegram-previews/700/old-" + "d" * 32 + ".jpg"
+        new_preview_key = f"telegram-previews/700/new-" + "e" * 32 + ".jpg"
+        expected_keys = {
+            old_reference_key, new_reference_key, bulk_reference_key,
+            old_preview_key, new_preview_key,
+        }
+        try:
+            await db.initialize(pool)
+            await db.create_reference_asset(
+                pool, reference_key=reference_id, original_filename="old.png",
+                mime_type="image/png", width=12, height=9, byte_size=100,
+                sha256="a" * 64, storage_key=old_reference_key,
+            )
+            await db.create_reference_asset(
+                pool, reference_key=reference_id, original_filename="new.png",
+                mime_type="image/png", width=12, height=9, byte_size=110,
+                sha256="b" * 64, storage_key=new_reference_key,
+            )
+            assert await db.delete_reference_asset(pool, reference_id) is True
+
+            await db.create_reference_asset(
+                pool, reference_key=bulk_reference_id, original_filename="bulk.jpg",
+                mime_type="image/jpeg", width=12, height=9, byte_size=120,
+                sha256="c" * 64, storage_key=bulk_reference_key,
+            )
+            assert await db.delete_all_reference_assets(pool) == 1
+
+            async with pool.acquire() as connection:
+                asset_id = await connection.fetchval(
+                    """INSERT INTO visual_assets(
+                           asset_key,source_type,chat_id,message_id,preview_storage_key
+                       ) VALUES($1,'telegram_message',$2,$3,$4)
+                       RETURNING id""",
+                    f"cleanup-test:{chat_id}:{message_id}", chat_id, message_id,
+                    old_preview_key,
+                )
+            assert await db.replace_telegram_asset_preview_key(
+                pool, int(asset_id), new_preview_key
+            ) == (True, old_preview_key)
+            assert await db.delete_telegram_assets_for_chat(pool, chat_id) == 1
+
+            async with pool.acquire() as connection:
+                queued = await connection.fetch(
+                    """SELECT object_kind,object_key
+                       FROM pending_object_storage_cleanup
+                       WHERE object_key=ANY($1::text[])""",
+                    sorted(expected_keys),
+                )
+                remaining_references = await connection.fetchval(
+                    """SELECT COUNT(*) FROM visual_assets
+                       WHERE storage_key=ANY($1::text[])
+                          OR preview_storage_key=ANY($1::text[])""",
+                    sorted(expected_keys),
+                )
+            assert {row["object_key"] for row in queued} == expected_keys
+            assert remaining_references == 0
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM pending_object_storage_cleanup WHERE object_key=ANY($1::text[])",
+                    sorted(expected_keys),
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE reference_key=ANY($1::text[])",
+                    [reference_id, bulk_reference_id],
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE chat_id=$1 AND message_id=$2",
+                    chat_id, message_id,
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_object_storage_cleanup_lease_and_retry_are_idempotent():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        object_key = f"telegram-previews/900/retry-" + uuid4().hex + ".jpg"
+        cleanup_id = None
+        try:
+            await db.initialize(pool)
+            await db.enqueue_object_cleanup(pool, "preview", object_key)
+            first_claim = await db.claim_due_object_cleanups(pool, 5)
+            selected = [item for item in first_claim if item["object_key"] == object_key]
+            assert len(selected) == 1
+            cleanup_id = int(selected[0]["id"])
+            assert selected[0]["attempt_count"] == 1
+
+            await db.enqueue_object_cleanup(pool, "preview", object_key)
+            second_claim = await db.claim_due_object_cleanups(pool, 5)
+            assert all(item["object_key"] != object_key for item in second_claim)
+
+            await db.retry_object_cleanup(pool, cleanup_id, 1, "TimeoutError")
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "UPDATE pending_object_storage_cleanup SET next_attempt_at=NOW() WHERE id=$1",
+                    cleanup_id,
+                )
+            third_claim = await db.claim_due_object_cleanups(pool, 5)
+            selected_again = [item for item in third_claim if item["object_key"] == object_key]
+            assert len(selected_again) == 1
+            assert selected_again[0]["attempt_count"] == 2
+            await db.complete_object_cleanup(pool, cleanup_id)
+            async with pool.acquire() as connection:
+                assert await connection.fetchval(
+                    "SELECT COUNT(*) FROM pending_object_storage_cleanup WHERE id=$1",
+                    cleanup_id,
+                ) == 0
+        finally:
+            async with pool.acquire() as connection:
+                if cleanup_id is not None:
+                    await connection.execute(
+                        "DELETE FROM pending_object_storage_cleanup WHERE id=$1", cleanup_id
+                    )
+                await connection.execute(
+                    "DELETE FROM pending_object_storage_cleanup WHERE object_key=$1", object_key
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+
+def test_postgres_concurrent_reference_replacements_queue_previous_version():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        reference_id = str(uuid4())
+        version_a = f"references/{reference_id}/a-" + "a" * 32 + ".jpg"
+        version_b = f"references/{reference_id}/b-" + "b" * 32 + ".jpg"
+        object_keys = [version_a, version_b]
+        try:
+            await db.initialize(pool)
+            await asyncio.gather(
+                db.create_reference_asset(
+                    pool, reference_key=reference_id, original_filename="a.jpg",
+                    mime_type="image/jpeg", width=20, height=30, byte_size=100,
+                    sha256="a" * 64, storage_key=version_a,
+                ),
+                db.create_reference_asset(
+                    pool, reference_key=reference_id, original_filename="b.jpg",
+                    mime_type="image/jpeg", width=20, height=30, byte_size=100,
+                    sha256="b" * 64, storage_key=version_b,
+                ),
+            )
+            async with pool.acquire() as connection:
+                current_key = await connection.fetchval(
+                    """SELECT storage_key FROM visual_assets
+                       WHERE source_type='reference' AND reference_key=$1""",
+                    reference_id,
+                )
+                queued_keys = await connection.fetch(
+                    """SELECT object_key FROM pending_object_storage_cleanup
+                       WHERE object_kind='reference' AND object_key=ANY($1::text[])""",
+                    object_keys,
+                )
+            assert current_key in object_keys
+            assert {row["object_key"] for row in queued_keys} == (
+                set(object_keys) - {current_key}
+            )
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM pending_object_storage_cleanup WHERE object_key=ANY($1::text[])",
+                    object_keys,
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE reference_key=$1", reference_id
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_bulk_reference_delete_does_not_orphan_concurrent_upload():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        reference_id = str(uuid4())
+        object_key = f"references/{reference_id}/race-" + "f" * 32 + ".jpg"
+        try:
+            await db.initialize(pool)
+            await asyncio.gather(
+                db.delete_all_reference_assets(pool),
+                db.create_reference_asset(
+                    pool, reference_key=reference_id, original_filename="race.jpg",
+                    mime_type="image/jpeg", width=20, height=30, byte_size=100,
+                    sha256="f" * 64, storage_key=object_key,
+                ),
+            )
+            async with pool.acquire() as connection:
+                is_referenced = await connection.fetchval(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM visual_assets
+                         WHERE source_type='reference' AND reference_key=$1
+                           AND storage_key=$2
+                       )""",
+                    reference_id, object_key,
+                )
+                is_queued = await connection.fetchval(
+                    """SELECT EXISTS(
+                         SELECT 1 FROM pending_object_storage_cleanup
+                         WHERE object_kind='reference' AND object_key=$1
+                       )""",
+                    object_key,
+                )
+            # The only valid outcomes are: the upload committed after the bulk delete,
+            # or the bulk delete included it and queued the exact object key.
+            assert (bool(is_referenced), bool(is_queued)) in {(True, False), (False, True)}
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM pending_object_storage_cleanup WHERE object_key=$1",
+                    object_key,
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE reference_key=$1", reference_id
+                )
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+def test_postgres_crop_retrieval_expands_for_unique_asset_diversity():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        model_key = "fashionclip2_vision_512_v1"
+        model_revision = "main"
+        preprocessing_key = "fashionclip224_center_v1"
+        query_global = [1.0] + [0.0] * 511
+        query_crop = [0.0, 1.0] + [0.0] * 510
+        distant_global = [0.0, 0.0, 1.0] + [0.0] * 509
+        near_crop = [0.01, (1.0 - 0.01 ** 2) ** 0.5] + [0.0] * 510
+        inserted_asset_ids: list[int] = []
+        single_crop_asset_ids: list[int] = []
+
+        def embedding(kind: str, crop_index: int, vector: list[float]) -> dict:
+            return {
+                "model_key": model_key,
+                "model_revision": model_revision,
+                "preprocessing_key": preprocessing_key,
+                "embedding_kind": kind,
+                "crop_index": crop_index,
+                "crop_label": None,
+                "vector": vector,
+                "is_l2_normalized": True,
+            }
+
+        async def insert_asset(connection, message_id: int, crop_count: int, global_vector: list[float], crop_vector: list[float]) -> int:
+            embeddings = [embedding("global", -1, global_vector)]
+            embeddings.extend(
+                embedding("region_crop", crop_index, crop_vector)
+                for crop_index in range(crop_count)
+            )
+            asset_id = await db._upsert_asset_on_connection(connection, {
+                "asset_key": f"tg:{chat_id}:{message_id}",
+                "source_type": "telegram_message",
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "message_caption": "",
+                "annotation": {},
+                "attributes": {},
+                "embeddings": embeddings,
+            })
+            inserted_asset_ids.append(asset_id)
+            return asset_id
+
+        try:
+            await db.initialize(pool)
+            async with pool.acquire() as connection:
+                async with connection.transaction():
+                    # These 20 assets fill global retrieval, but have no crop vectors.
+                    for index in range(20):
+                        await insert_asset(connection, 100_000 + index, 0, query_global, query_crop)
+
+                    # Ten near-identical multi-crop assets contribute 110 nearest rows.
+                    # A 100-row ANN window therefore sees almost no other distinct assets.
+                    for index in range(10):
+                        await insert_asset(connection, 200_000 + index, 11, distant_global, query_crop)
+
+                    # Twenty single-crop assets are slightly farther by vector distance,
+                    # but should still contribute distinct candidates after adaptive expansion.
+                    for index in range(20):
+                        asset_id = await insert_asset(
+                            connection, 300_000 + index, 1, distant_global, near_crop
+                        )
+                        single_crop_asset_ids.append(asset_id)
+
+            results = await db.search_assets(
+                pool,
+                query_global,
+                [query_crop],
+                [chat_id],
+                model_key,
+                model_revision,
+                preprocessing_key,
+                candidate_limit=10,
+            )
+            retrieved_ids = {int(item["asset_id"]) for item in results}
+            diverse_retrieved = retrieved_ids.intersection(single_crop_asset_ids)
+
+            assert len(results) >= 30
+            assert len(diverse_retrieved) >= 10
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE id=ANY($1::bigint[])",
+                    inserted_asset_ids,
+                )
             await pool.close()
 
     asyncio.run(exercise())

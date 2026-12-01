@@ -96,7 +96,7 @@ jobs:
       - name: Benchmark exact search against HNSW on disposable PostgreSQL
         env:
           TVS_BENCHMARK_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/tvs_test
-        run: python models/benchmark_hnsw.py --sizes 1000,10000 --queries 10 --k 10 --ef-search 200 > hnsw-benchmark-report.json
+        run: python models/benchmark_hnsw.py --sizes 1000,10000,50000 --queries 10 --ks 1,5,10,20 --ef-searches 40,100,200,400,800 --index-configs 16:64,32:200 > hnsw-benchmark-report.json
       - name: Upload HNSW benchmark report
         uses: actions/upload-artifact@v4
         with:

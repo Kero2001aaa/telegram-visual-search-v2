@@ -15,7 +15,13 @@ def png_bytes() -> bytes:
     return buffer.getvalue()
 
 
-def client_with_test_dependencies():
+def client_with_test_dependencies(monkeypatch):
+    import app.main as main
+
+    async def no_incomplete_blind_review(pool, reference_key):
+        return False
+
+    monkeypatch.setattr(main.db, "has_incomplete_evaluation_session", no_incomplete_blind_review)
     app.dependency_overrides[require_access] = lambda: None
     app.dependency_overrides[require_processing_host] = lambda: "test-host"
     app.dependency_overrides[get_pool] = lambda: object()
@@ -41,7 +47,7 @@ def test_reference_upload_stores_valid_image_and_returns_shared_metadata(monkeyp
         return 27
 
     monkeypatch.setattr(main.db, "create_reference_asset", create_reference_asset)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references",
@@ -69,7 +75,7 @@ def test_reference_upload_rejects_fake_image_even_with_allowed_extension(monkeyp
     import app.main as main
 
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references",
@@ -85,7 +91,7 @@ def test_reference_upload_rejects_files_over_limit(monkeypatch):
     import app.main as main
 
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references",
@@ -105,7 +111,7 @@ def test_reference_image_download_is_served_through_authenticated_api(monkeypatc
         main.object_storage, "download_reference_object",
         lambda key: (png_bytes(), "image/png"),
     )
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.get("/api/references/123e4567-e89b-12d3-a456-426614174000/image")
     finally:
@@ -132,7 +138,7 @@ def test_reference_status_updates_are_persisted(monkeypatch):
         return True
 
     monkeypatch.setattr(main.db, "update_reference_analysis_status", update)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.patch(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/analysis",
@@ -148,7 +154,7 @@ def test_reference_status_updates_are_persisted(monkeypatch):
 
 
 
-def test_replacing_reference_image_deletes_old_object_only_after_metadata_update(monkeypatch):
+def test_replacing_reference_image_defers_old_object_cleanup_to_database_outbox(monkeypatch):
     import app.main as main
 
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -170,7 +176,7 @@ def test_replacing_reference_image_deletes_old_object_only_after_metadata_update
         main.object_storage, "delete_reference_object",
         lambda key: events.append(("delete", key)),
     )
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references",
@@ -182,19 +188,29 @@ def test_replacing_reference_image_deletes_old_object_only_after_metadata_update
         reset_dependencies()
 
     assert response.status_code == 200
-    assert [event[0] for event in events] == ["upload", "save", "delete"]
-    assert events[-1] == ("delete", old_key)
+    assert [event[0] for event in events] == ["upload", "save"]
+    assert events[1][1].startswith(f"references/{reference_id}/")
 
 
-def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
+def test_failed_reference_upload_cleans_only_its_unique_new_object(monkeypatch):
     import app.main as main
+    from app import object_storage_cleanup
 
+    async def object_not_referenced(pool, kind, key):
+        return False
+
+    monkeypatch.setattr(
+        object_storage_cleanup.storage_cleanup, "object_key_is_referenced",
+        object_not_referenced,
+    )
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
     digest = main.hashlib.sha256(png_bytes()).hexdigest()
-    same_key = main.object_storage.build_reference_object_key(reference_id, digest, ".png")
+    previous_key = main.object_storage.build_reference_object_key(
+        reference_id, digest, ".png", "a" * 32
+    )
     deleted = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(same_key))
+    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(previous_key))
     monkeypatch.setattr(main.object_storage, "upload_reference_object", lambda *args: None)
 
     async def fail_save(*args, **kwargs):
@@ -202,7 +218,7 @@ def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
 
     monkeypatch.setattr(main.db, "create_reference_asset", fail_save)
     monkeypatch.setattr(main.object_storage, "delete_reference_object", lambda key: deleted.append(key))
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references",
@@ -214,7 +230,8 @@ def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
         reset_dependencies()
 
     assert response.status_code == 500
-    assert deleted == []
+    assert len(deleted) == 1
+    assert deleted[0] != previous_key
 
 
 def test_ingest_reports_reference_bytes_as_stored_and_telegram_bytes_as_not_stored(monkeypatch):
@@ -224,7 +241,7 @@ def test_ingest_reports_reference_bytes_as_stored_and_telegram_bytes_as_not_stor
         return 42
 
     monkeypatch.setattr(main.db, "upsert_asset_and_embeddings", upsert)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         reference = {
             "source_type": "reference",
@@ -266,7 +283,7 @@ def test_reference_upload_rejects_extreme_pixel_dimensions(monkeypatch):
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
     monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(None))
     monkeypatch.setattr(main.Image, "open", lambda *args, **kwargs: FakeImage())
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references",
@@ -285,7 +302,7 @@ def test_reference_ingest_rejects_asset_without_shared_original(monkeypatch):
         raise ValueError("Reference image must be uploaded to shared storage before indexing")
 
     monkeypatch.setattr(main.db, "upsert_asset_and_embeddings", reject_unstored)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post("/api/assets/ingest", json={
             "source_type": "reference",
@@ -339,7 +356,7 @@ def test_mobile_reference_search_uses_saved_vector_and_all_chats_by_default(monk
 
     monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
     monkeypatch.setattr(main.db, "search_assets", search)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
@@ -400,7 +417,7 @@ def test_reference_search_applies_color_filter_before_final_top_k(monkeypatch):
 
     monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
     monkeypatch.setattr(main.db, "search_assets", search)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
@@ -428,7 +445,7 @@ def test_mobile_reference_search_rejects_reference_without_saved_global_vector(m
         return None
 
     monkeypatch.setattr(main.db, "get_reference_search_data", no_query)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/search",
@@ -470,7 +487,7 @@ def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
 
     monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", replace_key)
     monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: events.append(("delete", key)))
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.put("/api/assets/27/preview", files={"file": ("preview.jpg", jpeg_bytes(), "image/jpeg")})
     finally:
@@ -483,13 +500,13 @@ def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
     assert events[0][0] == "upload"
     assert events[0][1].startswith("telegram-previews/27/")
     assert events[1] == ("db", 27, events[0][1])
-    assert events[2] == ("delete", "telegram-previews/27/old.jpg")
+    assert len(events) == 2  # Previous preview cleanup is persisted by the DB repository.
 
 
 def test_telegram_preview_upload_rejects_non_jpeg(monkeypatch):
     import app.main as main
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.put("/api/assets/27/preview", files={"file": ("preview.png", png_bytes(), "image/png")})
     finally:
@@ -501,7 +518,7 @@ def test_telegram_preview_upload_rejects_non_jpeg(monkeypatch):
 def test_telegram_preview_upload_rejects_oversized_file(monkeypatch):
     import app.main as main
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.put("/api/assets/27/preview", files={"file": ("preview.jpg", b"x" * (256 * 1024 + 1), "image/jpeg")})
     finally:
@@ -512,6 +529,15 @@ def test_telegram_preview_upload_rejects_oversized_file(monkeypatch):
 
 def test_telegram_preview_upload_rejects_unknown_asset_and_cleans_object(monkeypatch):
     import app.main as main
+    from app import object_storage_cleanup
+
+    async def object_not_referenced(pool, kind, key):
+        return False
+
+    monkeypatch.setattr(
+        object_storage_cleanup.storage_cleanup, "object_key_is_referenced",
+        object_not_referenced,
+    )
     deleted = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
     monkeypatch.setattr(main.object_storage, "upload_preview_object", lambda *args: None)
@@ -521,7 +547,7 @@ def test_telegram_preview_upload_rejects_unknown_asset_and_cleans_object(monkeyp
 
     monkeypatch.setattr(main.db, "replace_telegram_asset_preview_key", missing_asset)
     monkeypatch.setattr(main.object_storage, "delete_preview_object", lambda key: deleted.append(key))
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.put("/api/assets/999/preview", files={"file": ("preview.jpg", jpeg_bytes(), "image/jpeg")})
     finally:
@@ -536,7 +562,7 @@ def test_telegram_preview_download_uses_authenticated_private_response(monkeypat
     import app.main as main
     monkeypatch.setattr(main.db, "get_telegram_asset_preview_key", lambda *args: _async_value("telegram-previews/27/test.jpg"))
     monkeypatch.setattr(main.object_storage, "download_preview_object", lambda key: (jpeg_bytes(), "image/jpeg"))
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.get("/api/assets/27/preview")
     finally:
@@ -590,7 +616,7 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
 
     monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
     monkeypatch.setattr(main.db, "search_assets", search)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/compare",
@@ -600,18 +626,30 @@ def test_reference_compare_runs_both_registered_models_on_same_scope(monkeypatch
         client.close()
         reset_dependencies()
     assert response.status_code == 200
-    models = response.json()["models"]
-    assert [item["model_key"] for item in models] == [
-        "fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1"
-    ]
-    assert models[0]["available"] is True and models[0]["count"] == 1
-    assert models[1]["available"] is False
+    payload = response.json()
+    assert set(payload) == {"ok", "candidate_items", "candidate_count", "scope"}
+    assert payload["ok"] is True
+    assert payload["candidate_count"] == 1
+    assert payload["scope"] == "selected_chats"
+    assert len(payload["candidate_items"]) == 1
+    assert set(payload["candidate_items"][0]) == {
+        "asset_id", "asset_key", "sha256", "mime_type", "width", "height", "byte_size"
+    }
+    assert payload["candidate_items"][0]["asset_id"] == 99
+    assert all(
+        model_key in [call[1] for call in calls if call[0] == "load"]
+        for model_key in ("fashionclip2_vision_512_v1", "moda_fashion_distilled_512d_v1")
+    )
     assert calls.count(("search", "fashionclip2_vision_512_v1", (-100123,), 20)) == 1
     assert not any(call[0] == "search" and call[1] == "moda_fashion_distilled_512d_v1" for call in calls)
+    serialized = response.text.lower()
+    assert all(secret not in serialized for secret in (
+        "fashionclip", "moda", "model_key", "model_revision", "ranking_score", "diagnostics"
+    ))
 
 
-def test_reference_compare_rejects_unknown_search_mode():
-    client = client_with_test_dependencies()
+def test_reference_compare_rejects_unknown_search_mode(monkeypatch):
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/compare",
@@ -655,7 +693,7 @@ def test_reference_index_coverage_reports_each_registered_model(monkeypatch):
 
     monkeypatch.setattr(main.db, "get_reference_search_data", load_query)
     monkeypatch.setattr(main.db, "get_search_index_coverage", coverage)
-    client = client_with_test_dependencies()
+    client = client_with_test_dependencies(monkeypatch)
     try:
         response = client.post(
             "/api/references/123e4567-e89b-12d3-a456-426614174000/coverage",

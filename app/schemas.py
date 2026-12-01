@@ -319,20 +319,21 @@ class TelegramDialogsBody(BaseModel):
 class EvaluationSessionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reference_key: str = Field(min_length=1, max_length=180)
-    query_family_id: str = Field(min_length=1, max_length=180)
-    search_mode: str
+    selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
+    search_mode: str = Field(default="same_outfit", max_length=80)
+    top_k: int = Field(default=60, ge=1, le=500)
     min_score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
-    candidate_pool_candidate_ids: list[int] = Field(min_length=1, max_length=2000)
-    review_candidate_order_ids: list[int] = Field(min_length=1, max_length=2000)
-    fashionclip_retrieved_candidate_ids: list[int] = Field(max_length=2000)
-    moda_retrieved_candidate_ids: list[int] = Field(max_length=2000)
-    fashionclip_ranked_candidate_ids: list[int] = Field(max_length=1000)
-    moda_ranked_candidate_ids: list[int] = Field(max_length=1000)
-    fashionclip_model_revision: str = Field(min_length=1, max_length=80)
-    fashionclip_preprocessing_key: str = Field(min_length=1, max_length=120)
-    moda_model_revision: str = Field(min_length=40, max_length=40)
-    moda_preprocessing_key: str = Field(min_length=1, max_length=120)
-    judgment_guideline_version: str = Field(default="fashion-relevance-v1", min_length=1, max_length=80)
+    judgment_guideline_version: str = Field(
+        default="fashion-relevance-v1", min_length=1, max_length=80
+    )
+
+    @field_validator("selected_chat_ids")
+    @classmethod
+    def unique_optional_evaluation_chat_ids(cls, values: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(values))
+        if any(value == 0 for value in deduped):
+            raise ValueError("Invalid chat ID")
+        return deduped
 
     @field_validator("search_mode")
     @classmethod
@@ -340,31 +341,6 @@ class EvaluationSessionBody(BaseModel):
         if value not in SEARCH_MODES:
             raise ValueError("Unsupported search mode")
         return value
-
-    @model_validator(mode="after")
-    def validate_candidate_membership(self):
-        pool = self.candidate_pool_candidate_ids
-        if any(value <= 0 for value in pool) or len(pool) != len(set(pool)):
-            raise ValueError("Candidate pool must contain unique positive asset IDs")
-        pool_set = set(pool)
-        if len(self.review_candidate_order_ids) != len(pool) or set(self.review_candidate_order_ids) != pool_set:
-            raise ValueError("review_candidate_order_ids must be a permutation of the candidate pool")
-        for field_name in (
-            "fashionclip_retrieved_candidate_ids", "moda_retrieved_candidate_ids",
-            "fashionclip_ranked_candidate_ids", "moda_ranked_candidate_ids",
-        ):
-            values = getattr(self, field_name)
-            if any(value <= 0 for value in values) or len(values) != len(set(values)):
-                raise ValueError(f"{field_name} must contain unique positive asset IDs")
-            if not set(values).issubset(pool_set):
-                raise ValueError(f"{field_name} contains candidates outside the common pool")
-        if self.fashionclip_model_revision != "main" and not re.fullmatch(
-            r"[a-fA-F0-9]{40}", self.fashionclip_model_revision
-        ):
-            raise ValueError("FashionCLIP revision must be an immutable SHA or legacy main")
-        if not re.fullmatch(r"[a-fA-F0-9]{40}", self.moda_model_revision):
-            raise ValueError("MODA revision must be an immutable SHA")
-        return self
 
 
 class FeedbackBody(BaseModel):

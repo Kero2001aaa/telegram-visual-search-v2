@@ -27,6 +27,7 @@ async def create_evaluation_session(
     fashionclip_preprocessing_key: str,
     moda_model_revision: str,
     moda_preprocessing_key: str,
+    ranking_evidence: dict[str, Any] | None = None,
     min_score_threshold: float = 0.0,
 ) -> None:
     if not isinstance(min_score_threshold, (int, float)) or not 0.0 <= float(min_score_threshold) <= 1.0:
@@ -52,30 +53,82 @@ async def create_evaluation_session(
         normalized = [int(value) for value in values]
         if len(normalized) != len(set(normalized)) or not set(normalized).issubset(pool_set):
             raise ValueError(f"{label} asset IDs must be unique members of the common candidate pool.")
+    normalized_evidence: dict[str, dict[str, Any]] = {}
+    for model_name, model_evidence in (ranking_evidence or {}).items():
+        if model_name not in {"fashionclip", "moda"} or not isinstance(model_evidence, dict):
+            raise ValueError("Ranking evidence must map known model names to candidate records.")
+        normalized_model: dict[str, Any] = {}
+        for candidate_id, evidence in model_evidence.items():
+            normalized_id = str(int(candidate_id))
+            if int(candidate_id) not in pool_set or not isinstance(evidence, dict):
+                raise ValueError("Ranking evidence contains a candidate outside the common pool.")
+            score = evidence.get("ranking_score")
+            components = evidence.get("score_components")
+            if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+                raise ValueError("Ranking evidence score must be finite.")
+            if not isinstance(components, dict) or any(
+                not isinstance(value, (int, float)) or not math.isfinite(float(value))
+                for value in components.values()
+            ):
+                raise ValueError("Ranking evidence components must be finite numeric values.")
+            normalized_model[normalized_id] = {
+                "ranking_score": float(score),
+                "score_components": {str(key): float(value) for key, value in components.items()},
+            }
+        normalized_evidence[model_name] = normalized_model
     async with pool.acquire() as connection:
-        existing_family = await connection.fetchval(
-            """SELECT 1 FROM search_evaluation_sessions
-               WHERE query_family_id=$1 AND search_mode=$2 AND split=$3""",
-            query_family_id, search_mode, split,
+        async with connection.transaction():
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('evaluation-family:' || $1, 0))",
+                query_family_id,
+            )
+            assigned_split = await connection.fetchval(
+                """SELECT split FROM search_evaluation_sessions
+                   WHERE query_family_id=$1 LIMIT 1""",
+                query_family_id,
+            )
+            if assigned_split is not None and str(assigned_split) != split:
+                raise ValueError(
+                    f"This independent query family is already assigned to {assigned_split}; "
+                    "it cannot be moved to another evaluation split."
+                )
+            existing_family = await connection.fetchval(
+                """SELECT 1 FROM search_evaluation_sessions
+                   WHERE query_family_id=$1 AND search_mode=$2 AND split=$3""",
+                query_family_id, search_mode, split,
+            )
+            if existing_family:
+                raise ValueError(
+                    "This independent query family has already been reviewed in this search mode and split."
+                )
+            await connection.execute(
+                """INSERT INTO search_evaluation_sessions(
+                     id,reference_key,query_family_id,search_mode,split,
+                     judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
+                     review_candidate_order_ids,fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
+                     fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
+                     fashionclip_model_revision,fashionclip_preprocessing_key,
+                     moda_model_revision,moda_preprocessing_key,min_score_threshold,ranking_evidence)
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)""",
+                session_id, reference_key, query_family_id, search_mode, split,
+                judgment_guideline_version, pool_ids, expected_digest,
+                review_order, fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
+                fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
+                fashionclip_model_revision, fashionclip_preprocessing_key,
+                moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
+                json.dumps(normalized_evidence, ensure_ascii=False, separators=(",", ":")),
+            )
+
+
+
+async def get_evaluation_split(pool: asyncpg.Pool, query_family_id: str) -> str | None:
+    """Return the immutable split already assigned to a query family, if any."""
+    async with pool.acquire() as connection:
+        value = await connection.fetchval(
+            "SELECT split FROM search_evaluation_sessions WHERE query_family_id=$1 LIMIT 1",
+            query_family_id,
         )
-        if existing_family:
-            raise ValueError("This independent query family has already been reviewed in this search mode and split.")
-        await connection.execute(
-            """INSERT INTO search_evaluation_sessions(
-                 id,reference_key,query_family_id,search_mode,split,
-                 judgment_guideline_version,candidate_pool_candidate_ids,candidate_pool_sha256,
-                 review_candidate_order_ids,fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
-                 fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
-                 fashionclip_model_revision,fashionclip_preprocessing_key,
-                 moda_model_revision,moda_preprocessing_key,min_score_threshold)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
-            session_id, reference_key, query_family_id, search_mode, split,
-            judgment_guideline_version, pool_ids, expected_digest,
-            review_order, fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
-            fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
-            fashionclip_model_revision, fashionclip_preprocessing_key,
-            moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
-        )
+    return str(value) if value is not None else None
 
 
 async def get_evaluation_session(
@@ -89,10 +142,8 @@ async def get_evaluation_session(
         if not record:
             return None
         rows = await connection.fetch(
-            """SELECT a.id AS asset_id,a.asset_key,a.sha256,a.chat_id,a.message_id,
-                      a.chat_title,a.message_date,a.message_url,a.message_caption,
-                      a.mime_type,a.width,a.height,a.byte_size,a.annotation_json,
-                      a.attributes_json
+            """SELECT a.id AS asset_id,a.asset_key,a.sha256,
+                      a.mime_type,a.width,a.height,a.byte_size
                FROM visual_assets a
                WHERE a.id=ANY($1::bigint[])""",
             record["candidate_pool_candidate_ids"],
@@ -106,17 +157,6 @@ async def get_evaluation_session(
     by_id = {int(row["asset_id"]): dict(row) for row in rows}
     ordered_ids = [int(value) for value in record["review_candidate_order_ids"]]
     candidates = [by_id[value] for value in ordered_ids if value in by_id]
-    for item in candidates:
-        for key in ("annotation_json", "attributes_json"):
-            if isinstance(item.get(key), str):
-                try:
-                    item[key] = json.loads(item[key])
-                except json.JSONDecodeError:
-                    item[key] = {}
-        if item.get("chat_id") is not None:
-            item["chat_id"] = str(item["chat_id"])
-        if item.get("message_id") is not None:
-            item["message_id"] = str(item["message_id"])
     return {
         "session_id": str(record["id"]),
         "reference_key": str(record["reference_key"]),
@@ -130,6 +170,27 @@ async def get_evaluation_session(
         "reviewed_candidate_asset_ids": [int(row["candidate_asset_id"]) for row in feedback],
         "candidate_count": len(ordered_ids),
     }
+
+
+
+async def has_incomplete_evaluation_session(
+    pool: asyncpg.Pool, reference_key: str
+) -> bool:
+    """Prevent model-specific APIs from exposing results during an active blind session."""
+    async with pool.acquire() as connection:
+        return bool(await connection.fetchval(
+            """SELECT EXISTS(
+                 SELECT 1
+                 FROM search_evaluation_sessions s
+                 WHERE s.reference_key=$1
+                   AND (
+                     SELECT COUNT(DISTINCT f.candidate_asset_id)
+                     FROM relevance_feedback f
+                     WHERE f.review_session_id=s.id AND f.reviewer_id='owner'
+                   ) < cardinality(s.review_candidate_order_ids)
+               )""",
+            reference_key,
+        ))
 
 
 async def save_feedback(
@@ -257,6 +318,11 @@ async def export_evaluation_rows(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             "judged_at": judged_at.isoformat(),
             "candidate_pool_candidate_ids": pool_ids,
             "candidate_pool_sha256": str(record["candidate_pool_sha256"]).strip(),
+            "ranking_evidence": (
+                json.loads(record["ranking_evidence"])
+                if isinstance(record.get("ranking_evidence"), str)
+                else dict(record.get("ranking_evidence") or {})
+            ),
             "relevant_candidate_ids": relevant,
             "relevance_grades": consensus_grades,
             "fashionclip_retrieved_candidate_ids": [

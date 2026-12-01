@@ -1,17 +1,47 @@
 from __future__ import annotations
 
 from typing import Any
+from contextlib import asynccontextmanager
 from uuid import UUID
 import hashlib
 import json
 import math
 
 from .common import asyncpg, _json_object, _parse_vector, vector_literal
+
+
+def _chat_asset_lock_name(chat_id: int) -> str:
+    return f"telegram-visual-search:chat-assets:{int(chat_id)}"
+
+
+async def _lock_chat_asset_scope_in_transaction(connection: Any, chat_ids: list[int]) -> None:
+    """Serialize job creation with indexed-asset deletion for every selected chat."""
+    for chat_id in sorted({int(value) for value in chat_ids}):
+        await connection.fetchval(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            _chat_asset_lock_name(chat_id),
+        )
+
+
+@asynccontextmanager
+async def chat_asset_scope_lock(pool: asyncpg.Pool, chat_id: int):
+    """Hold a transaction-scoped lock while checking and deleting one chat's index."""
+    lock_name = _chat_asset_lock_name(chat_id)
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                lock_name,
+            )
+            yield connection
+
+
 async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mode: str,
                      selected_chat_ids: list[int], requested_since: Any, top_k: int,
                      max_messages: int = 2000, analysis_depth: str = "deep") -> None:
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await _lock_chat_asset_scope_in_transaction(connection, selected_chat_ids)
             await connection.execute(
                 """INSERT INTO search_jobs(
                        id,title,search_mode,selected_chat_ids,status,requested_since,top_k,max_messages,analysis_depth
