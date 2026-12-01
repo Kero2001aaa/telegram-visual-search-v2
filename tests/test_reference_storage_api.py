@@ -148,7 +148,7 @@ def test_reference_status_updates_are_persisted(monkeypatch):
 
 
 
-def test_replacing_reference_image_deletes_old_object_only_after_metadata_update(monkeypatch):
+def test_replacing_reference_image_defers_old_object_cleanup_to_database_outbox(monkeypatch):
     import app.main as main
 
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -182,19 +182,21 @@ def test_replacing_reference_image_deletes_old_object_only_after_metadata_update
         reset_dependencies()
 
     assert response.status_code == 200
-    assert [event[0] for event in events] == ["upload", "save", "delete"]
-    assert events[-1] == ("delete", old_key)
+    assert [event[0] for event in events] == ["upload", "save"]
+    assert events[1][1].startswith(f"references/{reference_id}/")
 
 
-def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
+def test_failed_reference_upload_cleans_only_its_unique_new_object(monkeypatch):
     import app.main as main
 
     reference_id = "123e4567-e89b-12d3-a456-426614174000"
     digest = main.hashlib.sha256(png_bytes()).hexdigest()
-    same_key = main.object_storage.build_reference_object_key(reference_id, digest, ".png")
+    previous_key = main.object_storage.build_reference_object_key(
+        reference_id, digest, ".png", "a" * 32
+    )
     deleted = []
     monkeypatch.setattr(main.object_storage, "is_configured", lambda: True)
-    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(same_key))
+    monkeypatch.setattr(main.db, "get_reference_storage_key", lambda *args: _async_value(previous_key))
     monkeypatch.setattr(main.object_storage, "upload_reference_object", lambda *args: None)
 
     async def fail_save(*args, **kwargs):
@@ -214,7 +216,8 @@ def test_failed_same_image_retry_does_not_delete_existing_object(monkeypatch):
         reset_dependencies()
 
     assert response.status_code == 500
-    assert deleted == []
+    assert len(deleted) == 1
+    assert deleted[0] != previous_key
 
 
 def test_ingest_reports_reference_bytes_as_stored_and_telegram_bytes_as_not_stored(monkeypatch):
@@ -483,7 +486,7 @@ def test_telegram_preview_upload_stores_only_valid_small_jpeg(monkeypatch):
     assert events[0][0] == "upload"
     assert events[0][1].startswith("telegram-previews/27/")
     assert events[1] == ("db", 27, events[0][1])
-    assert events[2] == ("delete", "telegram-previews/27/old.jpg")
+    assert len(events) == 2  # Previous preview cleanup is persisted by the DB repository.
 
 
 def test_telegram_preview_upload_rejects_non_jpeg(monkeypatch):
