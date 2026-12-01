@@ -27,7 +27,7 @@ def request_with_pool(pool):
 
 def test_health_is_liveness_only_and_does_not_require_database():
     pool = FakePool(error=RuntimeError("database offline"))
-    response = asyncio.run(core.health(request_with_pool(pool)))
+    response = asyncio.run(core.health())
     assert response["ok"] is True
     assert response["service"] == "telegram-visual-search"
     assert pool.calls == 0
