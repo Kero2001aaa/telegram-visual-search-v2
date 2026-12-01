@@ -6,6 +6,9 @@ import {
   shouldPreserveExistingEnrichment,
   getTelegramScanPageLimit,
   getTelegramScanProgressPercent,
+  classifyTelegramScanFailure,
+  getTelegramScanRetryDelayMs,
+  runWithBoundedRetry,
 } from '../src/telegram_scan_policy.mjs';
 
 test('scanner checkpoints at bounded ten-message pages', () => {
@@ -76,5 +79,66 @@ test('progress is clamped to the selected workload', () => {
       totalChats: 1,
     }),
     100,
+  );
+});
+
+
+test('permanent HTTP and Telegram authentication failures are never retried', () => {
+  assert.equal(classifyTelegramScanFailure({ status: 401 }), 'permanent');
+  assert.equal(classifyTelegramScanFailure({ status: 422 }), 'permanent');
+  assert.equal(classifyTelegramScanFailure({ code: 'AUTH_KEY_UNREGISTERED' }), 'permanent');
+  assert.equal(classifyTelegramScanFailure({ code: 'TELEGRAM_AUTH_REQUIRED' }), 'permanent');
+});
+
+test('network, FloodWait, rate-limit and server failures are classified as transient', () => {
+  assert.equal(classifyTelegramScanFailure(new TypeError('Failed to fetch')), 'transient');
+  assert.equal(classifyTelegramScanFailure({ status: 429 }), 'transient');
+  assert.equal(classifyTelegramScanFailure({ status: 503 }), 'transient');
+  assert.equal(classifyTelegramScanFailure({ name: 'FloodWaitError', message: 'FLOOD_WAIT_12' }), 'transient');
+});
+
+test('unknown errors require manual review and are not retried automatically', () => {
+  assert.equal(classifyTelegramScanFailure(new Error('Unexpected data shape')), 'unknown');
+});
+
+test('retry delay grows exponentially and honors a bounded server retry hint', () => {
+  assert.equal(getTelegramScanRetryDelayMs(1), 500);
+  assert.equal(getTelegramScanRetryDelayMs(2), 1_000);
+  assert.equal(getTelegramScanRetryDelayMs(4), 4_000);
+  assert.equal(getTelegramScanRetryDelayMs(5, 20_000), 5_000);
+});
+
+test('bounded retry retries transient operations at most three times', async () => {
+  let attempts = 0;
+  const delays = [];
+  const result = await runWithBoundedRetry(async () => {
+    attempts += 1;
+    if (attempts < 3) throw Object.assign(new Error('temporary network'), { name: 'TypeError' });
+    return 'ok';
+  }, { sleep: async (milliseconds) => delays.push(milliseconds) });
+
+  assert.equal(result, 'ok');
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [500, 1_000]);
+});
+
+test('bounded retry does not retry permanent or unknown failures', async () => {
+  for (const failure of [
+    Object.assign(new Error('forbidden'), { status: 403 }),
+    new Error('unexpected failure'),
+  ]) {
+    let attempts = 0;
+    await assert.rejects(() => runWithBoundedRetry(async () => {
+      attempts += 1;
+      throw failure;
+    }, { sleep: async () => {} }));
+    assert.equal(attempts, 1);
+  }
+});
+
+test('bounded retry rejects unsafe unbounded settings', async () => {
+  await assert.rejects(
+    () => runWithBoundedRetry(async () => 'ok', { maxAttempts: 20 }),
+    RangeError,
   );
 });
