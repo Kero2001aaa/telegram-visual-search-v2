@@ -60,6 +60,15 @@ def build_reference_object_key(reference_key: str, digest: str, extension: str) 
     return f"references/{normalized_id}/{digest.lower()}-{uuid4().hex}{suffix}"
 
 
+def check_bucket() -> bool:
+    """Probe the configured private bucket without exposing endpoint or credential data."""
+    response = _client().head_bucket(Bucket=_bucket())
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode", 200)
+    if status < 200 or status >= 400:
+        raise RuntimeError(f"Object storage bucket probe returned HTTP {status}")
+    return True
+
+
 def upload_reference_object(object_key: str, content: bytes, content_type: str) -> None:
     if content_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise ValueError("Unsupported reference image content type")
