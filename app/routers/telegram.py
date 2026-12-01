@@ -19,34 +19,21 @@ async def read_telegram_dialogs(pool: Pool):
 async def delete_indexed_chat_assets(chat_id: int, pool: Pool):
     if chat_id == 0:
         raise HTTPException(status_code=400, detail="معرّف المحادثة غير صالح")
-    active = await pool.fetchval(
-        """SELECT EXISTS(
-             SELECT 1 FROM search_jobs
-             WHERE status IN ('queued','running','paused')
-               AND $1=ANY(selected_chat_ids)
-           )""",
-        chat_id,
-    )
-    if active:
+    try:
+        result = await db.delete_telegram_assets_for_chat(pool, chat_id)
+    except db.ActiveTelegramChatJobError:
         raise HTTPException(
             status_code=409,
             detail="أوقف أو ألغِ مهام الفحص المرتبطة بهذه المحادثة قبل حذف فهرسها.",
         )
-    preview_keys = await db.list_telegram_preview_keys_for_chat(pool, chat_id)
-    try:
-        for key in preview_keys:
-            await asyncio.to_thread(object_storage.delete_preview_object, key)
     except Exception:
-        logger.exception("Telegram preview cleanup failed; database rows were retained for retry")
-        raise HTTPException(
-            status_code=502,
-            detail="تعذر حذف إحدى معاينات التخزين. لم تُحذف بيانات الفهرس؛ أعد المحاولة.",
-        )
-    deleted = await db.delete_telegram_assets_for_chat(pool, chat_id)
+        logger.exception("Telegram chat index deletion failed")
+        raise HTTPException(status_code=500, detail="تعذر حذف فهرس المحادثة")
     return {
         "ok": True,
         "chat_id": str(chat_id),
-        "deleted_assets": deleted,
-        "deleted_previews": len(preview_keys),
+        "deleted_assets": result["deleted_assets"],
+        "queued_previews": result["queued_previews"],
+        "preview_cleanup": "queued",
         "telegram_messages_untouched": True,
     }
