@@ -4,6 +4,8 @@ import {
   shouldPreserveExistingEnrichment,
   getTelegramScanPageLimit,
   getTelegramScanProgressPercent,
+  classifyTelegramScanFailure,
+  runWithBoundedRetry,
 } from './telegram_scan_policy.mjs';
 
 /** Owns Telegram media ingestion, resumable chat scanning, and scan lifecycle. */
@@ -29,7 +31,10 @@ function makeMessageLink(chat, messageId) {
 }
 
 async function downloadMessageBlob(message, mime) {
-  const media = await state.client.downloadMedia(message, {});
+  const media = await runWithBoundedRetry(
+    () => state.client.downloadMedia(message, {}),
+    { maxAttempts: 3 },
+  );
   if (!media || typeof media === 'string') return null;
   const bytes = media instanceof Uint8Array ? media : new Uint8Array(media);
   if (!bytes.length || bytes.byteLength > 8 * 1024 * 1024) return null;
@@ -53,19 +58,22 @@ function updateScanProgress(counts, chatTitle, progressPercent = null, statusTex
 }
 
 async function checkpoint(jobId, chat, values) {
-  await api(`/api/jobs/${jobId}/checkpoint`, {
-    method: 'PUT',
-    body: {
-      chat_id: Number(chat.id), chat_title: chat.title,
-      last_message_id: values.last_message_id || null,
-      last_message_date: values.last_message_date || null,
-      scanned_count: values.scanned_count,
-      image_count: values.image_count,
-      indexed_count: values.indexed_count,
-      skipped_count: values.skipped_count,
-      status: values.status,
-    },
-  });
+  await runWithBoundedRetry(
+    () => api(`/api/jobs/${jobId}/checkpoint`, {
+      method: 'PUT',
+      body: {
+        chat_id: Number(chat.id), chat_title: chat.title,
+        last_message_id: values.last_message_id || null,
+        last_message_date: values.last_message_date || null,
+        scanned_count: values.scanned_count,
+        image_count: values.image_count,
+        indexed_count: values.indexed_count,
+        skipped_count: values.skipped_count,
+        status: values.status,
+      },
+    }),
+    { maxAttempts: 3 },
+  );
 }
 
 async function processTelegramImage(message, chat, analysisDepth = 'deep', onProgress = null) {
@@ -260,7 +268,10 @@ async function scanOneChat(jobId, chat, checkpointData, job, progressContext = {
   };
 
   while (!state.pauseRequested && (maxMessages === 0 || counts.scanned < maxMessages)) {
-    const control = await api(`/api/jobs/${jobId}`);
+    const control = await runWithBoundedRetry(
+      () => api(`/api/jobs/${jobId}`),
+      { maxAttempts: 3 },
+    );
     if (control.job.pause_requested || control.job.status === 'paused' || control.job.status === 'cancelled') {
       state.pauseRequested = true;
       break;
@@ -271,7 +282,10 @@ async function scanOneChat(jobId, chat, checkpointData, job, progressContext = {
     if (cursor > 0) params.maxId = cursor;
     publishProgress('طلب دفعة الرسائل من Telegram');
     const telegramFetchStartedAt = now();
-    const page = await state.client.getMessages(entity, params);
+    const page = await runWithBoundedRetry(
+      () => state.client.getMessages(entity, params),
+      { maxAttempts: 3 },
+    );
     const messages = Array.from(page || []).filter((message) => message && Number(message.id) > 0)
       .sort((a, b) => Number(b.id) - Number(a.id));
     publishProgress(`استُلمت دفعة Telegram خلال ${((now() - telegramFetchStartedAt) / 1000).toFixed(1)} ث`);
@@ -415,10 +429,30 @@ async function scanJob(jobId) {
     notify(`اكتمل الفحص. تمت فهرسة ${aggregate.indexed} صورة.`, 'success');
   } catch (error) {
     state.pauseRequested = true;
-    await api(`/api/jobs/${jobId}/status`, { method: 'PATCH', body: { status: 'paused' } }).catch(() => {});
-    await localStore.putState('active-job', jobId);
-    $('scan-label').textContent = 'توقف بسبب خطأ — يمكنك الاستئناف';
-    $('resume-scan').classList.remove('hidden');
+    const failureClass = classifyTelegramScanFailure(error);
+    const targetStatus = failureClass === 'permanent' ? 'failed' : 'paused';
+    let statusSaved = false;
+    try {
+      await api(`/api/jobs/${jobId}/status`, {
+        method: 'PATCH',
+        body: { status: targetStatus },
+      });
+      statusSaved = true;
+    } catch (statusError) {
+      console.warn('Could not persist scan failure state', statusError);
+    }
+
+    if (targetStatus === 'failed' && statusSaved) {
+      await localStore.deleteState('active-job');
+      $('scan-label').textContent = 'فشلت المهمة بسبب خطأ دائم؛ أصلح السبب وأنشئ مهمة جديدة';
+      $('resume-scan').classList.add('hidden');
+    } else {
+      await localStore.putState('active-job', jobId);
+      $('scan-label').textContent = statusSaved
+        ? 'توقف مؤقتًا بسبب انقطاع أو خطأ غير مصنف — نقطة الاستئناف محفوظة'
+        : 'تعذر تثبيت حالة المهمة؛ احتفظ التطبيق بنقطة الاستئناف لإعادة المحاولة يدويًا';
+      $('resume-scan').classList.remove('hidden');
+    }
     notify(error.message || 'توقف الفحص بسبب خطأ', 'error');
   } finally {
     state.workerBusy = false;
