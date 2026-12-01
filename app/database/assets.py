@@ -210,15 +210,21 @@ async def upsert_asset_and_embeddings(pool: asyncpg.Pool, payload: dict[str, Any
             return await _upsert_asset_on_connection(connection, payload)
 
 
-async def upsert_assets_batch(pool: asyncpg.Pool, payloads: list[dict[str, Any]]) -> list[int]:
+async def upsert_assets_batch(
+    pool: asyncpg.Pool,
+    payloads: list[dict[str, Any]],
+    *,
+    upsert_fn=None,
+) -> list[int]:
     """Atomically upsert one Telegram message page (maximum enforced by API schema)."""
     if not payloads:
         return []
     async with pool.acquire() as connection:
         async with connection.transaction():
             asset_ids = []
+            upsert = upsert_fn or _upsert_asset_on_connection
             for payload in payloads:
-                asset_ids.append(await _upsert_asset_on_connection(connection, payload))
+                asset_ids.append(await upsert(connection, payload))
             return asset_ids
 
 
