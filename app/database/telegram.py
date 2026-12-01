@@ -7,6 +7,7 @@ import json
 import math
 
 from .common import asyncpg, _json_object, _parse_vector, vector_literal
+from .storage_cleanup import enqueue_storage_cleanup
 async def list_telegram_preview_keys_for_chat(pool: asyncpg.Pool, chat_id: int) -> list[str]:
     async with pool.acquire() as connection:
         rows = await connection.fetch(
@@ -19,21 +20,53 @@ async def list_telegram_preview_keys_for_chat(pool: asyncpg.Pool, chat_id: int) 
     return [str(row["preview_storage_key"]) for row in rows]
 
 
-async def delete_telegram_assets_for_chat(pool: asyncpg.Pool, chat_id: int) -> int:
-    """Delete indexed Telegram metadata, embeddings, previews metadata and review sessions for one chat."""
+class ActiveTelegramChatJobError(RuntimeError):
+    """Raised when a chat index is still referenced by a queued or active scan job."""
+
+
+async def delete_telegram_assets_for_chat(
+    pool: asyncpg.Pool, chat_id: int
+) -> dict[str, int]:
+    """Atomically guard active jobs, enqueue previews, and delete one chat index."""
     async with pool.acquire() as connection:
         async with connection.transaction():
-            asset_ids = [
-                int(row["id"])
-                for row in await connection.fetch(
-                    """SELECT id FROM visual_assets
-                       WHERE source_type='telegram_message' AND chat_id=$1
-                       FOR UPDATE""",
-                    chat_id,
+            # This is the same transaction-scoped lock acquired by create_job().
+            await connection.fetchval(
+                """SELECT pg_advisory_xact_lock(
+                       hashtextextended('visual-search-chat-index:' || $1::text, 0)
+                   )""",
+                chat_id,
+            )
+            active = await connection.fetchval(
+                """SELECT EXISTS(
+                       SELECT 1 FROM search_jobs
+                       WHERE status IN ('queued','running','paused')
+                         AND $1=ANY(selected_chat_ids)
+                   )""",
+                chat_id,
+            )
+            if active:
+                raise ActiveTelegramChatJobError(
+                    "A queued, running, or paused scan job still uses this chat."
                 )
-            ]
-            if not asset_ids:
-                return 0
+
+            asset_rows = await connection.fetch(
+                """SELECT id,preview_storage_key FROM visual_assets
+                   WHERE source_type='telegram_message' AND chat_id=$1
+                   ORDER BY id FOR UPDATE""",
+                chat_id,
+            )
+            if not asset_rows:
+                return {"deleted_assets": 0, "queued_previews": 0}
+
+            asset_ids = [int(row["id"]) for row in asset_rows]
+            preview_keys = list(dict.fromkeys(
+                str(row["preview_storage_key"])
+                for row in asset_rows if row["preview_storage_key"]
+            ))
+            for preview_key in preview_keys:
+                await enqueue_storage_cleanup(connection, "telegram_preview", preview_key)
+
             session_ids = [
                 row["id"] for row in await connection.fetch(
                     """SELECT id FROM search_evaluation_sessions
@@ -50,15 +83,13 @@ async def delete_telegram_assets_for_chat(pool: asyncpg.Pool, chat_id: int) -> i
                     "DELETE FROM search_evaluation_sessions WHERE id=ANY($1::uuid[])",
                     session_ids,
                 )
-            result = await connection.execute(
+
+            await connection.execute(
                 """DELETE FROM visual_assets
                    WHERE source_type='telegram_message' AND chat_id=$1""",
                 chat_id,
             )
-    try:
-        return int(result.split()[-1])
-    except (ValueError, IndexError):
-        return 0
+    return {"deleted_assets": len(asset_ids), "queued_previews": len(preview_keys)}
 
 async def replace_telegram_dialogs(pool: asyncpg.Pool, items: list[dict[str, Any]]) -> None:
     async with pool.acquire() as connection:
