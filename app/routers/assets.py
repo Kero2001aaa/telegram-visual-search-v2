@@ -111,21 +111,6 @@ async def ingest_assets_batch(body: BatchIngestBody, pool: Pool, token_hash: Hos
             "stored_image_bytes": all_references}
 
 
-EMBEDDING_MODEL_PROFILES = {
-    "fashionclip2_vision_512_v1": {
-        "model_key": "fashionclip2_vision_512_v1",
-        # Resolve the exact revision stored with this reference; do not assume all devices use main.
-        "model_revision": None,
-        "preprocessing_key": "fashionclip224_center_v1",
-    },
-    "moda_fashion_distilled_512d_v1": {
-        "model_key": "moda_fashion_distilled_512d_v1",
-        "model_revision": "5db870476a54eb48b5c24b4e17243c953fd03056",
-        "preprocessing_key": "moda_siglip224_squash_bicubic_v1",
-    },
-}
-
-
 @router.put("/api/assets/{asset_id}/annotation", dependencies=[Depends(require_access)])
 async def update_annotation(asset_id: int, body: AnnotationBody, pool: Pool):
     if not await db.update_asset_annotation(pool, asset_id, body.annotation, body.attributes):
