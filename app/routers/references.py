@@ -62,6 +62,7 @@ async def upload_reference(
             byte_size=len(content),
             sha256=digest,
             storage_key=storage_key,
+            require_staged=True,
         )
     except ValueError as error:
         try:
