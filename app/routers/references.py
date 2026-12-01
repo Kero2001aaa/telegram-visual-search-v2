@@ -1,5 +1,6 @@
 """REFERENCES API routes."""
 from ._common import *
+from ..object_storage_cleanup import discard_uncommitted_object
 
 router = APIRouter()
 
@@ -47,7 +48,6 @@ async def upload_reference(
     digest = hashlib.sha256(content).hexdigest()
     storage_key = object_storage.build_reference_object_key(reference_key, digest, extension)
     safe_name = Path(file.filename or f"reference{extension}").name[:180]
-    old_storage_key = await db.get_reference_storage_key(pool, reference_key)
     try:
         await asyncio.to_thread(object_storage.upload_reference_object, storage_key, content, mime_type)
         asset_id = await db.create_reference_asset(
@@ -62,25 +62,12 @@ async def upload_reference(
             storage_key=storage_key,
         )
     except ValueError as error:
-        if storage_key != old_storage_key:
-            try:
-                await asyncio.to_thread(object_storage.delete_reference_object, storage_key)
-            except Exception:
-                logger.warning("Could not clean up rejected reference object", exc_info=True)
+        await discard_uncommitted_object(pool, "reference", storage_key, logger)
         raise HTTPException(status_code=409, detail=str(error))
     except Exception:
-        if storage_key != old_storage_key:
-            try:
-                await asyncio.to_thread(object_storage.delete_reference_object, storage_key)
-            except Exception:
-                logger.warning("Could not clean up failed reference upload", exc_info=True)
+        await discard_uncommitted_object(pool, "reference", storage_key, logger)
         logger.exception("Reference image upload failed")
         raise HTTPException(status_code=500, detail="تعذر حفظ الصورة المرجعية")
-    if old_storage_key and old_storage_key != storage_key:
-        try:
-            await asyncio.to_thread(object_storage.delete_reference_object, old_storage_key)
-        except Exception:
-            logger.exception("Replaced reference object cleanup failed")
     return {
         "ok": True,
         "asset_id": asset_id,
@@ -262,26 +249,13 @@ async def reference_index_coverage(reference_key: UUID, body: ReferenceCoverageB
 
 @router.delete("/api/references/{reference_key}", dependencies=[Depends(require_access)])
 async def delete_reference(reference_key: str, pool: Pool):
-    storage_key = await db.get_reference_storage_key(pool, reference_key)
-    if storage_key is None:
-        raise HTTPException(status_code=404, detail="الصورة المرجعية غير موجودة")
     deleted = await db.delete_reference_asset(pool, reference_key)
     if not deleted:
         raise HTTPException(status_code=404, detail="الصورة المرجعية غير موجودة")
-    try:
-        await asyncio.to_thread(object_storage.delete_reference_object, storage_key)
-    except Exception:
-        logger.exception("Reference object cleanup failed after metadata deletion")
-    return {"ok": True, "deleted": 1}
+    return {"ok": True, "deleted": 1, "cleanup_queued": True}
 
 
 @router.delete("/api/references", dependencies=[Depends(require_access)])
 async def delete_references(pool: Pool):
-    storage_keys = await db.list_reference_storage_keys(pool)
     deleted = await db.delete_all_reference_assets(pool)
-    for storage_key in storage_keys:
-        try:
-            await asyncio.to_thread(object_storage.delete_reference_object, storage_key)
-        except Exception:
-            logger.exception("Reference object cleanup failed during bulk deletion")
-    return {"ok": True, "deleted": deleted}
+    return {"ok": True, "deleted": deleted, "cleanup_queued": deleted > 0}
