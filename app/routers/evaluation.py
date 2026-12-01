@@ -36,6 +36,29 @@ def _remap_candidate_ids(values: list[int], representative_by_asset_id: dict[int
     return remapped
 
 
+def _remap_ranking_evidence(
+    evidence: dict[str, dict[str, Any]],
+    representative_by_asset_id: dict[int, int],
+) -> dict[str, dict[str, Any]]:
+    remapped: dict[str, dict[str, Any]] = {}
+    for asset_id, item in evidence.items():
+        representative = representative_by_asset_id.get(int(asset_id))
+        if representative is not None:
+            remapped.setdefault(str(representative), item)
+    return remapped
+
+
+def evaluation_split_for_family(query_family_id: str) -> str:
+    """Stable 50/20/30 family split; all modes for one family stay in one split."""
+    digest = hashlib.sha256(query_family_id.encode("utf-8")).digest()
+    bucket = int.from_bytes(digest[:8], "big") % 100
+    if bucket < 50:
+        return "train"
+    if bucket < 70:
+        return "validation"
+    return "test"
+
+
 @router.post("/api/evaluation/sessions", dependencies=[Depends(require_access)])
 async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Pool):
     try:
@@ -106,7 +129,7 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             reference_key=str(reference_uuid),
             query_family_id=query_family_id,
             search_mode=body.search_mode,
-            split="test",
+            split=evaluation_split_for_family(query_family_id),
             min_score_threshold=body.min_score_threshold,
             judgment_guideline_version=body.judgment_guideline_version,
             candidate_pool_candidate_ids=candidate_pool_ids,
@@ -120,6 +143,14 @@ async def create_blind_evaluation_session(body: EvaluationSessionBody, pool: Poo
             fashionclip_preprocessing_key=fashionclip["preprocessing_key"],
             moda_model_revision=moda["model_revision"],
             moda_preprocessing_key=moda["preprocessing_key"],
+            ranking_evidence={
+                "fashionclip": _remap_ranking_evidence(
+                    fashionclip["ranking_evidence"], representative_by_asset_id
+                ),
+                "moda": _remap_ranking_evidence(
+                    moda["ranking_evidence"], representative_by_asset_id
+                ),
+            },
         )
     except HTTPException:
         raise

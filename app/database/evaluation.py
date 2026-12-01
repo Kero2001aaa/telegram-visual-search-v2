@@ -27,6 +27,7 @@ async def create_evaluation_session(
     fashionclip_preprocessing_key: str,
     moda_model_revision: str,
     moda_preprocessing_key: str,
+    ranking_evidence: dict[str, Any] | None = None,
     min_score_threshold: float = 0.0,
 ) -> None:
     if not isinstance(min_score_threshold, (int, float)) or not 0.0 <= float(min_score_threshold) <= 1.0:
@@ -52,6 +53,29 @@ async def create_evaluation_session(
         normalized = [int(value) for value in values]
         if len(normalized) != len(set(normalized)) or not set(normalized).issubset(pool_set):
             raise ValueError(f"{label} asset IDs must be unique members of the common candidate pool.")
+    normalized_evidence: dict[str, dict[str, Any]] = {}
+    for model_name, model_evidence in (ranking_evidence or {}).items():
+        if model_name not in {"fashionclip", "moda"} or not isinstance(model_evidence, dict):
+            raise ValueError("Ranking evidence must map known model names to candidate records.")
+        normalized_model: dict[str, Any] = {}
+        for candidate_id, evidence in model_evidence.items():
+            normalized_id = str(int(candidate_id))
+            if int(candidate_id) not in pool_set or not isinstance(evidence, dict):
+                raise ValueError("Ranking evidence contains a candidate outside the common pool.")
+            score = evidence.get("ranking_score")
+            components = evidence.get("score_components")
+            if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+                raise ValueError("Ranking evidence score must be finite.")
+            if not isinstance(components, dict) or any(
+                not isinstance(value, (int, float)) or not math.isfinite(float(value))
+                for value in components.values()
+            ):
+                raise ValueError("Ranking evidence components must be finite numeric values.")
+            normalized_model[normalized_id] = {
+                "ranking_score": float(score),
+                "score_components": {str(key): float(value) for key, value in components.items()},
+            }
+        normalized_evidence[model_name] = normalized_model
     async with pool.acquire() as connection:
         existing_family = await connection.fetchval(
             """SELECT 1 FROM search_evaluation_sessions
@@ -67,14 +91,15 @@ async def create_evaluation_session(
                  review_candidate_order_ids,fashionclip_retrieved_candidate_ids,moda_retrieved_candidate_ids,
                  fashionclip_ranked_candidate_ids,moda_ranked_candidate_ids,
                  fashionclip_model_revision,fashionclip_preprocessing_key,
-                 moda_model_revision,moda_preprocessing_key,min_score_threshold)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
+                 moda_model_revision,moda_preprocessing_key,min_score_threshold,ranking_evidence)
+               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)""",
             session_id, reference_key, query_family_id, search_mode, split,
             judgment_guideline_version, pool_ids, expected_digest,
             review_order, fashionclip_retrieved_candidate_ids, moda_retrieved_candidate_ids,
             fashionclip_ranked_candidate_ids, moda_ranked_candidate_ids,
             fashionclip_model_revision, fashionclip_preprocessing_key,
             moda_model_revision, moda_preprocessing_key, float(min_score_threshold),
+            json.dumps(normalized_evidence, ensure_ascii=False, separators=(",", ":")),
         )
 
 
@@ -265,6 +290,11 @@ async def export_evaluation_rows(pool: asyncpg.Pool) -> list[dict[str, Any]]:
             "judged_at": judged_at.isoformat(),
             "candidate_pool_candidate_ids": pool_ids,
             "candidate_pool_sha256": str(record["candidate_pool_sha256"]).strip(),
+            "ranking_evidence": (
+                json.loads(record["ranking_evidence"])
+                if isinstance(record.get("ranking_evidence"), str)
+                else dict(record.get("ranking_evidence") or {})
+            ),
             "relevant_candidate_ids": relevant,
             "relevance_grades": consensus_grades,
             "fashionclip_retrieved_candidate_ids": [

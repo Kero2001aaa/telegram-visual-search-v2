@@ -535,6 +535,34 @@ def rerank_candidate(global_similarity: float, query_attributes: Mapping[str, An
     return round(max(0.0, min(1.0, score)), 6), details
 
 
+def build_candidate_ranking_evidence(
+    items: list[dict[str, Any]],
+    query_attributes: Mapping[str, Any],
+    mode: str,
+) -> dict[str, dict[str, Any]]:
+    """Return server-only ranking features for every retrieved asset, including filtered ones."""
+    evidence: dict[str, dict[str, Any]] = {}
+    for original in items:
+        asset_id = str(original.get("asset_id", "")).strip()
+        if not asset_id:
+            continue
+        attributes = merge_attribute_payloads(
+            original.get("attributes_json"), original.get("annotation_json")
+        )
+        score, components = rerank_candidate(
+            original.get("cosine_similarity", 0.0),
+            query_attributes,
+            attributes,
+            mode,
+            crop_similarity=original.get("crop_similarity"),
+        )
+        evidence[asset_id] = {
+            "ranking_score": score,
+            "score_components": components,
+        }
+    return evidence
+
+
 def rank_candidates(items: list[dict[str, Any]], query_attributes: Mapping[str, Any],
                     mode: str, top_k: int, min_score: float = 0.0) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not isfinite(float(min_score)) or not 0.0 <= float(min_score) <= 1.0:

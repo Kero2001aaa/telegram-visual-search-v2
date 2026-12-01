@@ -1,6 +1,7 @@
 """REFERENCES API routes."""
 from ._common import *
 from ..object_storage_cleanup import discard_uncommitted_object
+from ..core.ranking import build_candidate_ranking_evidence
 
 router = APIRouter()
 
@@ -182,6 +183,9 @@ async def _run_reference_model_comparison(reference_key: UUID, body: ReferenceCo
             ranked, diagnostics = rank_candidates(
                 candidates, query["query_attributes"], body.search_mode, body.top_k, body.min_score,
             )
+            ranking_evidence = build_candidate_ranking_evidence(
+                candidates, query["query_attributes"], body.search_mode
+            )
             retrieved_ids = [int(item["asset_id"]) for item in candidates]
             ranked_ids = [int(item["asset_id"]) for item in ranked]
             for candidate in candidates:
@@ -199,6 +203,7 @@ async def _run_reference_model_comparison(reference_key: UUID, body: ReferenceCo
                 "label": label, "available": True, "items": ranked, "count": len(ranked),
                 "retrieved_candidate_asset_ids": retrieved_ids,
                 "ranked_candidate_ids": ranked_ids,
+                "ranking_evidence": ranking_evidence,
                 "diagnostics": diagnostics,
             })
         except Exception:
