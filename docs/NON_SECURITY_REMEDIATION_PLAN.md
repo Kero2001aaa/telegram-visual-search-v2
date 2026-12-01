@@ -48,7 +48,9 @@ Acceptance: blind-review payloads contain no model-attributable fields; multiple
 - Validate score/ranking components and add ablation tests/data formats so each feature's contribution can be measured independently.
 - Keep similarity and ranking scores explicitly described as uncalibrated ranking signals.
 
-Acceptance: tests cover crop-heavy assets, duplicates, sparse scopes, under-filled pools and exact-search comparisons; reports expose both candidate-pool-conditional and corpus-grounded metrics without conflating them.
+Status: IMPLEMENTATION COMPLETE; empirical quality evidence pending. CI run `46709720040` passed both `python-and-web` and `postgres-integration` on commit `79df7ba8ad16c921dc6f49a27d65e8933dbfbc97`. The crop-vector search now adaptively expands its bounded HNSW window until unique-asset diversity is sufficient or the scoped vectors are exhausted. Candidate-pool recall is explicitly labeled as conditional on the union of model results. Corpus-level recall is separately computed only from a fully enumerated and fully human-judged held-out corpus subset; otherwise the report says `not_measured` or `partial`. Added a production-ranker one-signal-at-a-time ablation evaluator and its input/interpretation documentation. No real human dataset has been supplied or evaluated, so actual ranking/model quality remains unmeasured.
+
+Acceptance: regression tests cover crop-heavy assets, duplicate families, sparse/exhausted scopes, adaptive bounds, and corpus-audit validation; reports distinguish candidate-pool-conditional recall from independently audited corpus recall. Exact-versus-ANN comparison is handled in Stage 5. Ranking quality remains pending until the independent human dataset is collected and evaluated.
 
 ## Stage 3 — Make DB and Object Storage lifecycle operations recoverable
 
