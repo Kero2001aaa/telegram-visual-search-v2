@@ -6,6 +6,7 @@ const appUrl = new URL('../src/app.js', import.meta.url);
 const libraryUrl = new URL('../src/reference_library.mjs', import.meta.url);
 const scanUrl = new URL('../src/telegram_scan.mjs', import.meta.url);
 const searchUrl = new URL('../src/search_results.mjs', import.meta.url);
+const hostUrl = new URL('../src/laptop_host.mjs', import.meta.url);
 const htmlUrl = new URL('../../app/static/index.html', import.meta.url);
 const analysisUrl = new URL('../src/image_analysis.js', import.meta.url);
 
