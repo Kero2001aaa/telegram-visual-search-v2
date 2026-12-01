@@ -18,7 +18,6 @@ from .database.assets import (
     create_reference_asset, list_reference_assets, get_reference_storage_key,
     list_reference_storage_keys, update_reference_analysis_status,
     replace_telegram_asset_preview_key, get_telegram_asset_preview_key,
-    list_telegram_preview_keys_for_chat, delete_telegram_assets_for_chat,
 )
 from .database.jobs import (
     create_job, get_job, checkpoint_chat, request_job_pause, requeue_job,
@@ -32,6 +31,9 @@ from .database.hosts import (
     register_processing_host, verify_processing_host, heartbeat_processing_host,
     get_processing_host_status,
 )
-from .database.telegram import replace_telegram_dialogs, list_telegram_dialogs
+from .database.telegram import (
+    list_telegram_preview_keys_for_chat, delete_telegram_assets_for_chat,
+    replace_telegram_dialogs, list_telegram_dialogs,
+)
 
 __all__ = [name for name in globals() if not name.startswith("__")]
