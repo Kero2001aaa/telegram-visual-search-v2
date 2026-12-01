@@ -7,7 +7,31 @@ import json
 import math
 
 from .common import asyncpg, _json_object, _parse_vector, vector_literal
+from .storage_cleanup import cancel_staged_storage_cleanup, enqueue_storage_cleanup
 from ..core.ranking import merge_attribute_payloads
+
+
+MAX_CROP_VECTOR_FETCH = 12_000
+
+
+def _next_crop_vector_fetch_limit(
+    current_limit: int,
+    *,
+    fetched_vector_count: int,
+    unique_asset_count: int,
+    target_asset_count: int,
+    max_limit: int = MAX_CROP_VECTOR_FETCH,
+) -> int | None:
+    """Double the ANN crop-vector window only while it is full but under-diverse."""
+    if min(current_limit, target_asset_count, max_limit) <= 0:
+        raise ValueError("Crop retrieval limits must be positive integers.")
+    if min(fetched_vector_count, unique_asset_count) < 0:
+        raise ValueError("Crop retrieval counts cannot be negative.")
+    if unique_asset_count >= target_asset_count:
+        return None
+    if fetched_vector_count < current_limit or current_limit >= max_limit:
+        return None
+    return min(max_limit, current_limit * 2)
 
 async def get_reference_search_data(
     pool: asyncpg.Pool,
@@ -19,7 +43,7 @@ async def get_reference_search_data(
     """Load one reference revision; None selects its newest persisted global-vector revision."""
     async with pool.acquire() as connection:
         rows = await connection.fetch(
-            """SELECT a.id AS asset_id, a.storage_key, a.analysis_status,
+            """SELECT a.id AS asset_id, a.storage_key, a.analysis_status, a.sha256,
                       a.annotation_json, a.attributes_json,
                       e.model_revision, e.embedding_kind, e.crop_index, e.embedding::text AS vector_text
                FROM visual_assets a
@@ -66,6 +90,7 @@ async def get_reference_search_data(
         return None
     return {
         "asset_id": asset_id,
+        "sha256": str(dict(rows[0]).get("sha256") or ""),
         "query_embedding": global_vector,
         "query_crop_embeddings": crop_vectors[:6],
         "query_attributes": attributes,
@@ -284,61 +309,88 @@ async def search_assets(
             for row in rows:
                 add_row(row)
             # Region queries are issued independently so pgvector's HNSW index can
-            # retrieve nearest crop vectors before collapsing them by asset.
+            # retrieve nearest crop vectors before collapsing them by asset. The
+            # vector window grows only when duplicate crops under-fill the unique
+            # asset target; the hard ceiling prevents unbounded work per query crop.
             for crop_vector in crop_vectors[:6]:
-                crop_rows = await connection.fetch(
-                    """WITH nearest AS (
-                         SELECT e.asset_id, e.embedding <=> $1::vector AS distance
-                         FROM visual_asset_embeddings e
-                         JOIN visual_assets scope_asset ON scope_asset.id=e.asset_id
-                         WHERE e.model_key=$2 AND e.model_revision=$3
-                           AND e.preprocessing_key=$4
-                           AND e.embedding_kind IN ('garment_crop','region_crop')
-                           AND scope_asset.source_type='telegram_message'
-                           AND (cardinality($6::bigint[]) = 0 OR scope_asset.chat_id=ANY($6::bigint[]))
-                         ORDER BY e.embedding <=> $1::vector
-                         LIMIT $5
-                       ), best AS (
-                         SELECT asset_id, MIN(distance) AS distance
-                         FROM nearest GROUP BY asset_id
-                       )
-                       SELECT a.id AS asset_id, a.asset_key, a.chat_id, a.message_id,
-                              a.chat_title, a.message_date, a.message_url, a.message_caption,
-                              a.mime_type, a.sha256, a.width, a.height, a.byte_size,
-                              a.annotation_json, a.attributes_json, 1-best.distance AS crop_similarity,
-                              CASE WHEN ge.embedding IS NULL THEN 0.0
-                                   ELSE 1 - (ge.embedding <=> $8::vector) END AS cosine_similarity
-                       FROM best JOIN visual_assets a ON a.id=best.asset_id
-                       LEFT JOIN visual_asset_embeddings ge ON ge.asset_id=a.id
-                         AND ge.model_key=$2 AND ge.model_revision=$3
-                         AND ge.preprocessing_key=$4 AND ge.embedding_kind='global'
-                       WHERE a.source_type='telegram_message'
-                         AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
-                       ORDER BY best.distance LIMIT $7""",
-                    vector_literal(crop_vector), model_key, model_revision,
-                    preprocessing_key, max(raw_candidate_limit * 2, 100), chat_ids, raw_candidate_limit, vector_literal(query_vector),
+                crop_fetch_limit = min(
+                    MAX_CROP_VECTOR_FETCH, max(raw_candidate_limit * 2, 100)
                 )
-                for row in crop_rows:
-                    item = dict(row)
-                    asset_id = int(item["asset_id"])
-                    existing = by_asset.get(asset_id)
-                    similarity = float(item["crop_similarity"])
-                    if existing is None:
-                        for key in ("annotation_json", "attributes_json"):
-                            value = item.get(key)
-                            if isinstance(value, str):
-                                try:
-                                    item[key] = json.loads(value)
-                                except json.JSONDecodeError:
-                                    item[key] = {}
-                        item["cosine_similarity"] = float(item["cosine_similarity"] or 0.0)
-                        item["chat_id"] = str(item["chat_id"])
-                        item["message_id"] = str(item["message_id"])
-                        item["asset_id"] = asset_id
-                        item["crop_similarity"] = similarity
-                        by_asset[asset_id] = item
-                    elif existing.get("crop_similarity") is None or similarity > existing["crop_similarity"]:
-                        existing["crop_similarity"] = similarity
+                while True:
+                    crop_rows = await connection.fetch(
+                        """WITH nearest AS MATERIALIZED (
+                             SELECT e.asset_id, e.embedding <=> $1::vector AS distance
+                             FROM visual_asset_embeddings e
+                             JOIN visual_assets scope_asset ON scope_asset.id=e.asset_id
+                             WHERE e.model_key=$2 AND e.model_revision=$3
+                               AND e.preprocessing_key=$4
+                               AND e.embedding_kind IN ('garment_crop','region_crop')
+                               AND scope_asset.source_type='telegram_message'
+                               AND (cardinality($6::bigint[]) = 0 OR scope_asset.chat_id=ANY($6::bigint[]))
+                             ORDER BY e.embedding <=> $1::vector
+                             LIMIT $5
+                           ), best AS (
+                             SELECT asset_id, MIN(distance) AS distance
+                             FROM nearest GROUP BY asset_id
+                           ), nearest_stats AS (
+                             SELECT COUNT(*)::int AS fetched_vector_count FROM nearest
+                           )
+                           SELECT a.id AS asset_id, a.asset_key, a.chat_id, a.message_id,
+                                  a.chat_title, a.message_date, a.message_url, a.message_caption,
+                                  a.mime_type, a.sha256, a.width, a.height, a.byte_size,
+                                  a.annotation_json, a.attributes_json, 1-best.distance AS crop_similarity,
+                                  CASE WHEN ge.embedding IS NULL THEN 0.0
+                                       ELSE 1 - (ge.embedding <=> $8::vector) END AS cosine_similarity,
+                                  nearest_stats.fetched_vector_count
+                           FROM best CROSS JOIN nearest_stats
+                           JOIN visual_assets a ON a.id=best.asset_id
+                           LEFT JOIN visual_asset_embeddings ge ON ge.asset_id=a.id
+                             AND ge.model_key=$2 AND ge.model_revision=$3
+                             AND ge.preprocessing_key=$4 AND ge.embedding_kind='global'
+                           WHERE a.source_type='telegram_message'
+                             AND (cardinality($6::bigint[]) = 0 OR a.chat_id=ANY($6::bigint[]))
+                           ORDER BY best.distance LIMIT $7""",
+                        vector_literal(crop_vector), model_key, model_revision,
+                        preprocessing_key, crop_fetch_limit, chat_ids,
+                        raw_candidate_limit, vector_literal(query_vector),
+                    )
+                    if not crop_rows:
+                        break
+
+                    fetched_vector_count = int(crop_rows[0]["fetched_vector_count"])
+                    unique_asset_count = len(crop_rows)
+                    for row in crop_rows:
+                        item = dict(row)
+                        item.pop("fetched_vector_count", None)
+                        asset_id = int(item["asset_id"])
+                        existing = by_asset.get(asset_id)
+                        similarity = float(item["crop_similarity"])
+                        if existing is None:
+                            for key in ("annotation_json", "attributes_json"):
+                                value = item.get(key)
+                                if isinstance(value, str):
+                                    try:
+                                        item[key] = json.loads(value)
+                                    except json.JSONDecodeError:
+                                        item[key] = {}
+                            item["cosine_similarity"] = float(item["cosine_similarity"] or 0.0)
+                            item["chat_id"] = str(item["chat_id"])
+                            item["message_id"] = str(item["message_id"])
+                            item["asset_id"] = asset_id
+                            item["crop_similarity"] = similarity
+                            by_asset[asset_id] = item
+                        elif existing.get("crop_similarity") is None or similarity > existing["crop_similarity"]:
+                            existing["crop_similarity"] = similarity
+
+                    next_limit = _next_crop_vector_fetch_limit(
+                        crop_fetch_limit,
+                        fetched_vector_count=fetched_vector_count,
+                        unique_asset_count=unique_asset_count,
+                        target_asset_count=raw_candidate_limit,
+                    )
+                    if next_limit is None:
+                        break
+                    crop_fetch_limit = next_limit
     return list(by_asset.values())
 
 
@@ -403,29 +455,47 @@ async def get_search_index_coverage(
     return data
 
 async def delete_reference_asset(pool: asyncpg.Pool, reference_key: str) -> bool:
-    """Delete one reference image record, its vectors and its reference feedback."""
+    """Delete reference metadata and enqueue its object in the same transaction."""
     async with pool.acquire() as connection:
         async with connection.transaction():
-            exists = await connection.fetchval(
-                "SELECT 1 FROM visual_assets WHERE source_type='reference' AND reference_key=$1",
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
+            )
+            row = await connection.fetchrow(
+                """SELECT storage_key FROM visual_assets
+                   WHERE source_type='reference' AND reference_key=$1
+                   FOR UPDATE""",
                 reference_key,
             )
-            if not exists:
+            if row is None:
                 return False
+            storage_key = row["storage_key"]
+            if storage_key:
+                await enqueue_storage_cleanup(connection, "reference", str(storage_key))
             await connection.execute(
                 "DELETE FROM relevance_feedback WHERE reference_key=$1", reference_key
             )
-            result = await connection.execute(
+            await connection.execute(
                 "DELETE FROM visual_assets WHERE source_type='reference' AND reference_key=$1",
                 reference_key,
             )
-    return result.endswith("1")
+    return True
 
 
 async def delete_all_reference_assets(pool: asyncpg.Pool) -> int:
-    """Delete references and reference feedback; Telegram candidate rows stay intact."""
+    """Delete references and enqueue every stored object atomically."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
+            )
+            rows = await connection.fetch(
+                """SELECT storage_key FROM visual_assets
+                   WHERE source_type='reference' AND storage_key IS NOT NULL
+                   ORDER BY id FOR UPDATE"""
+            )
+            for row in rows:
+                await enqueue_storage_cleanup(connection, "reference", str(row["storage_key"]))
             await connection.execute(
                 "DELETE FROM relevance_feedback WHERE reference_key IN "
                 "(SELECT reference_key FROM visual_assets WHERE source_type='reference')"
@@ -461,33 +531,53 @@ async def create_reference_asset(
     byte_size: int,
     sha256: str,
     storage_key: str,
+    require_staged: bool = False,
 ) -> int:
     asset_key = f"ref:{reference_key}"
     async with pool.acquire() as connection:
-        row = await connection.fetchrow(
-            """INSERT INTO visual_assets (
-                   asset_key, source_type, reference_key, mime_type, width, height,
-                   byte_size, sha256, storage_key, original_filename,
-                   analysis_status, annotation_json, attributes_json
-               ) VALUES ($1,'reference',$2,$3,$4,$5,$6,$7,$8,$9,'pending','{}'::jsonb,'{}'::jsonb)
-               ON CONFLICT (asset_key) DO UPDATE SET
-                   mime_type=EXCLUDED.mime_type,
-                   width=EXCLUDED.width,
-                   height=EXCLUDED.height,
-                   byte_size=EXCLUDED.byte_size,
-                   sha256=EXCLUDED.sha256,
-                   storage_key=EXCLUDED.storage_key,
-                   original_filename=EXCLUDED.original_filename,
-                   analysis_status='pending',
-                   analysis_error=NULL,
-                   analysis_updated_at=NOW(),
-                   updated_at=NOW()
-               WHERE visual_assets.source_type='reference'
-                 AND visual_assets.reference_key=EXCLUDED.reference_key
-               RETURNING id""",
-            asset_key, reference_key, mime_type, width, height, byte_size,
-            sha256, storage_key, original_filename,
-        )
+        async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
+            )
+            existing = await connection.fetchrow(
+                """SELECT storage_key FROM visual_assets
+                   WHERE source_type='reference' AND reference_key=$1
+                   FOR UPDATE""",
+                reference_key,
+            )
+            previous_storage_key = str(existing["storage_key"]) if existing and existing["storage_key"] else None
+            row = await connection.fetchrow(
+                """INSERT INTO visual_assets (
+                       asset_key, source_type, reference_key, mime_type, width, height,
+                       byte_size, sha256, storage_key, original_filename,
+                       analysis_status, annotation_json, attributes_json
+                   ) VALUES ($1,'reference',$2,$3,$4,$5,$6,$7,$8,$9,'pending','{}'::jsonb,'{}'::jsonb)
+                   ON CONFLICT (asset_key) DO UPDATE SET
+                       mime_type=EXCLUDED.mime_type,
+                       width=EXCLUDED.width,
+                       height=EXCLUDED.height,
+                       byte_size=EXCLUDED.byte_size,
+                       sha256=EXCLUDED.sha256,
+                       storage_key=EXCLUDED.storage_key,
+                       original_filename=EXCLUDED.original_filename,
+                       analysis_status='pending',
+                       analysis_error=NULL,
+                       analysis_updated_at=NOW(),
+                       updated_at=NOW()
+                   WHERE visual_assets.source_type='reference'
+                     AND visual_assets.reference_key=EXCLUDED.reference_key
+                   RETURNING id""",
+                asset_key, reference_key, mime_type, width, height, byte_size,
+                sha256, storage_key, original_filename,
+            )
+            if row is not None:
+                reservation_cancelled = await cancel_staged_storage_cleanup(
+                    connection, "reference", storage_key
+                )
+                if require_staged and not reservation_cancelled:
+                    raise ValueError("Reference upload reservation expired; retry the upload")
+                if previous_storage_key and previous_storage_key != storage_key:
+                    await enqueue_storage_cleanup(connection, "reference", previous_storage_key)
     if row is None:
         raise ValueError("Reference key belongs to a different asset identity")
     return int(row["id"])
@@ -571,11 +661,14 @@ async def update_reference_analysis_status(
 
 
 async def replace_telegram_asset_preview_key(
-    pool: asyncpg.Pool, asset_id: int, storage_key: str
+    pool: asyncpg.Pool, asset_id: int, storage_key: str, *, require_staged: bool = False
 ) -> tuple[bool, str | None]:
     """Atomically replace a Telegram asset preview key and return its previous key."""
     async with pool.acquire() as connection:
         async with connection.transaction():
+            await connection.fetchval(
+                "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
+            )
             row = await connection.fetchrow(
                 """SELECT preview_storage_key FROM visual_assets
                    WHERE id=$1 AND source_type='telegram_message'
@@ -591,6 +684,13 @@ async def replace_telegram_asset_preview_key(
                    WHERE id=$1 AND source_type='telegram_message'""",
                 asset_id, storage_key,
             )
+            reservation_cancelled = await cancel_staged_storage_cleanup(
+                connection, "telegram_preview", storage_key
+            )
+            if require_staged and not reservation_cancelled:
+                raise ValueError("Preview upload reservation expired; retry the upload")
+            if previous_key and str(previous_key) != storage_key:
+                await enqueue_storage_cleanup(connection, "telegram_preview", str(previous_key))
     return True, previous_key
 
 

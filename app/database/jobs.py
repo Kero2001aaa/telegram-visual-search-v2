@@ -10,19 +10,29 @@ from .common import asyncpg, _json_object, _parse_vector, vector_literal
 async def create_job(pool: asyncpg.Pool, *, job_id: UUID, title: str, search_mode: str,
                      selected_chat_ids: list[int], requested_since: Any, top_k: int,
                      max_messages: int = 2000, analysis_depth: str = "deep") -> None:
+    normalized_chat_ids = sorted({int(chat_id) for chat_id in selected_chat_ids})
     async with pool.acquire() as connection:
         async with connection.transaction():
+            # Serialize job creation with deletion of the corresponding chat index.
+            # Acquire locks in sorted order to avoid multi-chat deadlocks.
+            for chat_id in normalized_chat_ids:
+                await connection.fetchval(
+                    """SELECT pg_advisory_xact_lock(
+                           hashtextextended('visual-search-chat-index:' || $1::text, 0)
+                       )""",
+                    str(chat_id),
+                )
             await connection.execute(
                 """INSERT INTO search_jobs(
                        id,title,search_mode,selected_chat_ids,status,requested_since,top_k,max_messages,analysis_depth
                    ) VALUES($1,$2,$3,$4,'queued',$5,$6,$7,$8)""",
-                job_id, title, search_mode, selected_chat_ids, requested_since, top_k,
+                job_id, title, search_mode, normalized_chat_ids, requested_since, top_k,
                 max_messages, analysis_depth,
             )
             await connection.executemany(
                 """INSERT INTO job_chat_checkpoints(job_id,chat_id,status)
                    VALUES($1,$2,'pending') ON CONFLICT DO NOTHING""",
-                [(job_id, chat_id) for chat_id in selected_chat_ids],
+                [(job_id, chat_id) for chat_id in normalized_chat_ids],
             )
 
 

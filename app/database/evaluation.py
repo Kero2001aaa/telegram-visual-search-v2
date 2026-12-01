@@ -89,10 +89,7 @@ async def get_evaluation_session(
         if not record:
             return None
         rows = await connection.fetch(
-            """SELECT a.id AS asset_id,a.asset_key,a.sha256,a.chat_id,a.message_id,
-                      a.chat_title,a.message_date,a.message_url,a.message_caption,
-                      a.mime_type,a.width,a.height,a.byte_size,a.annotation_json,
-                      a.attributes_json
+            """SELECT a.id AS asset_id,a.asset_key,a.sha256
                FROM visual_assets a
                WHERE a.id=ANY($1::bigint[])""",
             record["candidate_pool_candidate_ids"],

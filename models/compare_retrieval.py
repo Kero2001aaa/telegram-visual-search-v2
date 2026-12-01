@@ -137,6 +137,47 @@ def _validate_rows(
         if not set(relevant_ids).issubset(pool_ids):
             raise ValueError(f"Row {index} has relevance labels outside its candidate pool.")
 
+        corpus_fields = (
+            "retrieval_corpus_candidate_ids",
+            "retrieval_corpus_candidate_ids_sha256",
+            "retrieval_corpus_relevant_candidate_ids",
+            "retrieval_corpus_judged_complete",
+        )
+        corpus_fields_present = [field in row for field in corpus_fields]
+        if any(corpus_fields_present):
+            if not all(corpus_fields_present):
+                raise ValueError(
+                    f"Row {index} must provide all retrieval-corpus audit fields together."
+                )
+            if row["retrieval_corpus_judged_complete"] is not True:
+                raise ValueError(
+                    f"Row {index} corpus recall requires retrieval_corpus_judged_complete=true."
+                )
+            corpus_candidates = row["retrieval_corpus_candidate_ids"]
+            corpus_relevant = row["retrieval_corpus_relevant_candidate_ids"]
+            if not isinstance(corpus_candidates, list) or not corpus_candidates:
+                raise ValueError(f"Row {index} must include a non-empty retrieval corpus inventory.")
+            corpus_ids = [str(value) for value in corpus_candidates]
+            if any(not value for value in corpus_ids) or len(set(corpus_ids)) != len(corpus_ids):
+                raise ValueError(f"Row {index} retrieval corpus IDs must be unique and non-empty.")
+            corpus_digest = row["retrieval_corpus_candidate_ids_sha256"]
+            if (not isinstance(corpus_digest, str)
+                    or corpus_digest.lower() != candidate_pool_sha256(corpus_ids)):
+                raise ValueError(f"Row {index} retrieval corpus inventory digest is invalid.")
+            if not set(pool_ids).issubset(corpus_ids):
+                raise ValueError(f"Row {index} candidate pool is outside its declared retrieval corpus.")
+            if not isinstance(corpus_relevant, list):
+                raise ValueError(f"Row {index} must include retrieval_corpus_relevant_candidate_ids.")
+            corpus_relevant_ids = [str(value) for value in corpus_relevant]
+            if len(set(corpus_relevant_ids)) != len(corpus_relevant_ids):
+                raise ValueError(f"Row {index} retrieval corpus has duplicate relevance labels.")
+            if not set(corpus_relevant_ids).issubset(corpus_ids):
+                raise ValueError(f"Row {index} has relevance labels outside its retrieval corpus.")
+            if set(relevant_ids) != (set(corpus_relevant_ids) & set(pool_ids)):
+                raise ValueError(
+                    f"Row {index} candidate-pool labels disagree with the complete corpus judgments."
+                )
+
         grades = row.get("relevance_grades")
         if grades is not None:
             if not isinstance(grades, dict) or set(map(str, grades)) != set(pool_ids):
@@ -265,6 +306,58 @@ def _candidate_recall_report(
             }
         result[model] = stages
     return result
+
+
+def _corpus_candidate_recall_report(
+    rows: list[dict[str, Any]], bootstrap_samples: int
+) -> dict[str, Any]:
+    """Measure recall against a separately enumerated and completely judged corpus."""
+    audited_rows = [
+        row for row in rows
+        if row.get("retrieval_corpus_judged_complete") is True
+    ]
+    if not audited_rows:
+        return {
+            "status": "not_measured",
+            "scope": "fully_enumerated_and_fully_judged_held_out_corpus_subset",
+            "reason": "No complete retrieval-corpus inventory and human judgments were supplied.",
+            "audited_query_families": 0,
+            "unaudited_query_families": len(rows),
+            "models": {},
+        }
+
+    models: dict[str, Any] = {}
+    for model, ranked_field in MODEL_FIELDS.items():
+        stages: dict[str, Any] = {}
+        for stage, field in (
+            ("before_reranking", f"{model}_retrieved_candidate_ids"),
+            ("after_reranking", ranked_field),
+        ):
+            values: list[float] = []
+            for row in audited_rows:
+                relevant = {
+                    str(value) for value in row["retrieval_corpus_relevant_candidate_ids"]
+                }
+                if relevant:
+                    retrieved = [str(value) for value in row[field]]
+                    values.append(_candidate_recall(retrieved, relevant))
+            stages[stage] = {
+                "corpus_recall": round(_mean(values), 6) if values else None,
+                "bootstrap_95_ci": [
+                    round(value, 6) for value in _bootstrap_ci(values, bootstrap_samples)
+                ] if values else None,
+                "positive_query_families": len(values),
+                "fully_judged_negative_queries_excluded": len(audited_rows) - len(values),
+            }
+        models[model] = stages
+
+    return {
+        "status": "estimated" if len(audited_rows) == len(rows) else "partial",
+        "scope": "fully_enumerated_and_fully_judged_held_out_corpus_subset",
+        "audited_query_families": len(audited_rows),
+        "unaudited_query_families": len(rows) - len(audited_rows),
+        "models": models,
+    }
 
 
 def _fleiss_kappa_for_query(judgments: list[dict[str, Any]], candidate_ids: list[str]) -> float | None:
@@ -495,6 +588,7 @@ def compare_rows(
         "metrics": _metric_report(rows, ks, bootstrap_samples),
         "candidate_recall": _candidate_recall_report(rows, bootstrap_samples),
         "candidate_recall_scope": "conditional_on_union_of_model_retrieved_candidate_pools",
+        "corpus_candidate_recall": _corpus_candidate_recall_report(rows, bootstrap_samples),
         "reviewer_agreement": _reviewer_agreement_report(rows),
         "quality_gate": _precision_at_five_quality_gate(
             by_mode,
@@ -509,6 +603,7 @@ def compare_rows(
                 "metrics": _metric_report(mode_rows, ks, bootstrap_samples),
                 "candidate_recall": _candidate_recall_report(mode_rows, bootstrap_samples),
                 "candidate_recall_scope": "conditional_on_union_of_model_retrieved_candidate_pools",
+                "corpus_candidate_recall": _corpus_candidate_recall_report(mode_rows, bootstrap_samples),
                 "reviewer_agreement": _reviewer_agreement_report(mode_rows),
             }
             for mode, mode_rows in by_mode.items()

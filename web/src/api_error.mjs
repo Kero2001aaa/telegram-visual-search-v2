@@ -22,3 +22,22 @@ export function formatApiErrorDetail(detail) {
   }
   return '';
 }
+
+/** Build a typed HTTP error while retaining only status/retry metadata. */
+export function createHttpApiError(response, data) {
+  const status = Number(response?.status || 0);
+  const detail = formatApiErrorDetail(data?.detail ?? data?.message);
+  const error = new Error(detail || (status ? 'HTTP ' + status : 'API request failed'));
+  if (Number.isFinite(status) && status > 0) error.status = status;
+
+  const retryAfter = response?.headers?.get?.('Retry-After');
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const dateDelay = Date.parse(retryAfter) - Date.now();
+    error.retryAfterMs = Number.isFinite(seconds)
+      ? Math.max(0, seconds * 1000)
+      : (Number.isFinite(dateDelay) ? Math.max(0, dateDelay) : 0);
+  }
+  if (typeof data?.code === 'string') error.code = data.code;
+  return error;
+}

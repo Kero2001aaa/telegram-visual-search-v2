@@ -129,6 +129,12 @@ class ReferenceCompareBody(BaseModel):
         return value
 
 
+class ReferenceBlindReviewBody(ReferenceCompareBody):
+    judgment_guideline_version: str = Field(
+        default="fashion-relevance-v1", min_length=1, max_length=80
+    )
+
+
 class ReferenceCoverageBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_chat_ids: list[int] = Field(default_factory=list, max_length=200)
@@ -398,5 +404,5 @@ __all__ = [
  "ReferenceCoverageBody","ReferenceSearchBody","SearchBody","ReferenceAnalysisStatusBody",
  "AnnotationBody","CreateJobBody","BatchIngestBody","CheckpointBody","JobStatusBody",
  "HostRegistrationBody","HostHeartbeatBody","TelegramDialogItem","TelegramDialogsBody",
- "EvaluationSessionBody","FeedbackBody",
+ "EvaluationSessionBody","FeedbackBody","ReferenceBlindReviewBody",
 ]

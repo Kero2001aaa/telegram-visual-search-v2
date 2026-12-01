@@ -1,4 +1,5 @@
 import { isStaleReferenceAnalysis } from './reference_analysis_state.mjs';
+import { classifyTelegramScanFailure } from './telegram_scan_policy.mjs';
 
 /** Owns single-laptop registration, queue polling, heartbeat, and job monitoring. */
 export function createLaptopHostController(dependencies) {
@@ -89,6 +90,29 @@ async function pollLaptopQueue() {
     await scanJob(jobId);
   } catch (error) {
     console.warn('Laptop processing queue poll failed', error);
+    const jobId = state.activeJobId;
+    if (jobId) {
+      const failureClass = classifyTelegramScanFailure(error);
+      const targetStatus = failureClass === 'permanent' ? 'failed' : 'paused';
+      try {
+        await hostApi(`/api/jobs/${jobId}/status`, {
+          method: 'PATCH',
+          body: { status: targetStatus },
+        });
+        if (targetStatus === 'failed') {
+          await localStore.deleteState('active-job');
+          notify('فشلت المهمة بسبب انتهاء صلاحية Telegram أو خطأ دائم. أعد التصريح ثم أنشئ مهمة جديدة.', 'error');
+        } else {
+          await localStore.putState('active-job', jobId);
+          notify('توقفت المهمة مؤقتًا بعد خطأ أثناء تجهيز العامل؛ نقطة الاستئناف محفوظة.', 'error');
+        }
+      } catch (statusError) {
+        console.warn('Could not persist claimed job failure state', statusError);
+        await localStore.putState('active-job', jobId);
+        notify('تعذر تحديث حالة المهمة على الخادم؛ احتُفظ بمعرّف المهمة محليًا.', 'error');
+      }
+      state.activeJobId = null;
+    }
   } finally {
     state.hostPollInFlight = false;
   }

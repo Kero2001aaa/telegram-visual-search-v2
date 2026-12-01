@@ -249,3 +249,68 @@ def test_fleiss_kappa_reports_perfect_agreement_for_two_reviewers():
     report = module.compare_rows(rows, ks=(1,), bootstrap_samples=20)["reviewer_agreement"]
     assert report["status"] == "estimated"
     assert report["mean_kappa"] == 1.0
+
+
+def _add_complete_corpus_audit(rows):
+    corpus_ids = ["asset-a", "asset-b", "asset-c", "asset-d", "asset-e", "asset-f"]
+    corpus_digest = module.candidate_pool_sha256(corpus_ids)
+    for row in rows:
+        row["retrieval_corpus_candidate_ids"] = corpus_ids[:]
+        row["retrieval_corpus_candidate_ids_sha256"] = corpus_digest
+        row["retrieval_corpus_relevant_candidate_ids"] = ["asset-a", "asset-c", "asset-e"]
+        row["retrieval_corpus_judged_complete"] = True
+    return rows
+
+
+def test_corpus_recall_counts_relevant_items_missed_by_both_models():
+    rows = _add_complete_corpus_audit(_rows())
+    result = module.compare_rows(rows, ks=(5,), bootstrap_samples=50)
+    mode = result["by_search_mode"][module.SEARCH_MODES[0]]
+    assert mode["candidate_recall_scope"] == "conditional_on_union_of_model_retrieved_candidate_pools"
+    assert mode["candidate_recall"]["fashionclip"]["before_reranking"]["candidate_recall"] == 0.5
+    corpus = mode["corpus_candidate_recall"]
+    assert corpus["status"] == "estimated"
+    assert corpus["audited_query_families"] == 30
+    assert corpus["models"]["fashionclip"]["before_reranking"]["corpus_recall"] == round(1 / 3, 6)
+    assert corpus["models"]["moda"]["before_reranking"]["corpus_recall"] == round(2 / 3, 6)
+
+
+def test_corpus_recall_is_explicitly_not_measured_without_exhaustive_labels():
+    result = module.compare_rows(_rows(), ks=(1,), bootstrap_samples=20)
+    report = result["corpus_candidate_recall"]
+    assert report["status"] == "not_measured"
+    assert report["audited_query_families"] == 0
+    assert report["unaudited_query_families"] == 210
+    assert report["models"] == {}
+
+
+def test_corpus_recall_reports_partial_audit_coverage_without_hiding_missing_rows():
+    rows = _add_complete_corpus_audit(_rows())
+    for row in rows:
+        if row["query_id"] == _rows()[0]["query_id"]:
+            row.pop("retrieval_corpus_judged_complete")
+            row.pop("retrieval_corpus_candidate_ids")
+            row.pop("retrieval_corpus_candidate_ids_sha256")
+            row.pop("retrieval_corpus_relevant_candidate_ids")
+            break
+    report = module.compare_rows(rows, ks=(1,), bootstrap_samples=20)["corpus_candidate_recall"]
+    assert report["status"] == "partial"
+    assert report["audited_query_families"] == 209
+    assert report["unaudited_query_families"] == 1
+
+
+def test_corpus_audit_rejects_partial_or_unverifiable_inventories():
+    rows = _add_complete_corpus_audit(_rows())
+    rows[0]["retrieval_corpus_judged_complete"] = False
+    with pytest.raises(ValueError, match="judged_complete=true"):
+        module.compare_rows(rows, ks=(1,), bootstrap_samples=20)
+
+    rows = _add_complete_corpus_audit(_rows())
+    rows[0]["retrieval_corpus_candidate_ids_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="inventory digest"):
+        module.compare_rows(rows, ks=(1,), bootstrap_samples=20)
+
+    rows = _add_complete_corpus_audit(_rows())
+    rows[0]["retrieval_corpus_relevant_candidate_ids"].append("not-in-corpus")
+    with pytest.raises(ValueError, match="outside its retrieval corpus"):
+        module.compare_rows(rows, ks=(1,), bootstrap_samples=20)

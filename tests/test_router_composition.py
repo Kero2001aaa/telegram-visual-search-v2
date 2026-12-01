@@ -15,7 +15,7 @@ from app.main import (
     require_processing_host,
 )
 from app.routers import assets, core, evaluation, hosts, jobs, references, search, telegram
-from app.schemas import FeedbackBody, ReferenceCompareBody
+from app.schemas import FeedbackBody, ReferenceBlindReviewBody, ReferenceCompareBody
 
 
 def test_main_app_composes_the_resource_routers():
@@ -30,6 +30,7 @@ def test_main_app_composes_the_resource_routers():
         ("POST", "/api/references"),
         ("POST", "/api/references/{reference_key}/search"),
         ("POST", "/api/references/{reference_key}/compare"),
+        ("POST", "/api/references/{reference_key}/blind-review"),
         ("POST", "/api/references/{reference_key}/coverage"),
         ("PUT", "/api/assets/{asset_id}/preview"),
         ("POST", "/api/assets/ingest"),
@@ -64,6 +65,7 @@ def test_router_modules_and_legacy_main_exports_remain_importable():
     assert BatchIngestBody.__name__ == "BatchIngestBody"
     assert SearchBody.__name__ == "SearchBody"
     assert ReferenceCompareBody.__name__ == "ReferenceCompareBody"
+    assert ReferenceBlindReviewBody.__name__ == "ReferenceBlindReviewBody"
     assert FeedbackBody.__name__ == "FeedbackBody"
     assert callable(get_pool)
     assert callable(require_access)

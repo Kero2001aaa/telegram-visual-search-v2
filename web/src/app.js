@@ -13,7 +13,7 @@ import {
   analyzeFashionImage, getAnalysisRuntimeStatus, getAnalysisResourceStatus,
   releaseAnalysisModels,
 } from './model_runtime.mjs';
-import { formatApiErrorDetail } from './api_error.mjs';
+import { createHttpApiError } from './api_error.mjs';
 import { decryptVault, encryptVault, localStore } from './local_store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -171,10 +171,7 @@ async function api(path, options = {}) {
   });
   let data = {};
   try { data = await response.json(); } catch { /* non-JSON response */ }
-  if (!response.ok) {
-    const detail = formatApiErrorDetail(data?.detail ?? data?.message);
-    throw new Error(detail || ('HTTP ' + response.status));
-  }
+  if (!response.ok) throw createHttpApiError(response, data);
   return data;
 }
 

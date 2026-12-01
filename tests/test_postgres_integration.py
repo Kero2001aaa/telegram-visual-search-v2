@@ -30,7 +30,7 @@ def test_postgres_schema_and_laptop_queue_round_trip():
                 migrations = await connection.fetch(
                     "SELECT version,schema_sha256 FROM schema_migrations ORDER BY version"
                 )
-            assert [row["version"] for row in migrations] == [1, 2, 3]
+            assert [row["version"] for row in migrations] == [1, 2, 3, 4]
             assert all(len(str(row["schema_sha256"]).strip()) == 64 for row in migrations)
 
             await db.register_processing_host(pool, host_hash, "CI laptop host")
@@ -534,6 +534,19 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 reviewer_id="owner", review_session_id=session_id,
                 reviewed_candidate_order=0, candidate_pool_sha256=digest,
             )
+            # A second reviewer records an independent complete set of judgments.
+            await db.save_feedback(
+                pool, reference_key=reference_key, candidate_asset_id=candidate_ids[0],
+                rating="irrelevant", reason=None, search_mode="same_outfit",
+                reviewer_id="reviewer-02", review_session_id=session_id,
+                reviewed_candidate_order=1, candidate_pool_sha256=digest,
+            )
+            await db.save_feedback(
+                pool, reference_key=reference_key, candidate_asset_id=candidate_ids[1],
+                rating="relevant", reason=None, search_mode="same_outfit",
+                reviewer_id="reviewer-02", review_session_id=session_id,
+                reviewed_candidate_order=0, candidate_pool_sha256=digest,
+            )
             exported = [
                 row for row in await db.export_evaluation_rows(pool)
                 if row["query_id"] == str(session_id)
@@ -541,17 +554,23 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
             assert len(exported) == 1
             row = exported[0]
             assert row["fully_judged_negative"] is False
-            assert row["relevant_candidate_ids"] == [str(candidate_ids[0]), str(candidate_ids[1])]
-            assert row["relevance_grades"][str(candidate_ids[0])] == 2
-            assert row["relevance_grades"][str(candidate_ids[1])] == 1
             assert row["candidate_pool_sha256"] == digest
             assert row["min_score_threshold"] == 0.25
-            assert row["reviewer_ids"] == ["owner"]
+            assert row["reviewer_ids"] == ["owner", "reviewer-02"]
+            assert len(row["reviewer_judgments"]) == 2
+            assert row["relevant_candidate_ids"] == [str(candidate_ids[1])]
+            assert row["relevance_grades"][str(candidate_ids[0])] == 0
+            assert row["relevance_grades"][str(candidate_ids[1])] == 1
             restored = await db.get_evaluation_session(pool, session_id, reviewer_id="owner")
             assert restored is not None
             assert restored["review_candidate_order_ids"] == candidate_ids[::-1]
             assert restored["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             assert [item["asset_id"] for item in restored["review_candidate_items"]] == candidate_ids[::-1]
+            restored_second_reviewer = await db.get_evaluation_session(
+                pool, session_id, reviewer_id="reviewer-02"
+            )
+            assert restored_second_reviewer is not None
+            assert restored_second_reviewer["reviewed_candidate_asset_ids"] == candidate_ids[::-1]
             with pytest.raises(ValueError, match="already been reviewed"):
                 await db.create_evaluation_session(
                     pool,
@@ -580,6 +599,185 @@ def test_postgres_blind_review_session_and_complete_export_round_trip():
                 await connection.execute("DELETE FROM search_evaluation_sessions WHERE id=$1", session_id)
                 if candidate_ids:
                     await connection.execute("DELETE FROM visual_assets WHERE id=ANY($1::bigint[])", candidate_ids)
+            await pool.close()
+
+    asyncio.run(exercise())
+
+
+
+def test_postgres_chat_delete_serialization_and_object_cleanup_outbox():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    async def exercise():
+        pool = await db.open_pool(database_url)
+        job_id = uuid4()
+        chat_id = -int(uuid4().int % 9_000_000_000) - 1
+        reference_key = str(uuid4())
+        bulk_reference_key = str(uuid4())
+        preview_key = f"telegram-previews/{abs(chat_id)}/{uuid4().hex}.jpg"
+        reference_key_path = f"references/{reference_key}/{uuid4().hex}.png"
+        bulk_reference_path = f"references/{bulk_reference_key}/{uuid4().hex}.jpg"
+        asset_key = f"tg:{chat_id}:1"
+        try:
+            await db.initialize(pool)
+
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    """INSERT INTO visual_assets(
+                           asset_key,source_type,chat_id,message_id,mime_type,
+                           preview_storage_key
+                       ) VALUES($1,'telegram_message',$2,1,'image/jpeg',$3)""",
+                    asset_key, chat_id, preview_key,
+                )
+
+            # The exact same transaction-scoped lock is used by create_job and
+            # delete_telegram_assets_for_chat. Job creation must wait for the lock.
+            async with pool.acquire() as connection:
+                async with connection.transaction():
+                    await connection.fetchval(
+                        """SELECT pg_advisory_xact_lock(
+                               hashtextextended('visual-search-chat-index:' || $1::text, 0)
+                           )""",
+                        str(chat_id),
+                    )
+                    creation = asyncio.create_task(
+                        db.create_job(
+                            pool, job_id=job_id, title="serialized chat job",
+                            search_mode="exact_visual_match",
+                            selected_chat_ids=[chat_id, chat_id],
+                            requested_since=None, top_k=10,
+                        )
+                    )
+                    await asyncio.sleep(0.05)
+                    blocked_by_lock = not creation.done()
+            await asyncio.wait_for(creation, timeout=5)
+            assert blocked_by_lock
+
+            with pytest.raises(db.ActiveTelegramChatJobError):
+                await db.delete_telegram_assets_for_chat(pool, chat_id)
+
+            assert await db.set_job_status(pool, job_id, "completed")
+            deletion = await db.delete_telegram_assets_for_chat(pool, chat_id)
+            assert deletion == {"deleted_assets": 1, "queued_previews": 1}
+
+            async with pool.acquire() as connection:
+                preview_cleanup = await connection.fetchrow(
+                    """SELECT id,status,attempts FROM object_storage_cleanup_outbox
+                       WHERE object_kind='telegram_preview' AND object_key=$1""",
+                    preview_key,
+                )
+                assert preview_cleanup is not None
+                assert preview_cleanup["status"] == "pending"
+                assert await connection.fetchval(
+                    "SELECT 1 FROM visual_assets WHERE asset_key=$1", asset_key
+                ) is None
+
+            claimed = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
+            claimed_preview = next(item for item in claimed if item["object_key"] == preview_key)
+            assert not await db.storage_object_is_referenced(
+                pool, claimed_preview["object_kind"], claimed_preview["object_key"]
+            )
+            assert await db.retry_storage_cleanup(pool, int(claimed_preview["id"]), "OSError")
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    """UPDATE object_storage_cleanup_outbox SET available_at=NOW()-INTERVAL '1 second'
+                       WHERE id=$1""",
+                    claimed_preview["id"],
+                )
+            reclaimed = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
+            reclaimed_preview = next(item for item in reclaimed if item["object_key"] == preview_key)
+            assert reclaimed_preview["attempts"] == 2
+            deleted_objects = []
+            async def delete_object(kind, key):
+                deleted_objects.append((kind, key))
+            assert await db.process_storage_cleanup_item(
+                pool, int(reclaimed_preview["id"]), delete_object
+            )
+            assert deleted_objects == [("telegram_preview", preview_key)]
+
+            # New uploads reserve cleanup intent first. The metadata transaction
+            # atomically cancels that staged cleanup; later deletion re-queues it.
+            await db.reserve_storage_cleanup(pool, "reference", reference_key_path)
+            await db.create_reference_asset(
+                pool,
+                reference_key=reference_key,
+                original_filename="reference.png",
+                mime_type="image/png",
+                width=40,
+                height=40,
+                byte_size=100,
+                sha256="a" * 64,
+                storage_key=reference_key_path,
+                require_staged=True,
+            )
+            async with pool.acquire() as connection:
+                staged = await connection.fetchrow(
+                    """SELECT status FROM object_storage_cleanup_outbox
+                       WHERE object_kind='reference' AND object_key=$1""",
+                    reference_key_path,
+                )
+                assert staged["status"] == "completed"
+
+            assert await db.delete_reference_asset(pool, reference_key)
+            async with pool.acquire() as connection:
+                pending = await connection.fetchrow(
+                    """SELECT status FROM object_storage_cleanup_outbox
+                       WHERE object_kind='reference' AND object_key=$1""",
+                    reference_key_path,
+                )
+                assert pending["status"] == "pending"
+
+            reference_claims = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
+            reference_claim = next(item for item in reference_claims if item["object_key"] == reference_key_path)
+            assert await db.process_storage_cleanup_item(
+                pool, int(reference_claim["id"]), delete_object
+            )
+            assert deleted_objects[-1] == ("reference", reference_key_path)
+
+            await db.reserve_storage_cleanup(pool, "reference", bulk_reference_path)
+            await db.create_reference_asset(
+                pool,
+                reference_key=bulk_reference_key,
+                original_filename="bulk.jpg",
+                mime_type="image/jpeg",
+                width=40,
+                height=40,
+                byte_size=100,
+                sha256="b" * 64,
+                storage_key=bulk_reference_path,
+                require_staged=True,
+            )
+            assert await db.delete_all_reference_assets(pool) == 1
+            async with pool.acquire() as connection:
+                bulk_pending = await connection.fetchrow(
+                    """SELECT status FROM object_storage_cleanup_outbox
+                       WHERE object_kind='reference' AND object_key=$1""",
+                    bulk_reference_path,
+                )
+                assert bulk_pending["status"] == "pending"
+            bulk_claims = await db.claim_storage_cleanup_items(pool, limit=10, lease_seconds=60)
+            bulk_claim = next(item for item in bulk_claims if item["object_key"] == bulk_reference_path)
+            assert await db.process_storage_cleanup_item(
+                pool, int(bulk_claim["id"]), delete_object
+            )
+            assert deleted_objects[-1] == ("reference", bulk_reference_path)
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute("DELETE FROM search_jobs WHERE id=$1", job_id)
+                await connection.execute(
+                    """DELETE FROM object_storage_cleanup_outbox
+                       WHERE object_key=ANY($1::text[])""",
+                    [preview_key, reference_key_path, bulk_reference_path],
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE asset_key=$1", asset_key
+                )
+                await connection.execute(
+                    "DELETE FROM visual_assets WHERE reference_key=ANY($1::text[])",
+                    [reference_key, bulk_reference_key],
+                )
             await pool.close()
 
     asyncio.run(exercise())

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import re
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import boto3
 from botocore.config import Config
@@ -57,7 +57,16 @@ def build_reference_object_key(reference_key: str, digest: str, extension: str) 
     suffix = extension.lower()
     if suffix not in {".jpg", ".png", ".webp"}:
         raise ValueError("Unsupported reference image extension")
-    return f"references/{normalized_id}/{digest.lower()}{suffix}"
+    return f"references/{normalized_id}/{digest.lower()}-{uuid4().hex}{suffix}"
+
+
+def check_bucket() -> bool:
+    """Probe the configured private bucket without exposing endpoint or credential data."""
+    response = _client().head_bucket(Bucket=_bucket())
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode", 200)
+    if status < 200 or status >= 400:
+        raise RuntimeError(f"Object storage bucket probe returned HTTP {status}")
+    return True
 
 
 def upload_reference_object(object_key: str, content: bytes, content_type: str) -> None:
@@ -94,7 +103,7 @@ def build_preview_object_key(asset_id: int, digest: str) -> str:
         raise ValueError("Invalid asset ID")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
         raise ValueError("Invalid SHA-256 digest")
-    return f"telegram-previews/{asset_id}/{digest.lower()}.jpg"
+    return f"telegram-previews/{asset_id}/{digest.lower()}-{uuid4().hex}.jpg"
 
 
 def upload_preview_object(object_key: str, content: bytes) -> None:

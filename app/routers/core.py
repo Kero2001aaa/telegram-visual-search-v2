@@ -5,30 +5,61 @@ from ._common import _unlock_failures, _unlock_blocked_until
 router = APIRouter()
 
 @router.get("/health")
-async def health(request: Request):
-    pool = getattr(request.app.state, "db_pool", None)
-    db_ok = False
-    if pool is not None:
-        try:
-            db_ok = await pool.fetchval("SELECT 1") == 1
-        except Exception:
-            db_ok = False
-    return {"ok": True, "service": "telegram-visual-search", "version": "2.1.0",
-            "database_connected": db_ok, "telegram_session_storage": "browser-encrypted-only"}
+async def health():
+    """Liveness only: the process is responsive; dependency health belongs to /ready."""
+    return {"ok": True, "service": "telegram-visual-search", "version": "2.1.0"}
 
 
 @router.get("/ready")
 async def readiness(request: Request):
     pool = getattr(request.app.state, "db_pool", None)
     if pool is None:
-        raise HTTPException(status_code=503, detail="قاعدة البيانات غير متصلة")
+        raise HTTPException(
+            status_code=503,
+            detail={"ok": False, "database": {"ready": False}, "object_storage": {"configured": object_storage.is_configured(), "ready": False}},
+        )
     try:
         if await pool.fetchval("SELECT 1") != 1:
             raise RuntimeError("Database readiness query failed")
-    except Exception:
-        logger.exception("Readiness check failed")
-        raise HTTPException(status_code=503, detail="قاعدة البيانات غير جاهزة")
-    return {"ok": True, "database_connected": True, "version": "2.1.0"}
+    except Exception as error:
+        logger.warning("Database readiness probe failed (%s)", type(error).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={"ok": False, "database": {"ready": False}, "object_storage": {"configured": object_storage.is_configured(), "ready": None}},
+        )
+
+    storage_configured = object_storage.is_configured()
+    storage_ready: bool | None = None
+    degraded_features: list[str] = []
+    if storage_configured:
+        try:
+            storage_ready = await asyncio.to_thread(object_storage.check_bucket)
+        except Exception as error:
+            logger.warning("Object storage readiness probe failed (%s)", type(error).__name__)
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "ok": False,
+                    "database": {"ready": True},
+                    "object_storage": {"configured": True, "ready": False},
+                },
+            )
+    else:
+        degraded_features = ["reference_image_uploads", "telegram_result_previews"]
+
+    return {
+        "ok": True,
+        "ready": True,
+        "degraded": bool(degraded_features),
+        "degraded_features": degraded_features,
+        "database": {"ready": True},
+        "object_storage": {
+            "configured": storage_configured,
+            "ready": storage_ready,
+            "required_for": ["reference_image_uploads", "telegram_result_previews"],
+        },
+        "version": "2.1.0",
+    }
 
 
 @router.get("/")
