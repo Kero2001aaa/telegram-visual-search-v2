@@ -35,7 +35,7 @@ async def delete_telegram_assets_for_chat(
                 """SELECT pg_advisory_xact_lock(
                        hashtextextended('visual-search-chat-index:' || $1::text, 0)
                    )""",
-                chat_id,
+                str(chat_id),
             )
             await connection.fetchval(
                 "SELECT pg_advisory_xact_lock(hashtextextended('visual-search-object-storage-lifecycle', 0))"
