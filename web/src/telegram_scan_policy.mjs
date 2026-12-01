@@ -57,7 +57,11 @@ export function classifyTelegramScanFailure(error) {
     return 'transient';
   }
   if (
-    ['TYPEERROR', 'NETWORKERROR', 'ABORTERROR', 'TIMEOUTERROR'].includes(name.toUpperCase())
+    ['NETWORKERROR', 'ABORTERROR', 'TIMEOUTERROR'].includes(name.toUpperCase())
+    || (
+      name.toUpperCase() === 'TYPEERROR'
+      && /FAILED TO FETCH|FETCH FAILED|NETWORK|LOAD FAILED|OFFLINE/.test(signal)
+    )
     || /FLOODWAIT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EAI_AGAIN|ERR_NETWORK|NETWORK_ERROR|OFFLINE/.test(signal)
   ) return 'transient';
 
